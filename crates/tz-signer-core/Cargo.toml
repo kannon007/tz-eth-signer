@@ -1,0 +1,26 @@
+[package]
+name = "tz-signer-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pure no_std Ethereum validator signing engine: BLS12-381 (blst), X25519+AEAD key import, SSZ signing root (18 v1.4.0 types), EIP-3076 minimal slashing protection, and policy enforcement"
+
+[features]
+default = []
+test-utils = []
+std = [
+    "tz-signer-wire/std",
+    "sha2/std",
+    "ed25519-dalek/std",
+]
+
+[dependencies]
+tz-signer-wire = { workspace = true }
+blst = { workspace = true }
+sha2 = { workspace = true }
+ed25519-dalek = { workspace = true }
+x25519-dalek = { workspace = true }
+hkdf = { workspace = true }
+chacha20poly1305 = { workspace = true }
+zeroize = { workspace = true }
+subtle = { workspace = true }

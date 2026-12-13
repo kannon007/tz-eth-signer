@@ -1,0 +1,36 @@
+# Rust build artifacts
+/target/
+**/target/
+
+# Python caches
+__pycache__/
+**/__pycache__/
+*.py[cod]
+
+# Virtual RPMB runtime state & local caches
+*.bin
+.cache/
+
+# Reproducibly fetched upstream Ethereum test vectors (fetch via `python3 scripts/fetch_vectors.py`)
+# Keep `test-vectors/MANIFEST.json` and `test-vectors/eip2335/` tracked in Git.
+test-vectors/consensus-spec-tests/
+test-vectors/bls12-381-tests-v0.1.2/
+test-vectors/eip3076/
+test-vectors/remote-signing-api-v1.4.0/
+test-vectors/*.tar.gz
+
+# Editor / OS clutter
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.vscode/
+.idea/
+
+# Internal local planning & pre-submission review notes (kept local only)
+docs/RFP_12209_BRIEF.md
+docs/AUDIT_REPORT.md
+docs/CODE_REVIEW_REPORT.md
+docs/LIDO_REVIEW_CRITIQUE.md
+docs/OPERATOR_UX_REVIEW.md
+docs/RED_TEAM_CRITIQUE.md

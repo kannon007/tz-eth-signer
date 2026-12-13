@@ -1,0 +1,37 @@
+[package]
+name = "tz-admin-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Production offline M-of-N admin ceremony, EIP-2335 keystore decryption, mTLS HTTP, and optional direct /dev/tee0 libteec CLI for tz-eth-signer"
+
+[features]
+default = []
+optee = ["dep:optee-teec"]
+
+[dependencies]
+tz-signer-wire = { workspace = true }
+tz-signer-core = { workspace = true, features = ["std"] }
+ed25519-dalek = { workspace = true }
+zeroize = { workspace = true }
+sha2 = { workspace = true }
+subtle = { workspace = true }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+hex = "0.4"
+getrandom = "0.2"
+aes = { version = "0.8", features = ["zeroize"] }
+ctr = { version = "0.9", features = ["zeroize"] }
+scrypt = { version = "0.11", default-features = false }
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+hmac = "0.12"
+unicode-normalization = "0.1"
+rustls = { workspace = true }
+rustls-pemfile = { workspace = true }
+rustls-pki-types = { workspace = true }
+optee-teec = { version = "0.10.0", optional = true }
+
+[dev-dependencies]
+rcgen = "0.13"
+tz-signer-core = { workspace = true, features = ["std", "test-utils"] }

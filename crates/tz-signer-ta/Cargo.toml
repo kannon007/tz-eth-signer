@@ -1,0 +1,26 @@
+[package]
+name = "tz-signer-ta"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "OP-TEE Trusted Application (S-EL0, no_std) for Arm TrustZone Ethereum Validator Signer backed exclusively by TEE_STORAGE_PRIVATE_RPMB"
+
+# Standalone manifest so cargo-optee builds cleanly without colliding with root Cargo.toml
+[workspace]
+
+[features]
+default = []
+
+[dependencies]
+tz-signer-wire = { path = "../tz-signer-wire", default-features = false }
+tz-signer-core = { path = "../tz-signer-core", default-features = false }
+optee-utee = { version = "0.10.0", default-features = false }
+zeroize = { version = "1.8.1", default-features = false, features = ["alloc"] }
+
+[build-dependencies]
+optee-utee-build = "0.10.0"
+
+[profile.release]
+panic = "abort"
+lto = true
+opt-level = 2

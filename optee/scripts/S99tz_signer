@@ -1,0 +1,74 @@
+#!/bin/sh
+# Auto-start tz-signer-http inside QEMU ARMv8 Normal World after S29rpmb_mount, S30optee, and S40network.
+#
+# Configuration via optional /mnt/host/tz_signer.env:
+#   MAX_BATCH_SIZE=64
+#   ENABLE_ADMIN_HTTP=1|0
+#   TLS_CERT=/mnt/host/tls/server.crt
+#   TLS_KEY=/mnt/host/tls/server.key
+#   TLS_CLIENT_CA=/mnt/host/tls/ca.crt
+#   ALLOW_INSECURE_REMOTE_HTTP=1|0 (defaults to 1 ONLY when TLS_CERT is unset in Phase-0 QEMU SLIRP)
+#
+# Optional container-local ephemeral SSH public key (/mnt/host/qemu_dev_ssh.pub) is installed
+# into /root/.ssh/authorized_keys for `run_qemu_signer.sh exec-guest` (local `/dev/tee0` admin CLI).
+case "$1" in
+  start)
+    if [ -f /mnt/host/qemu_dev_ssh.pub ]; then
+      mkdir -p /root/.ssh
+      chmod 0700 /root/.ssh
+      cp -f /mnt/host/qemu_dev_ssh.pub /root/.ssh/authorized_keys
+      chmod 0600 /root/.ssh/authorized_keys
+    fi
+
+    if [ -x /mnt/host/bin/tz-signer-http ]; then
+      # Ensure networking is up on eth0 for QEMU user-mode hostfwd (:9000)
+      if [ -e /sys/class/net/eth0 ]; then
+        ip link set eth0 up 2>/dev/null || ifconfig eth0 up 2>/dev/null || true
+        if ! ip addr show eth0 2>/dev/null | grep -q "inet "; then
+          udhcpc -i eth0 -n -q 2>/dev/null || true
+        fi
+      fi
+      MAX_BATCH_SIZE=64
+      ENABLE_ADMIN_HTTP=1
+      ENABLE_METRICS=0
+      TLS_CERT=""
+      TLS_KEY=""
+      TLS_CLIENT_CA=""
+      ALLOW_INSECURE_REMOTE_HTTP=""
+      if [ -f /mnt/host/tz_signer.env ]; then
+        . /mnt/host/tz_signer.env
+      fi
+
+      set -- --listen 0.0.0.0:9000 --max-batch-size "${MAX_BATCH_SIZE}"
+      if [ "${ENABLE_ADMIN_HTTP}" = "1" ]; then
+        set -- "$@" --enable-admin-http
+      fi
+      if [ "${ENABLE_METRICS}" = "1" ]; then
+        set -- "$@" --enable-metrics
+      fi
+      if [ -n "${TLS_CERT}" ] && [ -n "${TLS_KEY}" ]; then
+        set -- "$@" --tls-cert "${TLS_CERT}" --tls-key "${TLS_KEY}"
+        if [ -n "${TLS_CLIENT_CA}" ]; then
+          set -- "$@" --tls-client-ca "${TLS_CLIENT_CA}"
+        fi
+        if [ "${ALLOW_INSECURE_REMOTE_HTTP}" = "1" ]; then
+          set -- "$@" --allow-insecure-remote-http
+        fi
+      else
+        if [ "${ALLOW_INSECURE_REMOTE_HTTP:-1}" = "1" ]; then
+          set -- "$@" --allow-insecure-remote-http
+        fi
+      fi
+
+      echo "[S99tz_signer] starting tz-signer-http $*"
+      /mnt/host/bin/tz-signer-http "$@" >/mnt/host/tz-signer-http.log 2>&1 &
+      echo $! > /var/run/tz-signer-http.pid
+    fi
+    ;;
+  stop)
+    if [ -f /var/run/tz-signer-http.pid ]; then
+      kill "$(cat /var/run/tz-signer-http.pid)" 2>/dev/null || true
+      rm -f /var/run/tz-signer-http.pid
+    fi
+    ;;
+esac

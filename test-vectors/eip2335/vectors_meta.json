@@ -1,0 +1,9 @@
+{
+  "source_repo": "ethereum/ercs",
+  "commit": "be307c948f28897adb8f25afcc253c2c909de35d",
+  "sha256": "c2eb0c9d06c403d73885299b33ae040fba1b71b5d8797ab3f6eac312ac216097",
+  "password_unicode": "\ud835\udd31\ud835\udd22\ud835\udd30\ud835\udd31\ud835\udd2d\ud835\udd1e\ud835\udd30\ud835\udd30\ud835\udd34\ud835\udd2c\ud835\udd2f\ud835\udd21\ud83d\udd11",
+  "password_nfkd_utf8_hex": "0x7465737470617373776f7264f09f9491",
+  "expected_secret_hex": "0x000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f",
+  "expected_pubkey_hex": "0x9612d7a727c9d0a22e185a1c768478dfe919cada9266988cb32359c11f2b7b27f4ae4040902382ae2910c15e2b420d07"
+}

@@ -1,0 +1,19 @@
+{
+  "base_url": "https://127.0.0.1:9000",
+  "plaintext_http_rejected": true,
+  "no_client_cert_rejected": true,
+  "untrusted_client_cert_rejected": true,
+  "valid_client_cert_upcheck_ok": true,
+  "valid_client_cert_healthcheck_ok": true,
+  "valid_client_cert_sign_blst_verified": true,
+  "admin_http_disabled_404_verified": true,
+  "metrics_enabled_verified": {
+    "prometheus_metrics_200": true,
+    "stats_json_200": true,
+    "sign_succeeded_total": 1,
+    "tls_handshake_errors_total": 4
+  },
+  "tz_admin_cli_rustls_mtls_ok": true,
+  "pubkey_signed": "0x94b589e3a64282d5062a3481e5dcb9963ca095efc79e808d510159da151add22a9f0ff3c41c3d1d75a8620b368c11622",
+  "verdict": "PASS"
+}

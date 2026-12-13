@@ -1,0 +1,19 @@
+[package]
+name = "tz-signer-tests"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Real zero-mock verification suites for tz-signer-core and tz-signer-wire (38/38 EIP-3076, official BLS12-381 + consensus-spec-tests Phase0..Gloas, remote-signing-api v1.4.0, adversarial security)"
+
+[dependencies]
+tz-signer-wire = { workspace = true, features = ["std"] }
+tz-signer-core = { workspace = true, features = ["std", "test-utils"] }
+tz-admin-cli = { path = "../tz-admin-cli" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+serde_yaml = "0.9"
+hex = "0.4"
+ed25519-dalek = { workspace = true, features = ["std"] }
+sha2 = { workspace = true, features = ["std"] }
+zeroize = { workspace = true }
+getrandom = "0.2"

@@ -1,0 +1,445 @@
+diff --git a/tee-supplicant/src/rpmb.c b/tee-supplicant/src/rpmb.c
+index f90a57d..f1e4022 100644
+--- a/tee-supplicant/src/rpmb.c
++++ b/tee-supplicant/src/rpmb.c
+@@ -44,7 +44,11 @@
+ #include <unistd.h>
+ 
+ #ifdef RPMB_EMU
++#include <errno.h>
++#include <limits.h>
+ #include <stdarg.h>
++#include <stdint.h>
++#include <stdio.h>
+ #include "hmac_sha2.h"
+ #else
+ #include <errno.h>
+@@ -95,8 +99,11 @@ struct rpmb_data_frame {
+ #define RPMB_RESULT_OK				0x00
+ #define RPMB_RESULT_GENERAL_FAILURE		0x01
+ #define RPMB_RESULT_AUTH_FAILURE		0x02
++#define RPMB_RESULT_COUNTER_FAILURE		0x03
+ #define RPMB_RESULT_ADDRESS_FAILURE		0x04
++#define RPMB_RESULT_WRITE_FAILURE		0x05
+ #define RPMB_RESULT_AUTH_KEY_NOT_PROGRAMMED	0x07
++#define RPMB_RESULT_WR_CNT_EXPIRED		0x80
+ 	uint16_t msg_type;
+ #define RPMB_MSG_TYPE_REQ_AUTH_KEY_PROGRAM		0x0001
+ #define RPMB_MSG_TYPE_REQ_WRITE_COUNTER_VAL_READ	0x0002
+@@ -392,7 +399,7 @@ out:
+ /* Emulated rel_wr_sec_c value (reliable write size, *256 bytes) */
+ #define EMU_RPMB_REL_WR_SEC_C	1
+ /* Emulated rpmb_size_mult value (RPMB size, *128 kB) */
+-#define EMU_RPMB_SIZE_MULT	2
++#define EMU_RPMB_SIZE_MULT	8
+ 
+ #define EMU_RPMB_SIZE_BYTES	(EMU_RPMB_SIZE_MULT * 128 * 1024)
+ 
+@@ -414,6 +421,322 @@ static struct rpmb_emu rpmb_emu = {
+ 	.size = EMU_RPMB_SIZE_BYTES
+ };
+ 
++#define RPMB_PERSIST_MAGIC   0x424D5052U /* "RPMB" little-endian */
++#define RPMB_PERSIST_VERSION 1U
++#define RPMB_PERSIST_HDR_SIZE 52U
++#define RPMB_PERSIST_DEFAULT_PATH "/mnt/rpmb_hw/rpmb_state.bin"
++
++struct rpmb_persist_hdr {
++	uint32_t magic;
++	uint32_t version;
++	uint32_t write_counter;
++	uint32_t key_set;
++	uint32_t data_size;
++	uint8_t key[32];
++};
++
++_Static_assert(sizeof(struct rpmb_persist_hdr) == RPMB_PERSIST_HDR_SIZE,
++	       "rpmb_persist_hdr must be exactly 52 bytes");
++
++static int rpmb_persist_fd = -1;
++
++static void put_le32(uint8_t *dst, uint32_t v)
++{
++	dst[0] = (uint8_t)(v & 0xFFU);
++	dst[1] = (uint8_t)((v >> 8) & 0xFFU);
++	dst[2] = (uint8_t)((v >> 16) & 0xFFU);
++	dst[3] = (uint8_t)((v >> 24) & 0xFFU);
++}
++
++static uint32_t get_le32(const uint8_t *src)
++{
++	return ((uint32_t)src[0]) |
++	       ((uint32_t)src[1] << 8) |
++	       ((uint32_t)src[2] << 16) |
++	       ((uint32_t)src[3] << 24);
++}
++
++static void encode_persist_hdr(uint8_t out[RPMB_PERSIST_HDR_SIZE],
++			       const struct rpmb_emu *mem)
++{
++	put_le32(out + 0, RPMB_PERSIST_MAGIC);
++	put_le32(out + 4, RPMB_PERSIST_VERSION);
++	put_le32(out + 8, mem->write_counter);
++	put_le32(out + 12, mem->key_set ? 1U : 0U);
++	put_le32(out + 16, (uint32_t)mem->size);
++	memcpy(out + 20, mem->key, 32);
++}
++
++static void decode_persist_hdr(const uint8_t raw[RPMB_PERSIST_HDR_SIZE],
++			       struct rpmb_persist_hdr *hdr)
++{
++	hdr->magic = get_le32(raw + 0);
++	hdr->version = get_le32(raw + 4);
++	hdr->write_counter = get_le32(raw + 8);
++	hdr->key_set = get_le32(raw + 12);
++	hdr->data_size = get_le32(raw + 16);
++	memcpy(hdr->key, raw + 20, sizeof(hdr->key));
++}
++
++static const char *rpmb_persist_path(void)
++{
++	const char *p = getenv("RPMB_PERSIST_PATH");
++
++	if (p && p[0] != '\0')
++		return p;
++	return RPMB_PERSIST_DEFAULT_PATH;
++}
++
++static int write_all_fd(int fd, const uint8_t *buf, size_t len)
++{
++	size_t off = 0;
++
++	while (off < len) {
++		ssize_t w = write(fd, buf + off, len - off);
++
++		if (w < 0) {
++			if (errno == EINTR)
++				continue;
++			return -1;
++		}
++		if (w == 0) {
++			errno = EIO;
++			return -1;
++		}
++		off += (size_t)w;
++	}
++	return 0;
++}
++
++static int pwrite_all_fd(int fd, const uint8_t *buf, size_t len, off_t pos)
++{
++	size_t off = 0;
++
++	while (off < len) {
++		ssize_t w = pwrite(fd, buf + off, len - off, pos + (off_t)off);
++
++		if (w < 0) {
++			if (errno == EINTR)
++				continue;
++			return -1;
++		}
++		if (w == 0) {
++			errno = EIO;
++			return -1;
++		}
++		off += (size_t)w;
++	}
++	return 0;
++}
++
++static int read_all_fd(int fd, uint8_t *buf, size_t len)
++{
++	size_t off = 0;
++
++	while (off < len) {
++		ssize_t r = read(fd, buf + off, len - off);
++
++		if (r < 0) {
++			if (errno == EINTR)
++				continue;
++			return -1;
++		}
++		if (r == 0)
++			return -1;
++		off += (size_t)r;
++	}
++	return 0;
++}
++
++static int fsync_eintr(int fd)
++{
++	int rc = 0;
++
++	do {
++		rc = fsync(fd);
++	} while (rc != 0 && errno == EINTR);
++	return rc;
++}
++
++static int fdatasync_eintr(int fd)
++{
++	int rc = 0;
++
++	do {
++		rc = fdatasync(fd);
++	} while (rc != 0 && errno == EINTR);
++	return rc;
++}
++
++static int rpmb_emu_persist_full(const struct rpmb_emu *mem)
++{
++	const char *path = rpmb_persist_path();
++	char tmp_path[PATH_MAX] = { 0 };
++	char dir_path[PATH_MAX] = { 0 };
++	char *slash = NULL;
++	uint8_t raw_hdr[RPMB_PERSIST_HDR_SIZE];
++	int fd = -1;
++	int dir_fd = -1;
++	int n = 0;
++
++	n = snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", path);
++	if (n < 0 || n >= (int)sizeof(tmp_path)) {
++		EMSG("RPMB persist path too long: %s", path);
++		return -1;
++	}
++
++	encode_persist_hdr(raw_hdr, mem);
++
++	fd = open(tmp_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
++	if (fd < 0) {
++		EMSG("Failed to open RPMB persist temp %s (%s)",
++		     tmp_path, strerror(errno));
++		return -1;
++	}
++	(void)fchmod(fd, 0644);
++	if (write_all_fd(fd, raw_hdr, sizeof(raw_hdr)) != 0 ||
++	    write_all_fd(fd, mem->buf, mem->size) != 0 ||
++	    fsync_eintr(fd) != 0) {
++		EMSG("Failed to write/fsync RPMB persist file %s (%s)",
++		     tmp_path, strerror(errno));
++		close(fd);
++		unlink(tmp_path);
++		return -1;
++	}
++	if (close(fd) != 0) {
++		unlink(tmp_path);
++		return -1;
++	}
++	if (rename(tmp_path, path) != 0) {
++		EMSG("Failed to rename RPMB persist file %s -> %s (%s)",
++		     tmp_path, path, strerror(errno));
++		unlink(tmp_path);
++		return -1;
++	}
++
++	n = snprintf(dir_path, sizeof(dir_path), "%s", path);
++	if (n > 0 && n < (int)sizeof(dir_path)) {
++		slash = strrchr(dir_path, '/');
++		if (slash) {
++			*slash = '\0';
++			dir_fd = open(dir_path[0] ? dir_path : "/", O_RDONLY | O_CLOEXEC);
++			if (dir_fd >= 0) {
++				(void)fsync_eintr(dir_fd);
++				close(dir_fd);
++			}
++		}
++	}
++	if (rpmb_persist_fd >= 0) {
++		close(rpmb_persist_fd);
++		rpmb_persist_fd = -1;
++	}
++	rpmb_persist_fd = open(path, O_RDWR | O_CLOEXEC);
++	return 0;
++}
++
++static int rpmb_emu_persist_range(const struct rpmb_emu *mem,
++				  size_t start, size_t size,
++				  const uint8_t *backup)
++{
++	const char *path = rpmb_persist_path();
++	uint8_t raw_hdr[RPMB_PERSIST_HDR_SIZE];
++
++	if (rpmb_persist_fd < 0) {
++		rpmb_persist_fd = open(path, O_RDWR | O_CLOEXEC);
++		if (rpmb_persist_fd < 0) {
++			if (errno == ENOENT)
++				return rpmb_emu_persist_full(mem);
++			EMSG("Failed to open RPMB persist file %s (%s)",
++			     path, strerror(errno));
++			return -1;
++		}
++	}
++
++	encode_persist_hdr(raw_hdr, mem);
++
++	/* Persist addressed sector(s) before committing incremented write_counter. */
++	if (pwrite_all_fd(rpmb_persist_fd, mem->buf + start, size,
++			  (off_t)(RPMB_PERSIST_HDR_SIZE + start)) != 0 ||
++	    fdatasync_eintr(rpmb_persist_fd) != 0) {
++		EMSG("Failed to pwrite/fdatasync RPMB data range (%s)",
++		     strerror(errno));
++		/* Best-effort restore previous sector bytes on disk before closing fd. */
++		if (backup) {
++			(void)pwrite_all_fd(rpmb_persist_fd, backup, size,
++					    (off_t)(RPMB_PERSIST_HDR_SIZE + start));
++			(void)fdatasync_eintr(rpmb_persist_fd);
++		}
++		close(rpmb_persist_fd);
++		rpmb_persist_fd = -1;
++		return -1;
++	}
++	if (pwrite_all_fd(rpmb_persist_fd, raw_hdr, sizeof(raw_hdr), 0) != 0 ||
++	    fdatasync_eintr(rpmb_persist_fd) != 0) {
++		EMSG("Failed to pwrite/fdatasync RPMB header (%s); rolling back disk sector",
++		     strerror(errno));
++		if (backup) {
++			(void)pwrite_all_fd(rpmb_persist_fd, backup, size,
++					    (off_t)(RPMB_PERSIST_HDR_SIZE + start));
++			(void)fdatasync_eintr(rpmb_persist_fd);
++		}
++		close(rpmb_persist_fd);
++		rpmb_persist_fd = -1;
++		return -1;
++	}
++	return 0;
++}
++
++static int rpmb_emu_ensure_loaded(struct rpmb_emu *mem)
++{
++	static bool loaded = false;
++	const char *path = rpmb_persist_path();
++	uint8_t raw_hdr[RPMB_PERSIST_HDR_SIZE];
++	struct rpmb_persist_hdr hdr;
++	int fd = -1;
++
++	if (loaded)
++		return 0;
++
++	fd = open(path, O_RDONLY | O_CLOEXEC);
++	if (fd < 0) {
++		if (errno == ENOENT) {
++			IMSG("RPMB persist store %s not initialized yet (fresh partition)",
++			     path);
++			loaded = true;
++			return 0;
++		}
++		EMSG("Cannot open RPMB persist store %s (%s)",
++		     path, strerror(errno));
++		return -1;
++	}
++
++	memset(&hdr, 0, sizeof(hdr));
++	if (read_all_fd(fd, raw_hdr, sizeof(raw_hdr)) != 0) {
++		EMSG("Corrupt RPMB persist header %s", path);
++		close(fd);
++		return -1;
++	}
++	decode_persist_hdr(raw_hdr, &hdr);
++	if (hdr.magic != RPMB_PERSIST_MAGIC ||
++	    hdr.version != RPMB_PERSIST_VERSION ||
++	    hdr.data_size != mem->size ||
++	    read_all_fd(fd, mem->buf, mem->size) != 0) {
++		memset(mem->buf, 0, mem->size);
++		EMSG("Corrupt RPMB persist store %s", path);
++		close(fd);
++		return -1;
++	}
++	close(fd);
++
++	memcpy(mem->key, hdr.key, sizeof(mem->key));
++	mem->key_set = (hdr.key_set != 0);
++	mem->write_counter = hdr.write_counter;
++	loaded = true;
++	IMSG("Loaded persistent virtual RPMB from %s (key_set=%d, write_counter=%u)",
++	     path, mem->key_set ? 1 : 0, mem->write_counter);
++	return 0;
++}
++
+ static struct rpmb_emu *mem_for_fd(int fd)
+ {
+ 	static int sfd = -1;
+@@ -424,6 +747,8 @@ static struct rpmb_emu *mem_for_fd(int fd)
+ 		EMSG("Emulating more than 1 RPMB partition is not supported");
+ 		return NULL;
+ 	}
++	if (rpmb_emu_ensure_loaded(&rpmb_emu) != 0)
++		return NULL;
+ 
+ 	return &rpmb_emu;
+ }
+@@ -527,13 +852,32 @@ static uint16_t ioctl_emu_mem_transfer(struct rpmb_emu *mem,
+ 	size_t size = nfrm * 256;
+ 	size_t i = 0;
+ 	uint8_t *memptr = NULL;
++	uint8_t *backup = NULL;
+ 
+-	if (start > mem->size || start + size > mem->size) {
++	if (nfrm == 0 || nfrm > mem->size / 256 || start > mem->size || size > mem->size - start) {
+ 		EMSG("Transfer bounds exceeed emulated memory");
+ 		return gen_msb1st_result(RPMB_RESULT_ADDRESS_FAILURE);
+ 	}
+-	if (to_mmc && !is_hmac_valid(mem, frm, nfrm))
+-		return gen_msb1st_result(RPMB_RESULT_AUTH_FAILURE);
++	if (to_mmc) {
++		if (!is_hmac_valid(mem, frm, nfrm))
++			return gen_msb1st_result(RPMB_RESULT_AUTH_FAILURE);
++		if (mem->write_counter == UINT32_MAX) {
++			EMSG("RPMB write counter expired");
++			return gen_msb1st_result(RPMB_RESULT_WR_CNT_EXPIRED);
++		}
++		for (i = 0; i < nfrm; i++) {
++			if (ntohl(frm[i].write_counter) != mem->write_counter) {
++				EMSG("RPMB write counter mismatch: req=%u hw=%u",
++				     ntohl(frm[i].write_counter),
++				     mem->write_counter);
++				return gen_msb1st_result(RPMB_RESULT_COUNTER_FAILURE);
++			}
++		}
++		backup = malloc(size);
++		if (!backup)
++			return gen_msb1st_result(RPMB_RESULT_GENERAL_FAILURE);
++		memcpy(backup, mem->buf + start, size);
++	}
+ 
+ 	DMSG("Transferring %zu 256-byte data block%s %s MMC (block offset=%zu)",
+ 	     nfrm, (nfrm > 1) ? "s" : "", to_mmc ? "to" : "from", start / 256);
+@@ -541,8 +885,6 @@ static uint16_t ioctl_emu_mem_transfer(struct rpmb_emu *mem,
+ 		memptr = mem->buf + start + i * 256;
+ 		if (to_mmc) {
+ 			memcpy(memptr, frm[i].data, 256);
+-			mem->write_counter++;
+-			frm[i].write_counter = htonl(mem->write_counter);
+ 			frm[i].msg_type =
+ 				htons(RPMB_MSG_TYPE_RESP_AUTH_DATA_WRITE);
+ 		} else {
+@@ -555,6 +897,18 @@ static uint16_t ioctl_emu_mem_transfer(struct rpmb_emu *mem,
+ 		}
+ 		frm[i].op_result = gen_msb1st_result(RPMB_RESULT_OK);
+ 	}
++	if (to_mmc) {
++		mem->write_counter++;
++		if (rpmb_emu_persist_range(mem, start, size, backup) != 0) {
++			memcpy(mem->buf + start, backup, size);
++			mem->write_counter--;
++			free(backup);
++			return gen_msb1st_result(RPMB_RESULT_WRITE_FAILURE);
++		}
++		free(backup);
++		for (i = 0; i < nfrm; i++)
++			frm[i].write_counter = htonl(mem->write_counter);
++	}
+ 	dump_blocks(mem->last_op.address, nfrm, mem->buf + start, to_mmc);
+ 
+ 	if (!to_mmc)
+@@ -583,6 +937,11 @@ static uint16_t ioctl_emu_setkey(struct rpmb_emu *mem,
+ 	dump_buffer("Setting key", frm->key_mac, 32);
+ 	memcpy(mem->key, frm->key_mac, 32);
+ 	mem->key_set = true;
++	if (rpmb_emu_persist_full(mem) != 0) {
++		memset(mem->key, 0, sizeof(mem->key));
++		mem->key_set = false;
++		return gen_msb1st_result(RPMB_RESULT_WRITE_FAILURE);
++	}
+ 
+ 	return gen_msb1st_result(RPMB_RESULT_OK);
+ }

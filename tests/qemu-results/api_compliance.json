@@ -1,0 +1,52 @@
+{
+  "types_passed": [
+    "AGGREGATE_AND_PROOF",
+    "AGGREGATE_AND_PROOF_V2",
+    "AGGREGATION_SLOT",
+    "ATTESTATION",
+    "BLOCK",
+    "BLOCK_V2",
+    "BUILDER_REQUEST_AUTH",
+    "DEPOSIT",
+    "EXECUTION_PAYLOAD_BID",
+    "EXECUTION_PAYLOAD_ENVELOPE",
+    "PAYLOAD_ATTESTATION_MESSAGE",
+    "PROPOSER_PREFERENCES",
+    "RANDAO_REVEAL",
+    "SYNC_COMMITTEE_CONTRIBUTION_AND_PROOF",
+    "SYNC_COMMITTEE_MESSAGE",
+    "SYNC_COMMITTEE_SELECTION_PROOF",
+    "VALIDATOR_REGISTRATION",
+    "VOLUNTARY_EXIT"
+  ],
+  "error_checks": [
+    "BLOCK_V2 (ALTAIR) 4B Minimal on Mainnet -> 400",
+    "VOLUNTARY_EXIT locked -> 403",
+    "SYNC_COMMITTEE_CONTRIBUTION_AND_PROOF 1B Minimal on Mainnet -> 400",
+    "VALIDATOR_REGISTRATION pubkey mismatch -> 403",
+    "VALIDATOR_REGISTRATION gas_limit>max -> 403",
+    "DEPOSIT locked -> 403",
+    "DEPOSIT pubkey mismatch -> 403",
+    "DEPOSIT genesis_fork_version mismatch -> 403",
+    "DELETE /upcheck -> 405",
+    "POST /api/v1/eth2/publicKeys -> 405",
+    "GET /api/v1/eth2/sign/0x94b589e3a64282d5062a3481e5dcb9963ca095efc79e808d510159da151add22a9f0ff3c41c3d1d75a8620b368c11622 -> 405",
+    "double block -> 412",
+    "surround attestation -> 412",
+    "unknown pubkey -> 404",
+    "attacker fee_recipient -> 403",
+    "spoofed GVR -> 403",
+    "tampered signingRoot -> 400",
+    "malformed JSON -> 400"
+  ],
+  "bls_signatures_verified": 22,
+  "cl_http_quirks_passed": [
+    "uppercase_0X_pubkey_accept_star",
+    "unprefixed_96hex_pubkey_accept_json",
+    "lowercase_0x_pubkey_accept_text_plain",
+    "healthcheck_get_head_200",
+    "trailing_and_double_slash_normalization",
+    "block_v2_camel_case_beaconBlock_blockHeader",
+    "single_socket_keep_alive_12_5s_slot_no_spurious_408"
+  ]
+}

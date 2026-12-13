@@ -1,0 +1,33 @@
+#!/bin/sh
+# Mount isolated host-backed virtual RPMB volume (/mnt/rpmb_hw) and artifact share (/mnt/host)
+# BEFORE S30optee starts tee-supplicant. Guest REE FS (/var/lib/tee, /data/tee) remains inside
+# guest volatile/REE storage so REE rollbacks and cold reboots cannot affect RPMB state.
+case "$1" in
+  start)
+    mkdir -p /mnt/rpmb_hw /mnt/host /data/tee
+    if ! mountpoint -q /mnt/rpmb_hw 2>/dev/null; then
+      mount -t 9p -o trans=virtio,version=9p2000.L,msize=1048576 rpmb_hw /mnt/rpmb_hw
+    fi
+    if ! mountpoint -q /mnt/rpmb_hw 2>/dev/null; then
+      echo "FATAL [S29rpmb_mount]: /mnt/rpmb_hw failed to mount; refusing volatile initramfs RPMB fallback" >&2
+      exit 1
+    fi
+    if ! mountpoint -q /mnt/host 2>/dev/null; then
+      mount -t 9p -o trans=virtio,version=9p2000.L,msize=1048576 host /mnt/host || true
+    fi
+    # Phase-0 QEMU virtio-9p host-UID mapping: allow guest uid `tee` to create
+    # `rpmb_state.bin` inside the host-owned mountpoint while keeping `rpmb_state.bin`
+    # itself non-world-writable (0644, owned by uid `tee`).
+    chmod 0777 /mnt/rpmb_hw 2>/dev/null || true
+    if [ -f /mnt/rpmb_hw/rpmb_state.bin ]; then
+      chmod 0644 /mnt/rpmb_hw/rpmb_state.bin 2>/dev/null || true
+    fi
+    # Copy host-deployed signed OP-TEE TAs into /lib/optee_armtz on boot
+    if [ -d /mnt/host/ta ]; then
+      cp -f /mnt/host/ta/*.ta /lib/optee_armtz/ 2>/dev/null || true
+      chmod 0444 /lib/optee_armtz/*.ta 2>/dev/null || true
+    fi
+    ;;
+  stop)
+    ;;
+esac

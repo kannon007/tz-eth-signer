@@ -1,0 +1,94 @@
+{
+  "label": "group_commit",
+  "validators_per_slot": 128,
+  "slots_measured": 3,
+  "total_attestations_signed_and_verified": 384,
+  "max_batch_size_config": 64,
+  "max_batch_observed": 64,
+  "total_ta_rpmb_commits": 19,
+  "total_rpmb_frame_writes": 266,
+  "rpmb_writes_per_attestation": 0.0495,
+  "mean_slot_wall_clock_ms": 4905.52,
+  "mean_throughput_sigs_per_sec": 26.09,
+  "aggregate_latency_ms": {
+    "min": 759.66,
+    "p50": 2520.44,
+    "p95": 3756.38,
+    "p99": 4759.42,
+    "max": 5278.08
+  },
+  "slots": [
+    {
+      "slot_index": 0,
+      "epoch_pair": [
+        2000,
+        2001
+      ],
+      "attestations": 128,
+      "wall_clock_ms": 3925.57,
+      "throughput_sigs_per_sec": 32.61,
+      "latency_ms": {
+        "min": 1734.58,
+        "p50": 2685.26,
+        "p95": 3582.98,
+        "p99": 3730.04,
+        "max": 3801.39,
+        "mean": 2880.65
+      },
+      "ta_rpmb_commits": 3,
+      "rpmb_frame_writes": 42,
+      "rpmb_writes_per_attestation": 0.0234,
+      "max_batch_size_config": 64,
+      "max_batch_observed": 64,
+      "bls_verified": 128
+    },
+    {
+      "slot_index": 1,
+      "epoch_pair": [
+        2001,
+        2002
+      ],
+      "attestations": 128,
+      "wall_clock_ms": 5723.09,
+      "throughput_sigs_per_sec": 22.37,
+      "latency_ms": {
+        "min": 759.66,
+        "p50": 1741.21,
+        "p95": 4427.57,
+        "p99": 5268.38,
+        "max": 5278.08,
+        "mean": 2303.15
+      },
+      "ta_rpmb_commits": 9,
+      "rpmb_frame_writes": 126,
+      "rpmb_writes_per_attestation": 0.0703,
+      "max_batch_size_config": 64,
+      "max_batch_observed": 64,
+      "bls_verified": 128
+    },
+    {
+      "slot_index": 2,
+      "epoch_pair": [
+        2002,
+        2003
+      ],
+      "attestations": 128,
+      "wall_clock_ms": 5067.89,
+      "throughput_sigs_per_sec": 25.26,
+      "latency_ms": {
+        "min": 810.84,
+        "p50": 1924.35,
+        "p95": 3600.23,
+        "p99": 4108.45,
+        "max": 4759.42,
+        "mean": 2321.67
+      },
+      "ta_rpmb_commits": 7,
+      "rpmb_frame_writes": 98,
+      "rpmb_writes_per_attestation": 0.0547,
+      "max_batch_size_config": 64,
+      "max_batch_observed": 64,
+      "bls_verified": 128
+    }
+  ]
+}

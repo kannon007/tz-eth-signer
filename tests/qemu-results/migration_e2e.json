@@ -1,0 +1,39 @@
+{
+  "ta_import_pubkey": "0xe6c67452241e1100153b2a1f1af93b8c4946e684ed0dd0e1adaa33bae0833968",
+  "rotated_import_pubkey": "0x050c2e74d8a7dbd54c1920113d7dfc0fb4bc82a2a6f809cb435bd04ca5b2725f",
+  "migrated_pubkey": "0x8e41334b30378f17b548aff186d39d46c14a4fa0a97c700db8ef252fe986356acadba84166eb1f01a270ed0d4082a86c",
+  "eip2335_imported_pubkey": "0x9612d7a727c9d0a22e185a1c768478dfe919cada9266988cb32359c11f2b7b27f4ae4040902382ae2910c15e2b420d07",
+  "zero_plaintext_on_wire_verified": true,
+  "aead_wrong_key_tamper_rejected": "InvalidKeyMaterial",
+  "exported_eip3076_version": "5",
+  "exported_validator_count": 2,
+  "tombstone_and_interchange_conflicts_412": [
+    "same_slot",
+    "lower_slot",
+    "double_vote",
+    "surround_vote"
+  ],
+  "post_migration_advancing_duties_verified": [
+    "block_slot_8001",
+    "att_800_802"
+  ],
+  "key_rotations_verified": [
+    "RotateImportKey",
+    "RotateAdminSet(1-of-1)",
+    "RotateAdminSet(2-of-3)"
+  ],
+  "presigned_exit_unpinned_capella_rejected": "InvalidPolicy",
+  "presigned_exit_verified_while_http_locked": true,
+  "presigned_exit_strict_beacon_api_schema_verified": true,
+  "eip2335_2of3_ceremony_verified": true,
+  "inspect_bundle_verified": true,
+  "lr07_secure_world_uart1_markers": [
+    "CMD_INIT OK gvr=0x04700007fabc8282644aed6d1c7c9e21d38a03a0c4ba193f3afe428824b3a673",
+    "admin_threshold=",
+    "admin_set_hash=0x",
+    "RotateImportKey OK",
+    "RotateAdminSet OK",
+    "SignPreSignedExit OK pubkey=0x94b589e3a64282d5062a3481e5dcb9963ca095efc79e808d510159da151add22a9f0ff3c41c3d1d75a8620b368c11622 epoch=250 validator_index=42 signing_root=0x"
+  ],
+  "verdict": "PASS"
+}
