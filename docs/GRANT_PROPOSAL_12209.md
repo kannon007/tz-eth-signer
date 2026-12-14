@@ -1,8 +1,9 @@
-# [LEGO Grant Proposal] `tz-eth-signer`: Arm TrustZone / OP-TEE + eMMC RPMB Ethereum Validator Signer (RFP #12209)
+# LEGO Grant Proposal: `tz-eth-signer`, an Arm TrustZone / OP-TEE + eMMC RPMB Ethereum validator signer
 
-- **Program**: Lido LEGO Boulder Grant ([RFP #12209](https://research.lido.fi/t/12209))
+- **Program**: Lido LEGO Boulder Grant ([RFP #12209](https://research.lido.fi/t/12209)) · **Forum Post**: [Topic #12304](https://research.lido.fi/t/lego-grant-proposal-tz-eth-signer-an-arm-trustzone-op-tee-emmc-rpmb-ethereum-validator-signer/12304)
 - **Ask**: `$33,000 USD` in stablecoins (incl. `$1,200` lab BOM; `25% / 50% / 25%`)
-- **License**: Dual `MIT OR Apache-2.0` (105 workspace + 65 TA crates, 100% permissive, zero `tee-signer` reuse)
+- **30-Day Hoodi Target**: ~10 weeks after approval (Weeks 1–5 physical silicon bring-up + 7-day Curated review; Weeks 6–10 continuous 30-day Hoodi run)
+- **License & Maintenance**: Dual `MIT OR Apache-2.0` (105 workspace + 65 TA crates, 100% permissive, zero `tee-signer` reuse); **18-month maintenance commitment** from first release (first 9 months covered by this grant, eligible for yearly renewal if a Curated operator runs it on mainnet by month 9)
 
 ## Summary
 
@@ -54,12 +55,13 @@ Closed vendor firmware and host tools:
 - **`STM32MP257F-DK`**: Mask BootROM, Synopsys DDR blob `lpddr4_pmu_train.bin` (`stm32-ddr-phy-binary`, BL2), eMMC 5.1 controller FW, host `STM32_SigningTool` (Wi-Fi/BT FW excluded).
 - **`i.MX 8M Plus`**: Mask BootROM, 4 Synopsys LPDDR4 blobs (`lpddr4_pmu_train_{1d,2d}_{imem,dmem}.bin`, SPL pre-TrustZone), eMMC 5.1 controller FW, host `IMX_CST_TOOL_NEW` (HDMI/DP/SDMA FW excluded).
 
-## Scope and Non-Goals
+## Appendix Exceptions and Scope Boundaries
 
+Explicit exceptions and honest boundaries against the RFP #12209 Appendix:
+- **Physical silicon vs. Phase-0 emulator (re: Post #16)**: Phase-0 currently runs on QEMU ARMv8 + OP-TEE 4.11.0 with dev flags (`CFG_RPMB_TESTKEY=y`, `CFG_RPMB_WRITE_KEY=y`) on a host-backed virtual RPMB file, not yet on fused physical boards. Milestone 2 locks down fused SoC HUK, `CFG_RPMB_TESTKEY=n`, `CFG_RPMB_WRITE_KEY=n`, `RPMB_EMU=0`, and an offline RSA-4096 `TA_SIGN_KEY`. We are open to gating initial payout on a physical `STM32MP257F-DK` signing demo if LEGO prefers, and we welcome 1–2 Lido CSM or Curated operators to co-test physical boards on Hoodi during M2.
+- **Local `BLOCK_V2` `fee_recipient`**: `remote-signing-api v1.4.0` sends only a 112-byte `BeaconBlockHeader` for Bellatrix–Gloas `BLOCK_V2`, so the TA cannot inspect `fee_recipient` inside local non-builder `body_root`. Locked `fee_recipient` / `max_gas_limit` enforce MEV-Boost `VALIDATOR_REGISTRATION` and Gloas ePBS today; M2 adds S-EL0 Nimbus `Verifying Web3Signer` (`proofs`) verification into `body_root`.
 - **Safety vs. liveness under host `root`**: Key isolation and anti-slashing hold under Linux `root` compromise. Liveness does not: host `root` controls power/network and can advance watermarks into `412` rejections (inactivity leak, never slashing). Native mTLS blocks LAN peers.
-- **Local `BLOCK_V2` `fee_recipient`**: `remote-signing-api v1.4.0` sends only a 112-byte `BeaconBlockHeader` for Bellatrix–Gloas `BLOCK_V2`. Locked `fee_recipient` / `max_gas_limit` enforce MEV-Boost `VALIDATOR_REGISTRATION` and Gloas ePBS today; M2 adds S-EL0 Nimbus `Verifying Web3Signer` (`proofs`) verification into `body_root`.
-- **Dead-board DR**: TA-generated keys (`GenerateKey`) cannot be cloned; operators avoid lockup via pre-signed EIP-7044 exits (`SignPreSignedExit`, Validator Ejector compatible) or EIP-7002. Operators using `ImportEncryptedKey` + cold backup must follow the single-active-instance / eMMC destruction rules in [`docs/THREAT-MODEL.md`][tm].
-- **Phase-0 vs. M2 & audits**: QEMU Phase-0 uses dev flags (`CFG_RPMB_TESTKEY=y`, `CFG_RPMB_WRITE_KEY=y`) on a virtual RPMB file; M2 locks down fused HUK, `CFG_RPMB_TESTKEY=n`, `CFG_RPMB_WRITE_KEY=n`, `RPMB_EMU=0`, and offline RSA-4096 `TA_SIGN_KEY`. Invasive decapping and voltage glitching are out of scope. No third-party audit has been performed yet; external audit collaboration in M2 is welcome.
+- **Dead-board DR & physical attacks**: TA-generated keys (`GenerateKey`) cannot be cloned; operators avoid lockup via pre-signed EIP-7044 exits (`SignPreSignedExit`, Validator Ejector compatible) or EIP-7002. Operators using `ImportEncryptedKey` + cold backup must follow the single-active-instance / eMMC destruction rules in [`docs/THREAT-MODEL.md`][tm]. Invasive decapping and voltage glitching are out of scope. No third-party audit has been performed yet; external audit collaboration in M2 is welcome.
 
 ## Milestones and Budget (`$33,000`)
 
@@ -67,7 +69,7 @@ Closed vendor firmware and host tools:
 | :--- | :---: | :---: | :--- |
 | **M1: Approval & Lab** | 25% (`$8,250`, incl. `$1,200` BOM) | On Approval | Public `v0.1.0-phase0` tag; procure 2x `STM32MP257F-DK` (~$280), 2x `phyBOARD-Pollux` (~$600), 1x `FRDM-IMX93` (~$120 cross-check), USB-Ethernet adapters & shipping (~$200) so one unit per primary board can be permanently fused CLOSED + RPMB-locked. |
 | **M2: Physical Silicon & Hoodi** | 50% (`$16,500`) | Weeks 1–10 | 1. Reproducible hardened images for `STM32MP257F-DK` and `phyBOARD-Pollux` (fused Secure Boot, `CFG_RPMB_TESTKEY=n`, `CFG_RPMB_WRITE_KEY=n`, `RPMB_EMU=0`, `CFG_REE_FS=n`, `CFG_TA_VERSION_DB_RPMB=y`, offline `TA_SIGN_KEY`, pinned DDR blob SHA-256s).<br>2. Power-cut tests, eMMC user-partition rollback rejection, 128–1,024-val Cortex-A benchmarks, S-EL0 Nimbus `Verifying Web3Signer` (`proofs`).<br>3. 7-day Curated review + 30-day Hoodi run across >= 3 stock CLs over mTLS with Lido NOM stake, 0 slashings, public duty logs, and runbooks. |
-| **M3: 9-Month Maintenance** | 25% (`$8,250`, 3x `$2,750`) | Months 1–9 post-M2 | Quarterly signed releases for Fulu / Gloas / Heze forks, OP-TEE / TF-A / `blst` / `rustls` CVE patches, lab CI, and CSM/Curated onboarding (best-effort fork updates through Month 18). |
+| **M3: Maintenance & Hard Forks** | 25% (`$8,250`, 3x `$2,750`) | Months 1–9 post-M2 *(18-mo commitment)* | Quarterly signed releases for Fulu / Gloas / Heze forks, OP-TEE / TF-A / `blst` / `rustls` CVE patches, lab CI, and CSM/Curated onboarding. Full **18-month maintenance commitment** from first release (first 9 months covered by grant; eligible for yearly renewal if a Curated operator runs it on mainnet by month 9). |
 
 **Support requested from Lido NOM / LEGO**: (1) Hoodi testnet stake for M2 (128+ validators across Lighthouse, Prysm, and Nimbus/Teku/Lodestar); (2) Curated/CSM feedback on `tz-admin-cli` M-of-N ceremonies and Validator Ejector exits.
 
@@ -76,7 +78,7 @@ Closed vendor firmware and host tools:
 - **Applicant**: `kannon007` ([`https://github.com/kannon007`](https://github.com/kannon007))
 - **Background**: Independent Web3 systems engineer; author of [`lido-csm-mcp`](https://github.com/kannon007/lido-csm-mcp) (`v0.3.1` on PyPI, zero-custody MCP & CLI for Lido `0x01`/`0x02` CSM v3 operators).
 - **Repository**: [`https://github.com/kannon007/tz-eth-signer`](https://github.com/kannon007/tz-eth-signer) (`v0.1.0-phase0`)
-- **Payout Address**: `[0x... Ethereum Mainnet address — fill before posting]`
+- **Payout Address**: `0x74a9e321BDC47a2FC4750161C06a77D5b8086a63` (Ethereum Mainnet)
 - **Repo Docs**: [`README.md`][rm] · [`docs/THREAT-MODEL.md`][tm] · [`docs/OPERATOR_GUIDE.md`][og] · [`optee/README.md`][op] · [`devnet/README.md`][dn]
 
 [rm]: https://github.com/kannon007/tz-eth-signer/blob/main/README.md
