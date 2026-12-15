@@ -8,13 +8,19 @@
 ![Ethereum Spec Vectors](https://img.shields.io/badge/Specs-840%20SSZ%20%7C%2038%20EIP--3076%20%7C%2081%20BLS-2EA043?style=flat-square)
 ![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-blue?style=flat-square)
 
+<p align="center">
+  <img src="docs/assets/demo_v4.gif" alt="tz-eth-signer V4.1 QEMU ARMv8 OP-TEE leanXMSS + A/B RPMB anti-rollback demo" width="100%" />
+</p>
+
 > **Docs**: [`docs/ARCHITECTURE_V4.md`](docs/ARCHITECTURE_V4.md) | [`docs/THREAT-MODEL.md`](docs/THREAT-MODEL.md) | [`docs/OPERATOR_GUIDE.md`](docs/OPERATOR_GUIDE.md) | [`docs/AMENDMENT_1_ADDENDUM.md`](docs/AMENDMENT_1_ADDENDUM.md) | [`optee/README.md`](optee/README.md)
 
 ---
 
 ## Architecture
 
-Normal World Linux (REE) handles hardened mTLS networking (isolated pre-auth TLS handshake semaphore, HTTP/1 header/idle timeouts, HTTP/2 stream cap, deterministic graceful shutdown drain), JSON DTOs, authenticated binary-heap Merkle witness caching on disk (`.tzwt` `2,098,456 B` / `.tzvr` `4,194,412 B` with SHA-256 + local Merkle pre-SMC verification & bounded self-healing), and striped multi-core `rayon` randomizer grinding over EF's `keccak256` SIMD kernels. Secure World (OP-TEE `S-EL0`, `#![no_std]`, `TA_FLAG_SINGLE_INSTANCE | TA_FLAG_MULTI_SESSION | TA_FLAG_INSTANCE_KEEP_ALIVE`) holds all `32 B` seeds (`bls_sk`, `xmss_seed`, `vrf_seed`), enforces consensus-agnostic disjoint `u32` `LeafRegion` anti-reuse plus shared FFG surround-vote & dual `BlockProposal` watermarks inside `TEE_STORAGE_PRIVATE_RPMB` (`CFG_REE_FS=n`), and commits `84 B/validator` (`tz_signer_swm_v4_{a,b}`) via crash-atomic **A/B ping-pong** envelopes (`48 B` overhead, monotonic `gen`) before releasing any signature.
+- **Normal World Linux REE (`tz-signer-http`, `tz-admin-cli`)**: Runs hardened `axum` + `tokio-rustls` mTLS networking (isolated pre-auth handshake pool, HTTP/1 & HTTP/2 limits, graceful shutdown drain), caches SHA-256 + local-Merkle-verified binary-heap trees on disk (`.tzwt` `2,098,456 B`, `.tzvr` `4,194,412 B`) with bounded corruption self-healing, grinds `leanXMSS` layer-0 randomizers across cores via EF's `keccak256` SIMD kernels, and batches up to `64` requests into one RPMB Group Commit.
+- **Secure World OP-TEE `S-EL0` (`tz-signer-ta` -> `tz-signer-core`, `#![no_std]`, `KEEP_ALIVE`)**: Holds only `32 B` seeds (`bls_sk`, `xmss_seed`, `vrf_seed`) with zero heap allocation in `leanXMSS` signing (`~1.8 ms` TA work/sign), verifies witnesses under a sticky 3-strike DPA lockout, and enforces disjoint `u32` `LeafRegion` anti-reuse, shared FFG surround-vote/dual `BlockProposal` guards, `EpochLease`, and hardware `CNTPCT_EL0` burst limits.
+- **Hardware Anti-Rollback (`TEE_STORAGE_PRIVATE_RPMB`, `CFG_REE_FS=n`)**: Commits `84 B/validator` (`tz_signer_swm_v4_{a,b}`) via crash-atomic **A/B ping-pong** envelopes (monotonic `gen` + SHA-256, `18` RPMB frames for 48 Dual validators) before releasing any signature.
 
 ```text
 Validator Clients (Lighthouse, Prysm, Nimbus, Teku, Lodestar / PQ CL Clients)
