@@ -22,32 +22,31 @@
 - **Secure World OP-TEE `S-EL0` (`tz-signer-ta` -> `tz-signer-core`, `#![no_std]`, `KEEP_ALIVE`)**: Holds only `32 B` seeds (`bls_sk`, `xmss_seed`, `vrf_seed`) with zero heap allocation in `leanXMSS` signing (`~1.8 ms` TA work/sign), verifies witnesses under a sticky 3-strike DPA lockout, and enforces disjoint `u32` `LeafRegion` anti-reuse, shared FFG surround-vote/dual `BlockProposal` guards, `EpochLease`, and hardware `CNTPCT_EL0` burst limits.
 - **Hardware Anti-Rollback (`TEE_STORAGE_PRIVATE_RPMB`, `CFG_REE_FS=n`)**: Commits `84 B/validator` (`tz_signer_swm_v4_{a,b}`) via crash-atomic **A/B ping-pong** envelopes (monotonic `gen` + SHA-256, `18` RPMB frames for 48 Dual validators) before releasing any signature.
 
-```text
-Validator Clients (Lighthouse, Prysm, Nimbus, Teku, Lodestar / PQ CL Clients)
-                    | HTTPS + rustls mTLS (HTTP/1.1 & HTTP/2, isolated TLS pool)
-+-------------------v----------------------------------------------------------+
-| Normal World Linux REE (`tz-signer-http` + `tz-admin-cli`)                   |
-| - axum + tokio-rustls mTLS (refuses plaintext non-loopback; graceful drain)  |
-| - Web3Signer v1.4.0 BLS (18 Phase0..Gloas types) + draft PQ XMSS / VRF / PoP |
-| - Authenticated .tzwt (2,098,456 B) / .tzvr (4,194,412 B) local-verified     |
-|   binary-heap disk witness cache + bounded self-healing (0 mmap / 0 SQLite)  |
-| - GroupCommitScheduler (1..=64): DERIVE_R0 -> rayon SIMD -> SIGN_BATCH       |
-|   with expected_leaf_index cursor-skew retry & CLI .xmss-journal.json        |
-+-----------------------------------|------------------------------------------+
-                                    | OP-TEE SMC (bounded TZV4 postcard frames)
-==================== TrustZone Boundary (TZASC + TF-A BL31) ====================
-                                    |
-+-----------------------------------v------------------------------------------+
-| Secure World OP-TEE 4.11+ S-EL0 (`tz-signer-ta` -> `tz-signer-core`, no_std) |
-| CFG_RPMB_FS=y, CFG_REE_FS=n, CFG_TA_VERSION_DB_RPMB=y, KEEP_ALIVE            |
-| - Layer 4: Phase0..Gloas zero-dep SSZ, EIP-8483 PoP, PQ Gasper/Orbit policy  |
-| - Layer 3: I5 order (expected_leaf -> top_sig 0-secret -> 3-strike bottom &  |
-|            r0/chunk-MAC subkey) + BLS/PQ EpochLease + CNTPCT_EL0 burst guard |
-| - Layer 2: 4-region XmssLeafLedger + FFG + VRF (84 B/val A/B swm_v4_{a,b})   |
-| - Layer 1: blst, RustCrypto keccak, Hybrid Ed25519+leanXMSS, X25519+pq_psk   |
-+-----------------------------------|------------------------------------------+
-                                    | HMAC-SHA256 authenticated frames
-                          [ eMMC 5.1 RPMB Partition ]
+```mermaid
+flowchart TB
+    VC["Validator Clients (Lighthouse · Prysm · Nimbus · Teku · Lodestar / PQ CL)"]
+    subgraph REE["Normal World Linux REE (Untrusted for Key Safety)"]
+        HTTP["tz-signer-http (axum + tokio-rustls mTLS, HTTP/1.1 & HTTP/2, graceful drain)"]
+        CACHE["Authenticated Disk Witness Cache (.tzwt / .tzvr, SHA-256 + local Merkle verify)"]
+        GRIND["GroupCommitScheduler (1..=64) + rayon SIMD Grinder (EF leanVM keccak256)"]
+        CLI["tz-admin-cli (13 subcommands, /dev/tee0, OS-locked .xmss-journal.json)"]
+        HTTP --> GRIND
+        GRIND <--> CACHE
+    end
+    subgraph TEE["Secure World OP-TEE 4.11+ S-EL0 (no_std, SINGLE_INSTANCE + KEEP_ALIVE)"]
+        TA["tz-signer-ta (SHM copy-in, fallible alloc, p1_out pre-check, CNTPCT_EL0)"]
+        FORK["Layer 4: Phase0..Gloas SSZ · EIP-8483 PoP · PQ Gasper / Orbit Policy"]
+        GUARD["Layer 3: Witness Pre-Verify (3-Strike DPA Fuse) · BLS/PQ EpochLease & Burst Guard"]
+        LEDGER["Layer 2: 4-Region XmssLeafLedger + FFG + VRF (84 B/val A/B swm_v4)"]
+        CRYPTO["Layer 1: blst · RustCrypto keccak · Hybrid Ed25519+leanXMSS · X25519+pq_psk"]
+        TA --> FORK --> GUARD --> LEDGER --> CRYPTO
+    end
+    RPMB[("eMMC 5.1 RPMB Partition (Fused SoC HUK + A/B Ping-Pong Monotonic Counter)")]
+
+    VC -- "HTTPS + mTLS" --> HTTP
+    GRIND -- "OP-TEE SMC (bounded postcard frames)" --> TA
+    CLI -- "/dev/tee0 or mTLS" --> TA
+    LEDGER -- "HMAC-SHA256 A/B frames (CFG_REE_FS=n)" --> RPMB
 ```
 
 ---
