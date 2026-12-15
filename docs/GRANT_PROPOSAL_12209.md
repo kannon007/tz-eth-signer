@@ -1,5 +1,8 @@
 # LEGO Grant Proposal: `tz-eth-signer`, an Arm TrustZone / OP-TEE + eMMC RPMB Ethereum validator signer
 
+> [!WARNING]
+> **SUPERSEDED BY AMENDMENT 1 (Phase-0 BLS-Only Proposal)**: Following [Lido RFP #12209 Amendment 1](https://research.lido.fi/t/12209/21), BLS-only proposals are on hold until re-applied with `leanXMSS` + VRF post-quantum consensus support. This file preserves the submitted Phase-0 baseline (`v0.1.0-phase0`). For the clean-slate V4 architecture & re-application roadmap, see **[`docs/ARCHITECTURE_V4.md`](ARCHITECTURE_V4.md)** and **[`docs/AI_DEV_PLAN_V4.md`](AI_DEV_PLAN_V4.md)**.
+
 - **Program**: Lido LEGO Boulder Grant ([RFP #12209](https://research.lido.fi/t/12209)) · **Forum Post**: [Topic #12304](https://research.lido.fi/t/lego-grant-proposal-tz-eth-signer-an-arm-trustzone-op-tee-emmc-rpmb-ethereum-validator-signer/12304)
 - **Ask**: `$33,000 USD` in stablecoins (incl. `$1,200` lab BOM; `25% / 50% / 25%`)
 - **30-Day Hoodi Target**: ~10 weeks after approval (Weeks 1–5 physical silicon bring-up + 7-day Curated review; Weeks 6–10 continuous 30-day Hoodi run)

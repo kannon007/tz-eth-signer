@@ -1,5 +1,12 @@
 # tz-eth-signer
 
+> [!WARNING]
+> **DEPRECATED ARCHITECTURE NOTICE (`feat/v4-pq-architecture` branch)**: This Phase-0 BLS-only README and all legacy crates under `legacy/v1-bls/` are **DEPRECATED and scheduled for deletion** upon V4 parity cutover in response to [Lido RFP #12209 Amendment 1 (Post-Quantum `leanXMSS`)](https://research.lido.fi/t/12209/21).
+>
+> All new development MUST follow:
+> - **[V4 Clean-Slate Architecture (`docs/ARCHITECTURE_V4.md`)](docs/ARCHITECTURE_V4.md)**
+> - **[V4 AI Development Plan (`docs/AI_DEV_PLAN_V4.md`)](docs/AI_DEV_PLAN_V4.md)**
+
 **Open-source Arm TrustZone / OP-TEE Ethereum validator remote signer isolating BLS12-381 keys, SSZ signing-root computation, and EIP-3076 slashing protection inside Secure World with hardware RPMB anti-rollback.**
 
 ![Rust no_std](https://img.shields.io/badge/rust-no__std%20%2B%20forbid(unsafe)-DEA584?style=flat-square&logo=rust&logoColor=white)

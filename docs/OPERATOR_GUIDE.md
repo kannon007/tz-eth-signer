@@ -1,5 +1,8 @@
 # Operator Guide: `tz-eth-signer`
 
+> [!WARNING]
+> **DEPRECATED (Phase-0 BLS-Only — Scheduled for Replacement)**: This operator guide targets the superseded Phase-0 BLS-only codebase (`legacy/v1-bls/`). Do not extend this guide for V4; it will be replaced during V4 cutover per **[`docs/ARCHITECTURE_V4.md`](ARCHITECTURE_V4.md)** and **[`docs/AI_DEV_PLAN_V4.md`](AI_DEV_PLAN_V4.md)**.
+
 Deployment and Day-0 through Day-3 runbooks for `tz-eth-signer`.
 
 Topology: the embedded Arm TrustZone board (2-4 GB RAM, 8-32 GB eMMC) runs `tz-signer-ta` (OP-TEE Secure World) and `tz-signer-http` (Normal World, native `rustls` mTLS). Your Execution Layer, Beacon Node, and Consensus Layer validator clients run on a separate x86_64 host over a dedicated private Ethernet or USB-Ethernet link.

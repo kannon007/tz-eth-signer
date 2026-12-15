@@ -1,5 +1,8 @@
 # Threat Model: `tz-eth-signer`
 
+> [!WARNING]
+> **DEPRECATED (Phase-0 BLS-Only — Scheduled for Replacement)**: This threat model covers only the superseded Phase-0 BLS-only architecture (`legacy/v1-bls/`, `v0.1.0-phase0`). Under Lido RFP #12209 Amendment 1 (`leanXMSS` + VRF), it is superseded by **[`docs/ARCHITECTURE_V4.md`](ARCHITECTURE_V4.md)** and will be replaced by the V4 Threat Model before merging to `main`.
+
 Scope: `tz-signer-wire`, `tz-signer-core`, `tz-signer-ta` (OP-TEE S-EL0), `tz-signer-http` (Web3Signer v1.4.0 daemon with native `rustls` mTLS), `tz-admin-cli` (offline M-of-N, ERC-2335, `/dev/tee0` CLI), and the OP-TEE / eMMC RPMB storage stack.
 
 Status: Phase-0 verified on QEMU ARMv8 + OP-TEE 4.11.0 + persistent virtual RPMB and a live 3-CL Electra devnet; Phase-1 targets physical 64-bit TrustZone boards with fused Secure Boot and hardware eMMC RPMB.
