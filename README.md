@@ -1,148 +1,105 @@
-# tz-eth-signer
+# `tz-eth-signer` (V4 Dual-Mode: BLS12-381 + Post-Quantum `leanXMSS` + VRF)
 
-> [!WARNING]
-> **DEPRECATED ARCHITECTURE NOTICE (`feat/v4-pq-architecture` branch)**: This Phase-0 BLS-only README and all legacy crates under `legacy/v1-bls/` are **DEPRECATED and scheduled for deletion** upon V4 parity cutover in response to [Lido RFP #12209 Amendment 1 (Post-Quantum `leanXMSS`)](https://research.lido.fi/t/12209/21).
->
-> All new development MUST follow:
-> - **[V4 Clean-Slate Architecture (`docs/ARCHITECTURE_V4.md`)](docs/ARCHITECTURE_V4.md)**
-> - **[V4 AI Development Plan (`docs/AI_DEV_PLAN_V4.md`)](docs/AI_DEV_PLAN_V4.md)**
+**Open-source Rust Ethereum validator remote signer isolating `BLS12-381`, stateful Post-Quantum `leanXMSS`, and Merkle-RANDAO `VRF` secrets inside Arm TrustZone / OP-TEE 4.11+ Secure World backed exclusively by hardware eMMC 5.1 RPMB anti-rollback.**
 
-**Open-source Arm TrustZone / OP-TEE Ethereum validator remote signer isolating BLS12-381 keys, SSZ signing-root computation, and EIP-3076 slashing protection inside Secure World with hardware RPMB anti-rollback.**
-
-![Rust no_std](https://img.shields.io/badge/rust-no__std%20%2B%20forbid(unsafe)-DEA584?style=flat-square&logo=rust&logoColor=white)
-![OP-TEE + RPMB](https://img.shields.io/badge/OP--TEE%204.11-PrivateRpmb%20Only-00A3FF?style=flat-square)
-![EIP-3076 38/38](https://img.shields.io/badge/EIP--3076-38%2F38%20pass-2EA043?style=flat-square)
-![3-CL Tested](https://img.shields.io/badge/3--CL%20Devnet-Lighthouse%20%7C%20Prysm%20%7C%20Nimbus-2EA043?style=flat-square)
+![Rust no_std](https://img.shields.io/badge/Secure_World-no__std%20%2B%20forbid(unsafe)-DEA584?style=flat-square&logo=rust&logoColor=white)
+![OP-TEE 4.11 RPMB](https://img.shields.io/badge/OP--TEE%204.11-PrivateRpmb%20Only-00A3FF?style=flat-square)
+![leanXMSS Upstream Parity](https://img.shields.io/badge/leanXMSS-100%25%20leanVM%20Parity-2EA043?style=flat-square)
+![Ethereum Spec Vectors](https://img.shields.io/badge/Specs-840%20SSZ%20%7C%2038%20EIP--3076%20%7C%2081%20BLS-2EA043?style=flat-square)
 ![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-blue?style=flat-square)
 
-<p align="center">
-  <img src="docs/assets/demo.gif" alt="tz-eth-signer QEMU ARMv8 OP-TEE anti-rollback demo" width="100%" />
-</p>
-
-> Deploying on a validator host? See the **[Operator Guide](docs/OPERATOR_GUIDE.md)** for mTLS PKI setup, `systemd`, Lighthouse / Prysm / Nimbus / Teku / Lodestar configs, and Day-3 disaster recovery.
-> Evaluating for Lido LEGO RFP #12209? See the **[Grant Proposal](docs/GRANT_PROPOSAL_12209.md)** and **[Threat Model](docs/THREAT-MODEL.md)**.
+> **Docs**: [`docs/ARCHITECTURE_V4.md`](docs/ARCHITECTURE_V4.md) | [`docs/THREAT-MODEL.md`](docs/THREAT-MODEL.md) | [`docs/OPERATOR_GUIDE.md`](docs/OPERATOR_GUIDE.md) | [`docs/AMENDMENT_1_ADDENDUM.md`](docs/AMENDMENT_1_ADDENDUM.md) | [`optee/README.md`](optee/README.md)
 
 ---
 
 ## Architecture
 
-Normal World Linux (REE) handles networking and JSON parsing; Secure World (OP-TEE S-EL0) holds all signing keys, computes SSZ signing roots from raw unhashed fields, enforces locked policy and EIP-3076 minimal slashing protection, and commits watermarks to eMMC RPMB before releasing any BLS signature.
+Normal World Linux (REE) handles mTLS networking, JSON DTOs, flat `2 MiB` binary-heap Merkle witness caching on disk, and striped multi-core `rayon` randomizer grinding over EF's `keccak256` SIMD kernels. Secure World (OP-TEE `S-EL0`, `#![no_std]`, `TA_FLAG_SINGLE_INSTANCE`) holds all `32B` seeds (`bls_sk`, `xmss_seed`, `vrf_seed`), enforces consensus-agnostic disjoint `u32` `LeafRegion` anti-reuse plus shared FFG surround-vote watermarks inside `TEE_STORAGE_PRIVATE_RPMB` (`CFG_REE_FS=n`), and commits `84 B/validator` (`tz_signer_swm_v4`) via crash-atomic single-sector `open+seek(0)+write()` before releasing any signature.
 
 ```text
-Normal World (Untrusted Linux REE)           Secure World (OP-TEE S-EL0 / S-EL1)
-====================================         ============================================
-[Consensus Validator Clients]                [tz-signer-ta] (#![no_std], SINGLE_INSTANCE)
-  Lighthouse / Prysm / Nimbus /                - Atomic SHM copy-in (anti-TOCTOU)
-  Teku / Lodestar                              - Binary wire decode (zero JSON in TEE)
-  |  HTTPS + rustls mTLS                       - M-of-N Ed25519 + monotonic nonce admin
-  v  remote-signing-api v1.4.0                 - X25519 + ChaCha20-Poly1305 key import
-[tz-signer-http]    [tz-admin-cli --tee]       - Streaming SSZ (all 18 v1.4.0 types,
-  - rustls mTLS       - admin-keygen (0600)      Phase0..Gloas, EIP-7044 Capella pin)
-  - Group Commit      - Air-gapped M-of-N      - EIP-3076 minimal rules + tombstones
-    (1..=64 batch)    - ERC-2335 decryption    - 3-object PrivateRpmb split (CFG_REE_FS=n):
-  - /metrics          - Direct /dev/tee0           * tz_signer_vault_v2 (cold keys/meta)
-  - libteec           - libteec                    * tz_signer_sdir_v2  (append-only dir)
-  |                     |                          * tz_signer_swm_v2   (hot 25B/val)
-  +------ SMC (Secure Monitor Call) ---------> - blst 0.3.17 Eth2 POP BLS12-381 sign
+Validator Clients (Lighthouse, Prysm, Nimbus, Teku, Lodestar / PQ CL Clients)
+                    | HTTPS + rustls mTLS (HTTP/1.1 & HTTP/2)
++-------------------v----------------------------------------------------------+
+| Normal World Linux REE (`tz-signer-http` + `tz-admin-cli`)                   |
+| - axum + tokio-rustls mTLS (refuses plaintext non-loopback)                  |
+| - Web3Signer v1.4.0 BLS (all 18 Phase0..Gloas types) + PQ XMSS / VRF / PoP   |
+| - Flat 2,098,360 B binary-heap disk witness cache (zero mmap / zero SQLite)  |
+| - GroupCommitScheduler (1..=64): CMD_DERIVE_R0 -> rayon SIMD -> SIGN_BATCH   |
++-----------------------------------|------------------------------------------+
+                                    | OP-TEE SMC (canonical TZV4 postcard frames)
+==================== TrustZone Boundary (TZASC + TF-A BL31) ====================
+                                    |
++-----------------------------------v------------------------------------------+
+| Secure World OP-TEE 4.11+ S-EL0 (`tz-signer-ta` -> `tz-signer-core`, no_std) |
+| CFG_RPMB_FS=y, CFG_REE_FS=n, CFG_TA_VERSION_DB_RPMB=y, SINGLE_INSTANCE       |
+| - Layer 4: Phase0..Gloas zero-dep SSZ, EIP-8483 PoP, PQ Gasper/Orbit policy  |
+| - Layer 3: I5 witness order (top_sig 0-secret -> 3-strike bottom_path -> r0) |
+|            + EpochLease [min, max] + hardware CNTPCT_EL0 burst guard         |
+| - Layer 2: 4-region disjoint XmssLeafLedger + FFG + VRF (84 B/val swm_v4)    |
+| - Layer 1: blst, RustCrypto keccak, Hybrid Ed25519+leanXMSS, X25519+pq_psk   |
++-----------------------------------|------------------------------------------+
+                                    | HMAC-SHA256 authenticated frames
+                          [ eMMC 5.1 RPMB Partition ]
 ```
 
-### Design Highlights
+---
 
-- **No blind signing**: Normal World sends raw unhashed SSZ fields over a canonical binary wire protocol (`TZS1`). `tz-signer-ta` computes `signing_root` internally across all 18 `remote-signing-api` v1.4.0 types (Phase0 through Gloas ePBS); an optional host `signingRoot` is checked in constant time solely to catch tampering.
-- **RPMB-only anti-rollback**: OP-TEE is compiled with `CFG_RPMB_FS=y`, `CFG_REE_FS=n`, and `CFG_TA_VERSION_DB_RPMB=y`. Wiping or rolling back Linux storage cannot reset slashing watermarks or downgrade the TA.
-- **Split-object Group Commit**: Hot signing paths write only `tz_signer_swm_v2` (25 bytes per validator, zero secret key churn) via crash-atomic in-place writes and batch up to 64 concurrent signing requests into a single RPMB transaction.
-- **Encrypted key import & M-of-N admin**: Keys are generated inside Secure World via `TEE_GenerateRandom` or sealed offline via X25519 + HKDF-SHA256 + ChaCha20-Poly1305 (including ERC-2335 `scrypt`/`pbkdf2` keystores). Policy changes, key management, and offline `SignPreSignedExit` require M-of-N Ed25519 signatures (`1 <= M <= N <= 7`) over `/dev/tee0` with HTTP admin disabled by default.
-- **Production observability**: `tz-signer-http` supports native `rustls` mutual TLS, fine-grained secret-free `403`/`412` error diagnostics, and an optional read-only `--enable-metrics` flag exposing Prometheus `GET /metrics` and `GET /api/v1/tz/stats` without enabling write admin endpoints.
+## Verified Test, QEMU OP-TEE & Amendment 1 Benchmark Results
 
-### Workspace Layout
+All results below are from real executions with zero mocks and zero skipped tests. Every `leanXMSS` signature cross-verifies bit-for-bit against pinned upstream [`leanEthereum/leanVM`](https://github.com/leanEthereum/leanVM) (`crates/lean_xmss`, rev `283686575c4e81790591d2c6e3ed21c69c0e3bbe`).
 
-| Path | Role |
-| :--- | :--- |
-| `crates/tz-signer-wire` | `#![no_std]`, `#![forbid(unsafe_code)]`, zero-dependency binary wire protocol (`TZS1`) for all 18 v1.4.0 payloads and M-of-N admin envelopes. |
-| `crates/tz-signer-core` | `#![no_std]`, `#![forbid(unsafe_code)]` signing engine: `blst`, AEAD key import, streaming SSZ (Phase0..Gloas), EIP-3076 minimal slashing DB, and locked policy. |
-| `crates/tz-signer-ta` | Standalone AArch64 `#![no_std]` OP-TEE TA (`optee-utee`, `PrivateRpmb` only, Secure World UART1 attestation). |
-| `crates/tz-signer-http` | Normal World Web3Signer v1.4.0 HTTP/HTTPS daemon (`rustls` mTLS, Group Commit scheduler, Prometheus `/metrics`, `optee-teec`). |
-| `crates/tz-admin-cli` | Standalone `#![forbid(unsafe_code)]` offline M-of-N ceremony CLI (`admin-keygen`, `inspect-bundle`, ERC-2335, EIP-3076 JSON, `SignPreSignedExit`, mTLS & `--tee`). |
-| `crates/tz-signer-tests` | Zero-mock official Ethereum vector suites and adversarial security tests. |
-| `optee/` | Reproducible Docker build for OP-TEE OS 4.11.0, persistent virtual RPMB patch, and QEMU ARMv8 scripts. |
-| `devnet/` | Local Electra PoS devnet (`geth` + `prysm-beacon-chain` + Lighthouse, Prysm, and Nimbus VCs over QEMU OP-TEE). |
-| `scripts/` | `fetch_vectors.py` (SHA-256 verified upstream test vectors) and `e2e_qemu_verify.py` (QEMU E2E & 128-validator benchmark). |
+### 1. Official Spec, Upstream Parity & Adversarial Suites
+- **Upstream `leanXMSS` Parity**: `100/100` random `(seed, leaf_index, message)` pairs across 4 seeds and 8 random bottom trees produce byte-for-byte identical `2,404 B` signatures to `lean_xmss::sign()` and pass `lean_xmss::verify()`.
+- **Ethereum Consensus & Slashing Specs**: `840/840` `consensus-specs v1.7.0-beta.6` `ssz_static` (Phase0..Gloas) + `5/5` Gloas domain transitions, `38/38` `EIP-3076 v5.3.0` interchange cases (with 84 B `swm_v4` roundtrip), `81/81` `BLS12-381` (incl. Altair `eth_fast_aggregate_verify` & G1 checks), and `18/18` `remote-signing-api v1.4.0` types (`32` examples, `27` exact `signingRoot` matches).
+- **Host mTLS, CLI & Adversarial Suites**: Live HTTP/1.1 & HTTP/2 `rustls` mTLS, cold-reboot disk cache reload, all 10 `tz-admin-cli` subcommands (incl. ERC-2335 v4 keystores & `HKDF(X25519 || pq_psk)` backup), Hybrid 2-of-3 `Ed25519 + leanXMSS(leaf=admin_nonce)`, PQ Gasper FFG surround-vote rejection, sticky 3-strike DPA lockout, and power-cut recovery.
+
+### 2. Live QEMU ARMv8 OP-TEE 4.11.0 Verification (`CFG_RPMB_FS=y`, `CFG_REE_FS=n`)
+- **Deterministic AArch64 `.ta` ELF (`589 KiB`)**: Bit-for-bit identical across two clean Docker builds (`sha256: 5547526150986c42894c6f406474f72b70d32e28a532412cb9a512075310f675`).
+- **48-Validator Group Commit (`tests/v4-results/v4_qemu_verify.json`)**: `18` RPMB frames (`write_counter: 1776 -> 1794`, `0` vault writes), sticky 3-strike DPA lockout surviving cold reboot & REE wipe, unlocked by 2-of-3 `ResetDpaLockout` with 0 leaf burn.
+- **Full-Stack mTLS Cold-Reboot REE Wipe (`tests/v4-results/v4_mtls_qemu_report.json`)**: After wiping guest `/var/lib/tee` & `/data/tee` and cold-rebooting QEMU, all 4 replay/slashing classes returned **HTTP `412 Precondition Failed`** (`bls_double_vote=412`, `xmss_leaf_reuse=412`, `pq_ffg_surround_vote=412`, `vrf_re_reveal=412`); post-reboot advancing `leanXMSS` over mTLS completed in **`172.8 ms`** even under QEMU TCG from cached `2,098,360 B` disk trees.
+
+### 3. Official 4-Metric Amendment 1 Benchmarks (`tests/v4-results/amendment1_benchmarks.json`)
+Measured on a 6-core `x86_64` host (`opt-level=3`, 100% upstream `lean_xmss::verify()` pass):
+
+| Metric | Native AVX2 (`LANES=4`, idle) | Baseline Scalar (`LANES=1`, concurrent QEMU) |
+| :--- | :--- | :--- |
+| **1. Signing Latency (trees ready, 6T)** | Mean **`29.3 ms`** / P50 **`16.5 ms`** / P95 `82.5 ms` / P99 `128.2 ms` *(1T mean `128.8 ms`; TA-only `1.80 ms`)* | Mean `182.2 ms` / P50 `118.4 ms` / P95 `542.9 ms` / P99 `726.3 ms` *(TA-only `2.34 ms`)* |
+| **2. First Sig After Cold Reboot** | **`38.9 ms`** mean / `31.6 ms` P50 / `60.3 ms` P99 *(engine open `1.36 ms`, 2 MiB tree load `1.59 ms`)* | `198.8 ms` mean / `181.1 ms` P50 / `309.0 ms` P99 *(open `2.10 ms`, tree load `3.28 ms`)* |
+| **3. Throughput / 4s Attestation Slot** | **`100`** (10 vals, 5 RPMB frames) / **`106`** (64 vals, 23 frames) / **`131 sigs/4s`** (128 vals, 44 frames, `0` vault writes) | `19` (10 vals) / `24` (64 vals) / `24 sigs/4s` (128 vals, `0` vault writes) |
+| **4. Keygen + Initial Tree + Pre-Warm Jitter** | Total **`14.10 s`** (`GenerateKey` `5.4 ms`, `top_sig` `16.4 ms`); live sign during `1,024`-leaf pre-warm Mean **`38.4 ms`** / P99 **`144.5 ms`** | Total `16.55 s` (`top_sig` `5.8 ms`); live sign during pre-warm Mean `175.1 ms` / P99 `600.0 ms` |
+
+---
+
+## Workspace Layout
+
+| Crate | Target | Role |
+| :--- | :--- | :--- |
+| `crates/tz-signer-wire` | `#![no_std]` (`forbid(unsafe)`) | Canonical `TZV4` `postcard` framing (8 SMC commands, `<= 2 MiB` bounded decode, Phase0..Gloas & PQ DTOs). |
+| `crates/tz-signer-core` | `#![no_std]` (`forbid(unsafe)`) | Zero-alloc `leanXMSS` + Merkle-RANDAO VRF + `blst`, Hybrid `Ed25519+leanXMSS` admin, `HKDF(X25519\|\|pq_psk)`, 4-region `swm_v4` ledger, Phase0..Gloas SSZ. |
+| `crates/tz-signer-ta` | `#![no_std]` (OP-TEE S-EL0) | Single-instance TA shim: SHM copy-in + zeroize, `PrivateRpmb` `open+seek(0)+write()`, `TEE_GenerateRandom`, `CNTPCT_EL0`, UART1 public attestation. |
+| `crates/tz-signer-http` | `std` Linux | `axum` + `tokio-rustls` mTLS server, Web3Signer v1.4.0 + PQ endpoints, `2 MiB` flat binary-heap witness cache, `rayon` striped grinder, `GroupCommitScheduler`. |
+| `crates/tz-admin-cli` | `std` Linux | `clap` M-of-N admin CLI (`--tee` `/dev/tee0` & mTLS `ureq`): `admin-keygen`, `init`, `keygen`, `export-pop`, `import` (ERC-2335), `backup`, `update-lease`, `skip-ahead-recover`, `presigned-exit`, `status`. |
+| `crates/tz-signer-tests` | `std` Test/Bench | Zero-mock spec vector suites (`840` SSZ, `38` EIP-3076, `81` BLS, `18` API), PQ adversarial suite, and `bench_amendment1` harness. |
 
 ---
 
 ## Quick Start
 
-### 1. Clone and Fetch Official Test Vectors
-
-Extracted upstream vector directories are `.gitignore`d (keeping `test-vectors/MANIFEST.json` and the 16 KiB ERC-2335 vectors in Git). Fetch and SHA-256-verify them once on a fresh clone:
-
 ```bash
-git clone https://github.com/kannon007/tz-eth-signer.git
-cd tz-eth-signer
+# 1. Fetch & SHA-256 verify official Ethereum test vectors
 python3 scripts/fetch_vectors.py
-# Re-verify cached vectors later without re-downloading:
-# python3 scripts/fetch_vectors.py --verify
-```
 
-### 2. Run Host Format, Lint, `no_std`, and Unit/Spec Tests
+# 2. Verify no_std Secure World crates & run full workspace zero-mock test suite (Rust >= 1.96)
+cargo check -p tz-signer-wire -p tz-signer-core --no-default-features
+cargo test --workspace
 
-```bash
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo clippy -p tz-signer-wire -p tz-signer-core --no-default-features --all-targets --locked -- -D warnings
-cargo test -p tz-signer-wire -p tz-signer-core --no-default-features --locked
-cargo test --workspace --locked
-```
+# 3. Reproduce the 4-metric Amendment 1 benchmark JSON
+RUSTFLAGS="-C target-cpu=native" cargo run --release -p tz-signer-tests --bin bench_amendment1
 
-### 3. Build OP-TEE + Run QEMU ARMv8 Verification & 3-CL Devnet
-
-Requires Docker (Linux or WSL2). See [`optee/README.md`](optee/README.md) and [`devnet/README.md`](devnet/README.md) for details:
-
-```bash
-# Build OP-TEE OS 4.11.0 (RPMB-only), signed TA, tz-signer-http, and AArch64 tz-admin-cli (--features optee)
+# 4. Cross-build deterministic AArch64 OP-TEE TA + run live QEMU ARMv8 verification (Linux/WSL2 + Docker)
 bash optee/scripts/run_build_in_docker.sh
-
-# Smoke test: mTLS + /dev/tee0 2-of-3 ceremony + cold-reboot REE wipe rollback proof
-python3 optee/scripts/phase0_smoke_test.py
-
-# Full live QEMU compliance, migration, mTLS, rollback tamper & 128-validator benchmark
-python3 scripts/e2e_qemu_verify.py --help
-
-# Local Electra PoS devnet with stock Lighthouse, Prysm, and Nimbus VCs over mTLS
-python3 devnet/run_3cl_devnet.py
+python3 -B optee/scripts/v4_qemu_verify.py
+python3 -B optee/scripts/v4_mtls_qemu_smoke.py
 ```
 
----
-
-## Verified Phase-0 Results
-
-All host tests, QEMU ARMv8 OP-TEE tests, and 3-CL devnet runs execute against real cryptography (`blst`), real OP-TEE 4.11.0 (`CFG_RPMB_FS=y`, `CFG_REE_FS=n`), and unmodified upstream validator clients (zero mocks).
-
-| Suite / Benchmark | Result | Details |
-| :--- | :---: | :--- |
-| Host workspace (`cargo test --workspace --locked`) | **74/74 PASS** | `tz-signer-wire` (5), `tz-signer-core` (12, `no_std` + `std`), `tz-signer-http` (17), `tz-admin-cli` (12), `tz-signer-tests` (28) |
-| `eth-clients/slashing-protection-interchange-tests` | **38/38 PASS** | EIP-3076 v5.3.0 minimal rules, `contains_slashable_data`, split `sdir`+`swm` codec |
-| `ethereum/ercs` ERC-2335 official keystores | **2/2 PASS** | `scrypt` (N=262144) & `pbkdf2` (c=262144) w/ Unicode NFKD -> AEAD TA import |
-| `ethereum/bls12-381-tests` v0.1.2 + Altair | **81/81 PASS** | Signer-relevant Eth2 POP sign/verify/aggregate/subgroup vectors (29 beacon-node G2/batch vectors excluded) |
-| `ethereum/consensus-specs` v1.7.0-beta.6 `ssz_static` | **840/840 PASS** | Mainnet signing containers across Phase0, Altair, Bellatrix, Capella, Deneb, Electra, Fulu, Gloas |
-| QEMU ARMv8 `remote-signing-api` v1.4.0 E2E | **18/18 types** | 22/22 `blst` verified, mTLS + `/metrics` 200 + admin routes 404, 2-of-3 `/dev/tee0` ceremony, cold-reboot REE wipe -> 4/4 `HTTP 412` (`write_counter 127 -> 128`, `131` post-verify) |
-| QEMU 128-validator benchmark (`tests/qemu-results/bench_comparison_128.json`) | **768/768 BLS** | Exact **14.0 RPMB frames/commit** (0 secret bytes written): Group Commit (`MAX_BATCH_SIZE=64`) achieves **42 frames / 3 commits** peak slot (**42.67x** vs split single-commit, **265.1x** vs monolithic single-commit), **20.21x** 3-slot mean RPMB reduction (`88.67` vs `1,792.0` frames/slot), and **7.56x** wall-clock speedup (`4.91s` vs `37.10s` under TCG) |
-| Live 3-CL Electra PoS devnet (`tests/3cl-results/3cl_live_proof.json`) | **15/18 blocks** | 12 validators on `geth v1.17.11` + `prysm-beacon-chain v7.4.0`: **Lighthouse `v8.3.3`** (6 blocks, 2 attestations, native PKCS#12 mTLS), **Prysm `v7.4.0`** (1 block, 2 attestations, `7,002` proxied mTLS reqs, 0 errors), **Nimbus `v26.12.0`** (8 blocks, 2 attestations, `4,659` proxied mTLS reqs, 0 errors); `512/512` sync, `active=12`, `slashed=0`, `RPMB 154 -> 229` |
-
-Notes on emulated Phase-0 numbers:
-- Wall-clock latencies above run under QEMU ARMv8 TCG software emulation; the hardware-independent physical invariant is **14.0 RPMB frames/commit**. Target Phase-1 silicon is **STM32MP257F-DK** (~$103, 512 KiB RPMB, `<= 1,024` keys) and **PHYTEC phyBOARD-Pollux / Toradex Verdin iMX8M Plus** (4 MiB RPMB, `4,096` records; HABv4 fused closed before RPMB provisioning).
-- In the 3-CL devnet, `18s/slot` TCG cadence and 3 missed slots reflect host CPU load from 12 validators filling all 512 sync-committee seats under software emulation (`0` signer errors). Six on-chain attestations (`2/2/2`) match Mainnet `SLOTS_PER_EPOCH=32` committee math over slots `1..18`. Prysm VC and Nimbus VC lack native client-cert mTLS flags upstream, so they connect through a loopback HTTP/1.1 keep-alive mTLS sidecar while Lighthouse uses native PKCS#12 mTLS directly.
-
----
-
-## Documentation
-
-- [docs/OPERATOR_GUIDE.md](docs/OPERATOR_GUIDE.md): Production deployment, mTLS PKI, `systemd`, 5 CL client configs, `/metrics` alerts, and Day-3 migration / DR playbooks.
-- [docs/THREAT-MODEL.md](docs/THREAT-MODEL.md): Trust boundaries, anti-rollback analysis, 3-object RPMB layout, verified 64-bit eMMC-RPMB hardware matrix, and closed vendor blob inventory.
-- [docs/GRANT_PROPOSAL_12209.md](docs/GRANT_PROPOSAL_12209.md): Lido LEGO RFP #12209 Phase-1 hardware grant proposal.
-- [optee/README.md](optee/README.md): Reproducible Docker/QEMU ARMv8 OP-TEE build instructions and binary SHA-256 digests.
-- [devnet/README.md](devnet/README.md): Local 3-CL Electra PoS devnet runner and architecture notes.
-
-## License
-
-Dual-licensed under [Apache License, Version 2.0](LICENSE-APACHE) or [MIT License](LICENSE-MIT), at your option. All 105 workspace crates and 65 TA crates use permissive licenses (zero GPL/LGPL/AGPL/MPL).
+Licensed under dual `MIT OR Apache-2.0` (`236/236` dependencies strictly permissive).

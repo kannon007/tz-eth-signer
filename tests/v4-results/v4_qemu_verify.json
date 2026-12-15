@@ -1,0 +1,58 @@
+{
+  "suite": "v4_qemu_verify",
+  "environment": {
+    "target": "QEMU ARMv8 (vexpress-qemu_armv8a, cortex-a57 TCG, 2 vCPUs)",
+    "optee_os": "4.11.0",
+    "optee_flags": {
+      "CFG_RPMB_FS": "y",
+      "CFG_REE_FS": "n",
+      "CFG_TA_VERSION_DB_RPMB": "y",
+      "CFG_TA_FLOAT_SUPPORT": "y",
+      "CFG_WITH_VFP": "y",
+      "CFG_TZDRAM_SIZE": "0x02f00000"
+    },
+    "ta_uuid": "7a519e32-1220-49f0-a831-012209abcdef",
+    "ta_stripped_elf_sha256_deterministic": "5547526150986c42894c6f406474f72b70d32e28a532412cb9a512075310f675",
+    "upstream_verifier": "leanEthereum/leanVM rev 283686575c4e81790591d2c6e3ed21c69c0e3bbe"
+  },
+  "results": {
+    "boot1": {
+      "bot0_max_chunk_ms": 1585.4236959999998,
+      "c_att2": 564461,
+      "eip8483_pop_verified": true,
+      "mixed_batch_ta_ms": 380.662,
+      "mixed_bls_xmss_vrf_verified": true,
+      "phase": "boot1",
+      "qemu_neon_grind_ms": 1308.5093279999999,
+      "top_max_chunk_ms": 1722.2694079999999,
+      "validators": 48,
+      "vrf_max_chunk_ms": 26.014096000000002
+    },
+    "group48": {
+      "batch_size": 48,
+      "group48_ta_ms": 2899.427424,
+      "phase": "group48",
+      "rpmb_write_counter_before": 1776,
+      "rpmb_write_counter_after": 1794,
+      "rpmb_frames_delta": 18
+    },
+    "dpa_trip": {
+      "locked": true,
+      "phase": "dpa_trip",
+      "strikes": 3
+    },
+    "boot2": {
+      "advancing_vrf_verified": true,
+      "advancing_xmss_upstream_verified": true,
+      "bls_slashing_rejected": true,
+      "phase": "boot2",
+      "post_reboot_slots": 48,
+      "pq_ffg_surround_rejected": true,
+      "sticky_dpa_lockout_verified": true,
+      "vrf_replay_rejected": true,
+      "xmss_leaf_reuse_rejected": true,
+      "rpmb_write_counter_pre_reboot": 1848,
+      "rpmb_write_counter_post_reboot": 1914
+    }
+  }
+}

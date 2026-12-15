@@ -1,13 +1,15 @@
 #!/bin/sh
-# Auto-start tz-signer-http inside QEMU ARMv8 Normal World after S29rpmb_mount, S30optee, and S40network.
+# Auto-start V4 tz-signer-http inside QEMU ARMv8 Normal World after S29rpmb_mount, S30optee, and S40network.
 #
 # Configuration via optional /mnt/host/tz_signer.env:
-#   MAX_BATCH_SIZE=64
+#   WITNESS_CACHE_DIR=/tmp/tz-witness-cache
+#   COALESCE_MS=0
 #   ENABLE_ADMIN_HTTP=1|0
+#   ENABLE_METRICS=1|0
 #   TLS_CERT=/mnt/host/tls/server.crt
 #   TLS_KEY=/mnt/host/tls/server.key
 #   TLS_CLIENT_CA=/mnt/host/tls/ca.crt
-#   ALLOW_INSECURE_REMOTE_HTTP=1|0 (defaults to 1 ONLY when TLS_CERT is unset in Phase-0 QEMU SLIRP)
+#   ALLOW_INSECURE_REMOTE_HTTP=1|0 (defaults to 1 ONLY when TLS_CERT is unset in QEMU SLIRP)
 #
 # Optional container-local ephemeral SSH public key (/mnt/host/qemu_dev_ssh.pub) is installed
 # into /root/.ssh/authorized_keys for `run_qemu_signer.sh exec-guest` (local `/dev/tee0` admin CLI).
@@ -28,9 +30,10 @@ case "$1" in
           udhcpc -i eth0 -n -q 2>/dev/null || true
         fi
       fi
-      MAX_BATCH_SIZE=64
+      WITNESS_CACHE_DIR=/tmp/tz-witness-cache
+      COALESCE_MS=0
       ENABLE_ADMIN_HTTP=1
-      ENABLE_METRICS=0
+      ENABLE_METRICS=1
       TLS_CERT=""
       TLS_KEY=""
       TLS_CLIENT_CA=""
@@ -39,7 +42,8 @@ case "$1" in
         . /mnt/host/tz_signer.env
       fi
 
-      set -- --listen 0.0.0.0:9000 --max-batch-size "${MAX_BATCH_SIZE}"
+      mkdir -p "${WITNESS_CACHE_DIR}"
+      set -- --bind 0.0.0.0:9000 --cache-dir "${WITNESS_CACHE_DIR}" --coalesce-ms "${COALESCE_MS}"
       if [ "${ENABLE_ADMIN_HTTP}" = "1" ]; then
         set -- "$@" --enable-admin-http
       fi

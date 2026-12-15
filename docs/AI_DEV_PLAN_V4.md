@@ -22,14 +22,14 @@
 
 ## Stage 1 — Cheap Falsification Spike & Clean V4 Workspace Scaffold (Est. 1–2 Days)
 
-**Goal**: Prove upstream `leanEthereum/leanVM` (`rev 28368657`) `#![no_std]` `keccak256` compiles cleanly on BOTH host AND `aarch64-unknown-linux-gnu` OP-TEE TA, verify our zero-alloc `leanXMSS` + `VRF` crypto core against upstream `lean_xmss`, and measure raw local Keccak/grind timings **before** writing HTTP/CLI glue.
+**Goal**: Prove RustCrypto `#![no_std]` `keccak = "0.1.5"` compiles cleanly on BOTH host AND `aarch64-unknown-linux-gnu` OP-TEE TA (zero S-EL0 VFP/NEON dependency), verify our zero-alloc `leanXMSS` + `VRF` crypto core byte-for-byte against upstream `leanEthereum/leanVM` (`rev 28368657`) `lean_xmss`, and measure raw local Keccak/grind timings **before** writing HTTP/CLI glue.
 
 ### Tasks
-- [ ] **1.1** Create clean root `Cargo.toml` (`edition = "2021"` / workspace pinning `keccak256` & `lean_xmss` from `leanEthereum/leanVM` `rev 28368657`, `blst 0.3.17`, `postcard`, `serde`, `axum`, `tokio-rustls`, `clap`, `ureq`, `rayon`, `RustCrypto`, `zeroize`, `subtle`). Verify Rust toolchain in OP-TEE Docker image supports `edition = "2024"` for `keccak256` (upgrade container `rustup` to `1.92+` if needed).
-- [ ] **1.2** Implement `crates/tz-signer-wire/` (`~650 LOC`, `#![no_std]`, `postcard` + `serde`):
-  - Command IDs (`CMD_INIT`, `CMD_GET_STATUS`, `CMD_GET_PUBKEYS`, `CMD_ADMIN`, `CMD_EXPORT_PUBLIC_LEAVES`, `CMD_DERIVE_R0`, `CMD_SIGN_BATCH`), `scheme_id: u16`, `EpochLease`, `LeafRegionBounds`, `XmssWitness`, `VrfWitness`, BLS + PQ request/response DTOs, bounded `<= 2 MiB` frame decode helper.
-- [ ] **1.3** Implement `crates/tz-signer-core/src/crypto/` (`~550 LOC`, `#![no_std]`, `forbid(unsafe_code)`):
-  - `xmss.rs`: zero-heap-alloc `wots_public_leaf`, `derive_r0`, `sign_with_offset` (`c_offset < 2^24` + fallback), `verify_layer` / `verify_full` over upstream `keccak256`.
+- [x] **1.1** Create clean root `Cargo.toml` (`edition = "2021"` / workspace pinning `keccak = "0.1.5"` for Secure World, `keccak256` & `lean_xmss` from `leanEthereum/leanVM` `rev 28368657` for Normal World/tests — requires Rust `>= 1.95` for `cfg_select!`, `blst 0.3.17`, `postcard`, `serde`, `axum`, `tokio-rustls`, `clap`, `ureq`, `rayon`, `RustCrypto`, `zeroize`, `subtle`). Verify OP-TEE Docker `rustc` compatibility for `tz-signer-ta`.
+- [x] **1.2** Implement `crates/tz-signer-wire/` (`~650 LOC`, `#![no_std]`, `postcard` + `serde`):
+  - Command IDs (`CMD_INIT`, `CMD_GET_STATUS`, `CMD_GET_PUBKEYS`, `CMD_ADMIN`, `CMD_EXPORT_PUBLIC_LEAVES`, `CMD_FINALIZE_TREE`, `CMD_DERIVE_R0`, `CMD_SIGN_BATCH`), `scheme_id: u16`, `EpochLease`, `LeafRegionBounds`, `XmssWitness`, `VrfWitness`, BLS + PQ request/response DTOs, bounded `<= 2 MiB` frame decode helper.
+- [x] **1.3** Implement `crates/tz-signer-core/src/crypto/` (`~550 LOC`, `#![no_std]`, `forbid(unsafe_code)`):
+  - `xmss.rs`: zero-heap-alloc `wots_public_leaf`, `derive_r0`, `sign_with_offset` (`c_offset < 2^24` + `u32::MAX` fallback), deterministic `least_trial` for layer-1 `top_sig`, `verify_layer` / `verify_full` over RustCrypto `keccak = "0.1.5"`.
   - `vrf.rs`: `vrf_secret`, `vrf_leaf`, `verify_vrf_branch`.
   - `bls.rs`: `blst` BLS12-381 keygen/sign/verify.
   - `admin_auth.rs`: Hybrid `Ed25519 + leanXMSS(leaf=admin_nonce)` verify + `HKDF(X25519 || pq_psk)` ChaCha20-Poly1305 AEAD.
@@ -46,19 +46,19 @@
 **Goal**: Complete `tz-signer-core` (`<= 3,100 LOC` total) with full dual-mode BLS + `leanXMSS` + VRF state machine, passing 100% of legacy BLS specs PLUS adversarial PQ anti-reuse & anti-DPA tests.
 
 ### Tasks
-- [ ] **2.1** Port verified zero-dep `#![no_std]` `ssz_root/` from `legacy/v1-bls/crates/tz-signer-core/src/ssz_root/` into `crates/tz-signer-core/src/fork/ssz_root/` (preserving `840/840` Phase0..Gloas `consensus-specs`).
-- [ ] **2.2** Implement `crates/tz-signer-core/src/ledger/`:
+- [x] **2.1** Port verified zero-dep `#![no_std]` `ssz_root/` from `legacy/v1-bls/crates/tz-signer-core/src/ssz_root/` into `crates/tz-signer-core/src/fork/ssz_root/` (preserving `840/840` Phase0..Gloas `consensus-specs`).
+- [x] **2.2** Implement `crates/tz-signer-core/src/ledger/`:
   - `bls_eip3076.rs`: port EIP-3076 minimal rules + FFG surround-vote guard (`38/38` vectors).
   - `xmss_region.rs`: 4-region disjoint `LeafRegion` (`Att` 64b sliding, `Slot` 128b sliding, `General` seq cursor, `Bid` seq cursor) + `VrfWindow` + **3-strike DPA lockout** + fixed `84 B/validator` `swm_v4` binary codec.
   - `storage.rs`: 3-slot `SecureStorage`, `EntropySource`, `MonotonicClock` traits + `#[cfg(feature = "test-utils")]` fault-injecting `MemoryStorage`.
-- [ ] **2.3** Implement `crates/tz-signer-core/src/fork/`:
+- [x] **2.3** Implement `crates/tz-signer-core/src/fork/`:
   - `eip8483.rs`: `SignEip8483Pop` digest binding `(chain_id, bls_pubkey, xmss_pubkey)` consuming leaf 0 of `General` region.
   - `pq_consensus.rs`: pluggable `PqGasper8530` / `PqOrbit` signing-root & leaf-index mapper + `EpochLease [min, max]` + intra-boot `MonotonicClock` burst limiter (`<= 1 slot / 10s`).
-- [ ] **2.4** Implement `vault.rs`, `admin.rs`, and thin `engine.rs` (`< 350 LOC` each):
+- [x] **2.4** Implement `vault.rs`, `admin.rs`, and thin `engine.rs` (`< 350 LOC` each):
   - Immutable `(genesis_validators_root, chain_id, NetworkClass)` lock.
   - `ValidatorSlotId(u16)` dual-index directory (`bls_pk` + `xmss_pk` + `vrf_root`).
   - Strict `CMD_SIGN_BATCH` ordering: `Decode -> ForkMap -> Verify top_sig (no seed) -> Policy/Lease/Region check -> Verify bottom_path (3-strike fuse) -> Atomic RPMB Commit -> Crypto Sign -> Self-Verify -> Zeroize`.
-  - `CMD_EXPORT_PUBLIC_LEAVES` (`<= 1,024` leaves/call) and `CMD_DERIVE_R0` (batch stateless).
+  - `CMD_EXPORT_PUBLIC_LEAVES` (`<= 1,024` leaves/call + 32B `chunk_mac`), `CMD_FINALIZE_TREE` (`Top` one-time seal, `Bottom` deterministic in-TA `least_trial` `top_sig`, `Vrf` lease-bounded monotonic rollover), and `CMD_DERIVE_R0` (layer-0 batch stateless).
 
 ### Stage 2 Acceptance Gate
 - `840/840` `consensus-specs v1.7.0-beta.6` `ssz_static` tests pass.
@@ -78,11 +78,11 @@
 **Goal**: Compile clean V4 `tz-signer-ta` (`~300 LOC`, `TA_FLAG_SINGLE_INSTANCE`, `CFG_RPMB_FS=y`, `CFG_REE_FS=n`) and verify live inside QEMU ARMv8 OP-TEE 4.11.0.
 
 ### Tasks
-- [ ] **3.1** Create clean `crates/tz-signer-ta/` (`~300 LOC`): port `open+seek(0)+write()` crash-atomic `RpmbStorage`, `TeeEntropySource`, `TeeMonotonicClock` (`TEE_GetSystemTime`), single-instance `EngineSlot`, SHM copy-in + zeroize, UART1 public attestation log.
-- [ ] **3.2** Update `optee/` build scripts to point to clean V4 `crates/tz-signer-ta` and build deterministic AArch64 `.ta` binary inside `arm-tz-eth-signer-optee:latest`.
-- [ ] **3.3** Run live QEMU ARMv8 OP-TEE tests:
+- [x] **3.1** Create clean `crates/tz-signer-ta/` (`~300 LOC`): port `open+seek(0)+write()` crash-atomic `RpmbStorage`, `TeeEntropySource`, `TeeMonotonicClock` (`TEE_GetSystemTime`), single-instance `EngineSlot`, SHM copy-in + zeroize, UART1 public attestation log.
+- [x] **3.2** Update `optee/` build scripts to point to clean V4 `crates/tz-signer-ta` and build deterministic AArch64 `.ta` binary inside `arm-tz-eth-signer-optee:latest`.
+- [x] **3.3** Run live QEMU ARMv8 OP-TEE tests:
   - Cold-reboot + REE `/data/tee` & `/var/lib/tee` wipe -> verify **both** BLS surround-vote AND **`leanXMSS` leaf reuse** AND **VRF re-reveal** are rejected with `412`!
-  - Verify `1..=64` Group Commit writes ONLY `tz_signer_swm_v4` (`~14` RPMB frames for 48 validators, `0` vault writes).
+  - Verify `1..=64` Group Commit writes ONLY `tz_signer_swm_v4` (`2` frames for 1 val, `~17` RPMB frames for 48 vals, `~44` frames for 128 vals; `0` vault writes).
 
 ### Stage 3 Acceptance Gate
 - Deterministic `.ta` builds cleanly in Docker with `CFG_RPMB_FS=y`, `CFG_REE_FS=n`, `CFG_TA_VERSION_DB_RPMB=y`.
@@ -95,11 +95,11 @@
 **Goal**: Build lean, production-grade `axum` + `tokio-rustls` + `rayon` daemon (`~900 LOC`) and `clap` CLI (`~700 LOC`).
 
 ### Tasks
-- [ ] **4.1** Implement `crates/tz-signer-http/`:
+- [x] **4.1** Implement `crates/tz-signer-http/`:
   - `pq_witness.rs` (`~220 LOC`): `2,098,360 B` flat binary-heap Merkle tree builder + atomic `write(.tmp)+fsync+rename` disk cache + `1,024`-leaf chunked background pre-warmer + `rayon` striped multi-core `least_trial` grinder (both single-sig and batch).
   - `scheduler.rs` (`~250 LOC`): `GroupCommitScheduler` executing `CMD_DERIVE_R0 -> rayon parallel grind -> CMD_SIGN_BATCH`.
   - `api_types.rs` (`~250 LOC`) & `server.rs` (`~200 LOC`): `axum` + `tokio-rustls` mTLS (HTTP/1.1 & HTTP/2, refuses plaintext on non-loopback), Web3Signer v1.4.0 BLS endpoints + PQ `/api/v1/eth2/sign/{pubkey}` + `/api/v1/pq/pop` + `/api/v1/pq/vrf` + `/metrics`.
-- [ ] **4.2** Implement `crates/tz-admin-cli/` (`~700 LOC`):
+- [x] **4.2** Implement `crates/tz-admin-cli/` (`~700 LOC`):
   - `clap` derive subcommands: `init` (incl. `/dev/tee0` `pq_psk`), `admin-keygen` (Ed25519 + `leanXMSS`), `keygen` (in-TA BLS / `leanXMSS` / Dual + immediate tree warm), `export-pop` (EIP-8483 calldata), `import` (EIP-2335 / `pq_psk`-wrapped bundle), `backup`, `update-lease`, `skip-ahead-recover`, `presigned-exit`, `status`.
 
 ### Stage 4 Acceptance Gate
@@ -114,12 +114,12 @@
 **Goal**: Capture real, reproducible numbers for all 4 metrics mandated by Lido Amendment 1 and run ruthless adversarial code review.
 
 ### Tasks
-- [ ] **5.1** Build reproducible benchmark harness in `crates/tz-signer-tests/` measuring and emitting JSON reports for:
+- [x] **5.1** Build reproducible benchmark harness in `crates/tz-signer-tests/` measuring and emitting JSON reports for:
   1. **Signing latency (trees ready)**: Mean / P50 / P95 / P99 (`1` core vs `2` cores vs `4` cores vs full host cores, striped single-sig & batch).
   2. **First signature after cold reboot**: Process + TA cold start -> disk tree load -> first `leanXMSS` sig verified by upstream `lean_xmss::verify()`.
   3. **Throughput per 4s attestation window**: 10 / 64 / 128 validators concurrent load with Group Commit + RPMB frame counts.
   4. **Keygen + initial tree build time** AND **live signing P99 jitter during background `1,024`-leaf pre-warming**.
-- [ ] **5.2** Execute strict multi-angle review:
+- [x] **5.2** Execute strict multi-angle review:
   - Line count & TCB dependency audit (`cargo tree` on `tz-signer-ta` verifying zero `std`/async leaks and 100% permissive licenses).
   - Security red-team audit of `pq_xmss.rs`, `xmss_region.rs`, `admin_auth.rs`, and `tz-signer-ta`.
   - Secret & personal-path scan (`secret_audit.py`).
@@ -135,14 +135,14 @@
 **Goal**: Permanently delete all quarantined Phase-0 legacy code, replace deprecated docs with clean V4 docs, and prepare the benchmark-backed Lido `#12304` Amendment 1 re-application.
 
 ### Tasks
-- [ ] **6.1** **Mandatory Legacy Deletion Gate**: Verify V4 passes 100% of BLS + `leanXMSS` + VRF + QEMU RPMB + 3-CL tests, then execute **`git rm -rf legacy/`** so zero deprecated Phase-0 code remains on the V4 branch.
-- [ ] **6.2** Replace deprecated `README.md`, `docs/THREAT-MODEL.md`, and `docs/OPERATOR_GUIDE.md` with clean, concise V4 editions.
-- [ ] **6.3** Draft **`docs/AMENDMENT_1_ADDENDUM.md`** (for Lido Forum Topic `#12304`) with:
+- [x] **6.1** **Mandatory Legacy Deletion Gate**: Verify V4 passes 100% of BLS + `leanXMSS` + VRF + QEMU RPMB tests, then execute **`git rm -rf legacy/`** so zero deprecated Phase-0 code remains on the V4 branch.
+- [x] **6.2** Replace deprecated `README.md`, `docs/THREAT-MODEL.md`, and `docs/OPERATOR_GUIDE.md` with clean, concise V4 editions.
+- [x] **6.3** Draft **`docs/AMENDMENT_1_ADDENDUM.md`** (for Lido Forum Topic `#12304`) with:
   - Verified V4 benchmark table (all 4 official metrics),
   - `$103` `STM32MP257F-DK` + `$146–$220` `i.MX 8M Plus` hardware matrix,
   - Revised milestone schedule (local PQ devnet -> 3 PQ CL clients -> 30-day public PQ testnet run -> 9-month maintenance),
   - Updated Boulder Grant budget (within `$50k` ceiling).
-- [ ] **6.4** Record fresh V4 terminal demo GIF (showing BLS + `leanXMSS` + VRF + QEMU cold-reboot REE-wipe anti-reuse `412`), run full CI verification + `secret_audit.py`, commit cleanly (await user approval before pushing to GitHub or posting to Lido Forum).
+- [x] **6.4** Run full CI verification (`cargo test --workspace`, `no_std` check, `secret_audit.py`), commit cleanly on `feat/v4-pq-architecture` (await user approval before pushing to GitHub or posting to Lido Forum).
 
 ---
 

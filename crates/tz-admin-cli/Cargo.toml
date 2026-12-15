@@ -1,0 +1,45 @@
+[package]
+name = "tz-admin-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "V4 clap CLI for TrustZone Post-Quantum signer governance, /dev/tee0 pq_psk init, ERC-2335 & AEAD import, EIP-8483 PoP, backup, EpochLease, and DR"
+
+[features]
+default = []
+optee = ["dep:optee-teec", "tz-signer-http/optee"]
+
+[dependencies]
+tz-signer-wire = { workspace = true }
+tz-signer-core = { workspace = true }
+tz-signer-http = { path = "../tz-signer-http" }
+lean_xmss = { workspace = true }
+ed25519-dalek = { workspace = true }
+x25519-dalek = { workspace = true }
+sha2 = { workspace = true }
+subtle = { workspace = true }
+zeroize = { workspace = true }
+clap = { version = "4", features = ["derive"] }
+ureq = { version = "2.12", default-features = false, features = ["tls"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pemfile = "2"
+rustls-pki-types = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+postcard = { workspace = true }
+hex = "0.4"
+getrandom = "0.2"
+aes = { version = "0.8", features = ["zeroize"] }
+ctr = { version = "0.9", features = ["zeroize"] }
+scrypt = { version = "0.11", default-features = false }
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+hmac = "0.12"
+unicode-normalization = "0.1"
+optee-teec = { version = "0.10.0", optional = true }
+
+[dev-dependencies]
+tz-signer-core = { workspace = true, features = ["test-utils"] }
+rcgen = { version = "0.13", default-features = false, features = ["crypto", "pem", "ring"] }
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync"] }

@@ -1,0 +1,180 @@
+//! Fixed 84-byte/validator `tz_signer_swm_v4` binary RPMB codec (`HotLedger`) and shared
+//! SHA-256-tagged RPMB object framing used by `vault.rs` & `swm_codec.rs`.
+
+use alloc::vec::Vec;
+use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
+use tz_signer_wire::{Root, MAX_VALIDATOR_SLOTS};
+
+use crate::ledger::bls_eip3076::BlsSlashingRecord;
+use crate::ledger::xmss_region::{
+    LedgerError, SlidingWindow128, SlidingWindow64, SlotLedgerRecord, VrfWindow64,
+};
+
+pub const SWM_V4_RECORD_SIZE: usize = 84;
+const SWM_V4_MAGIC: [u8; 4] = *b"TZSW";
+const SWM_V4_VERSION: u8 = 4;
+const TAG_LEN: usize = 32;
+
+const FLAG_HAS_BLS_BLOCK: u16 = 1 << 0;
+const FLAG_HAS_BLS_ATT: u16 = 1 << 1;
+const FLAG_TOMBSTONE: u16 = 1 << 2;
+const FLAG_ACTIVE_BLS: u16 = 1 << 3;
+const FLAG_ACTIVE_XMSS: u16 = 1 << 4;
+const FLAG_ACTIVE_VRF: u16 = 1 << 5;
+const ALL_VALID_FLAGS: u16 = FLAG_HAS_BLS_BLOCK
+    | FLAG_HAS_BLS_ATT
+    | FLAG_TOMBSTONE
+    | FLAG_ACTIVE_BLS
+    | FLAG_ACTIVE_XMSS
+    | FLAG_ACTIVE_VRF;
+
+/// Seals `magic(4) || ver(1) || payload || SHA-256(header || payload)` for RPMB objects.
+pub(crate) fn seal_tagged_object(magic: [u8; 4], ver: u8, payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(5 + payload.len() + TAG_LEN);
+    out.extend_from_slice(&magic);
+    out.push(ver);
+    out.extend_from_slice(payload);
+    out.extend_from_slice(&Sha256::digest(&out));
+    out
+}
+
+/// Verifies trailing SHA-256 tag (constant-time), magic, and version, returning the inner payload slice.
+pub(crate) fn open_tagged_object(bytes: &[u8], magic: [u8; 4], ver: u8) -> Option<&[u8]> {
+    if bytes.len() < 5 + TAG_LEN {
+        return None;
+    }
+    let (body, tag) = bytes.split_at(bytes.len() - TAG_LEN);
+    if !bool::from(Sha256::digest(body).as_slice().ct_eq(tag)) || body[..4] != magic || body[4] != ver {
+        return None;
+    }
+    Some(&body[5..])
+}
+
+impl SlotLedgerRecord {
+    pub fn encode(&self) -> [u8; SWM_V4_RECORD_SIZE] {
+        let mut out = [0u8; SWM_V4_RECORD_SIZE];
+        let mut flags = 0u16;
+        if let (Some(src), Some(tgt)) = (self.bls.highest_source_epoch, self.bls.highest_target_epoch) {
+            flags |= FLAG_HAS_BLS_ATT;
+            out[0..8].copy_from_slice(&src.to_le_bytes());
+            out[8..16].copy_from_slice(&tgt.to_le_bytes());
+        }
+        if let Some(slot) = self.bls.highest_block_slot {
+            flags |= FLAG_HAS_BLS_BLOCK;
+            out[16..24].copy_from_slice(&slot.to_le_bytes());
+        }
+        out[24..28].copy_from_slice(&self.region_0_att.high_leaf.to_le_bytes());
+        out[28..36].copy_from_slice(&self.region_0_att.bitmap.to_le_bytes());
+        out[36..40].copy_from_slice(&self.region_1_slot.high_leaf.to_le_bytes());
+        out[40..56].copy_from_slice(&self.region_1_slot.bitmap.to_le_bytes());
+        out[56..60].copy_from_slice(&self.region_2_gen_next.to_le_bytes());
+        out[60..64].copy_from_slice(&self.region_3_bid_next.to_le_bytes());
+        out[64..72].copy_from_slice(&self.vrf.high_slot.to_le_bytes());
+        out[72..80].copy_from_slice(&self.vrf.bitmap.to_le_bytes());
+        if self.tombstone { flags |= FLAG_TOMBSTONE; }
+        if self.active_bls { flags |= FLAG_ACTIVE_BLS; }
+        if self.active_xmss { flags |= FLAG_ACTIVE_XMSS; }
+        if self.active_vrf { flags |= FLAG_ACTIVE_VRF; }
+        out[80..82].copy_from_slice(&flags.to_le_bytes());
+        out[82] = self.witness_fail_strikes;
+        out
+    }
+
+    pub fn decode(b: &[u8; SWM_V4_RECORD_SIZE]) -> Result<Self, LedgerError> {
+        let flags = u16::from_le_bytes([b[80], b[81]]);
+        if (flags & !ALL_VALID_FLAGS) != 0 || b[83] != 0 {
+            return Err(LedgerError::CorruptedLedger);
+        }
+        let (highest_source_epoch, highest_target_epoch) = if (flags & FLAG_HAS_BLS_ATT) != 0 {
+            (
+                Some(u64::from_le_bytes(b[0..8].try_into().unwrap())),
+                Some(u64::from_le_bytes(b[8..16].try_into().unwrap())),
+            )
+        } else {
+            if b[0..16].iter().any(|&x| x != 0) { return Err(LedgerError::CorruptedLedger); }
+            (None, None)
+        };
+        let highest_block_slot = if (flags & FLAG_HAS_BLS_BLOCK) != 0 {
+            Some(u64::from_le_bytes(b[16..24].try_into().unwrap()))
+        } else {
+            if b[16..24].iter().any(|&x| x != 0) { return Err(LedgerError::CorruptedLedger); }
+            None
+        };
+        Ok(Self {
+            bls: BlsSlashingRecord { highest_block_slot, highest_source_epoch, highest_target_epoch },
+            region_0_att: SlidingWindow64 {
+                high_leaf: u32::from_le_bytes(b[24..28].try_into().unwrap()),
+                bitmap: u64::from_le_bytes(b[28..36].try_into().unwrap()),
+            },
+            region_1_slot: SlidingWindow128 {
+                high_leaf: u32::from_le_bytes(b[36..40].try_into().unwrap()),
+                bitmap: u128::from_le_bytes(b[40..56].try_into().unwrap()),
+            },
+            region_2_gen_next: u32::from_le_bytes(b[56..60].try_into().unwrap()),
+            region_3_bid_next: u32::from_le_bytes(b[60..64].try_into().unwrap()),
+            vrf: VrfWindow64 {
+                high_slot: u64::from_le_bytes(b[64..72].try_into().unwrap()),
+                bitmap: u64::from_le_bytes(b[72..80].try_into().unwrap()),
+            },
+            tombstone: (flags & FLAG_TOMBSTONE) != 0,
+            active_bls: (flags & FLAG_ACTIVE_BLS) != 0,
+            active_xmss: (flags & FLAG_ACTIVE_XMSS) != 0,
+            active_vrf: (flags & FLAG_ACTIVE_VRF) != 0,
+            witness_fail_strikes: b[82],
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HotLedger {
+    pub gvr: Root,
+    pub records: Vec<SlotLedgerRecord>,
+}
+
+impl HotLedger {
+    pub fn new(gvr: Root) -> Self { Self { gvr, records: Vec::new() } }
+
+    pub fn encode(&self) -> Vec<u8> {
+        let mut payload = Vec::with_capacity(36 + self.records.len() * SWM_V4_RECORD_SIZE);
+        payload.extend_from_slice(&self.gvr);
+        payload.extend_from_slice(&(self.records.len() as u32).to_le_bytes());
+        for r in &self.records {
+            payload.extend_from_slice(&r.encode());
+        }
+        seal_tagged_object(SWM_V4_MAGIC, SWM_V4_VERSION, &payload)
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, LedgerError> {
+        let payload = open_tagged_object(bytes, SWM_V4_MAGIC, SWM_V4_VERSION)
+            .ok_or(LedgerError::CorruptedLedger)?;
+        if payload.len() < 36 { return Err(LedgerError::CorruptedLedger); }
+        let mut gvr = [0u8; 32];
+        gvr.copy_from_slice(&payload[..32]);
+        let count = u32::from_le_bytes(payload[32..36].try_into().unwrap()) as usize;
+        if count > MAX_VALIDATOR_SLOTS || payload.len() != 36 + count * SWM_V4_RECORD_SIZE {
+            return Err(LedgerError::CorruptedLedger);
+        }
+        let mut records = Vec::with_capacity(count);
+        for i in 0..count {
+            let off = 36 + i * SWM_V4_RECORD_SIZE;
+            records.push(SlotLedgerRecord::decode(payload[off..off + SWM_V4_RECORD_SIZE].try_into().unwrap())?);
+        }
+        Ok(Self { gvr, records })
+    }
+
+    /// Anti-reinit guard: detects any consumed watermarks/leaves/strikes in an orphaned `swm_v4`.
+    pub fn has_non_empty_state(bytes: &[u8]) -> Result<bool, LedgerError> {
+        let ledger = Self::decode(bytes)?;
+        Ok(ledger.records.iter().any(|r| {
+            !r.bls.is_empty()
+                || !r.region_0_att.is_empty()
+                || !r.region_1_slot.is_empty()
+                || !r.vrf.is_empty()
+                || r.tombstone
+                || r.witness_fail_strikes > 0
+                || r.region_2_gen_next > 0
+                || r.region_3_bid_next > 0
+        }))
+    }
+}

@@ -31,7 +31,9 @@
 #   LOG_DIR           Host dir for secure_world.log
 #                     (default: ${ARM_TZ_CACHE_DIR}/logs)
 #   RESET_RPMB        Set to 1 on `start` to wipe rpmb_state.bin for a fresh partition
-#   WAIT_TIMEOUT      Seconds to wait for /upcheck (default: 180)
+#   WAIT_MODE         Readiness probe: auto|http|ssh (default: auto; uses http when
+#                     tz-signer-http exists, else ssh for Stage-3 direct /dev/tee0 TA bring-up)
+#   WAIT_TIMEOUT      Seconds to wait for readiness (default: 180)
 set -euo pipefail
 
 CMD="${1:-start}"
@@ -43,13 +45,16 @@ IMAGE_NAME="${IMAGE_NAME:-arm-tz-eth-signer-optee:latest}"
 HTTP_PORT="${HTTP_PORT:-9000}"
 MAX_BATCH_SIZE="${MAX_BATCH_SIZE:-64}"
 ENABLE_ADMIN_HTTP="${ENABLE_ADMIN_HTTP:-1}"
-ENABLE_METRICS="${ENABLE_METRICS:-0}"
+ENABLE_METRICS="${ENABLE_METRICS:-1}"
+WITNESS_CACHE_DIR="${WITNESS_CACHE_DIR:-/tmp/tz-witness-cache}"
+COALESCE_MS="${COALESCE_MS:-0}"
 TLS_DIR="${TLS_DIR:-}"
-ARTIFACTS_DIR="${ARTIFACTS_DIR:-${CACHE_DIR}/out}"
-RPMB_DIR="${RPMB_DIR:-${CACHE_DIR}/rpmb_hw}"
-LOG_DIR="${LOG_DIR:-${CACHE_DIR}/logs}"
+ARTIFACTS_DIR="${ARTIFACTS_DIR:-${CACHE_DIR}/out-v4}"
+RPMB_DIR="${RPMB_DIR:-${CACHE_DIR}/rpmb_hw_v4}"
+LOG_DIR="${LOG_DIR:-${CACHE_DIR}/logs_v4}"
 SSH_KEY_FILE="${CACHE_DIR}/qemu_dev_ssh"
 RESET_RPMB="${RESET_RPMB:-0}"
+WAIT_MODE="${WAIT_MODE:-auto}"
 WAIT_TIMEOUT="${WAIT_TIMEOUT:-180}"
 
 print_rpmb_header() {
@@ -127,9 +132,41 @@ PY
     return 1
 }
 
+wait_ssh() {
+    local deadline=$(( $(date +%s) + WAIT_TIMEOUT ))
+    while [ "$(date +%s)" -lt "${deadline}" ]; do
+        if docker exec "${CONTAINER_NAME}" \
+            ssh -i /opt/teaclave/qemu_dev_ssh \
+                -o StrictHostKeyChecking=no \
+                -o UserKnownHostsFile=/dev/null \
+                -o BatchMode=yes \
+                -o LogLevel=ERROR \
+                -o ConnectTimeout=3 \
+                -p 2222 \
+                root@127.0.0.1 \
+                'test -c /dev/tee0 && mountpoint -q /mnt/rpmb_hw && test -f /lib/optee_armtz/7a519e32-1220-49f0-a831-012209abcdef.ta' >/dev/null 2>&1
+        then
+            return 0
+        fi
+        sleep 1
+    done
+    echo "ERROR: timed out after ${WAIT_TIMEOUT}s waiting for QEMU guest SSH + /dev/tee0 + RPMB" >&2
+    echo "--- Secure World log tail ---" >&2
+    tail -n 30 "${LOG_DIR}/secure_world.log" 2>/dev/null >&2 || true
+    return 1
+}
+
 launch_container() {
-    if [ ! -x "${ARTIFACTS_DIR}/bin/tz-signer-http" ]; then
-        echo "ERROR: ${ARTIFACTS_DIR}/bin/tz-signer-http not found; run optee/scripts/run_build_in_docker.sh first" >&2
+    local effective_wait="${WAIT_MODE}"
+    if [ "${effective_wait}" = "auto" ]; then
+        if [ -x "${ARTIFACTS_DIR}/bin/tz-signer-http" ]; then
+            effective_wait="http"
+        else
+            effective_wait="ssh"
+        fi
+    fi
+    if [ "${effective_wait}" = "http" ] && [ ! -x "${ARTIFACTS_DIR}/bin/tz-signer-http" ]; then
+        echo "ERROR: ${ARTIFACTS_DIR}/bin/tz-signer-http not found; run optee/scripts/run_build_in_docker.sh first (or set WAIT_MODE=ssh for TA-only bring-up)" >&2
         exit 1
     fi
     if [ ! -f "${ARTIFACTS_DIR}/ta/7a519e32-1220-49f0-a831-012209abcdef.ta" ]; then
@@ -144,7 +181,8 @@ launch_container() {
     chmod 0777 "${RPMB_DIR}" 2>/dev/null || true
 
     {
-        printf 'MAX_BATCH_SIZE=%s\n' "${MAX_BATCH_SIZE}"
+        printf 'WITNESS_CACHE_DIR=%s\n' "${WITNESS_CACHE_DIR}"
+        printf 'COALESCE_MS=%s\n' "${COALESCE_MS}"
         printf 'ENABLE_ADMIN_HTTP=%s\n' "${ENABLE_ADMIN_HTTP}"
         printf 'ENABLE_METRICS=%s\n' "${ENABLE_METRICS}"
         if [ -n "${TLS_DIR}" ]; then
@@ -180,12 +218,17 @@ launch_container() {
         --entrypoint /opt/teaclave/bin/start_qemuv8_rpmb \
         "${IMAGE_NAME}" >/dev/null
 
-    wait_upcheck
-    local scheme="http"
-    if [ -n "${TLS_DIR}" ]; then
-        scheme="https"
+    if [ "${effective_wait}" = "http" ]; then
+        wait_upcheck
+        local scheme="http"
+        if [ -n "${TLS_DIR}" ]; then
+            scheme="https"
+        fi
+        echo "[OK] QEMU ARMv8 OP-TEE signer ready at ${scheme}://127.0.0.1:${HTTP_PORT} (container=${CONTAINER_NAME}, max_batch_size=${MAX_BATCH_SIZE}, admin_http=${ENABLE_ADMIN_HTTP}, tls=$( [ -n "${TLS_DIR}" ] && echo 1 || echo 0 ))"
+    else
+        wait_ssh
+        echo "[OK] QEMU ARMv8 OP-TEE TA-only guest ready via exec-guest SSH + /dev/tee0 (container=${CONTAINER_NAME})"
     fi
-    echo "[OK] QEMU ARMv8 OP-TEE signer ready at ${scheme}://127.0.0.1:${HTTP_PORT} (container=${CONTAINER_NAME}, max_batch_size=${MAX_BATCH_SIZE}, admin_http=${ENABLE_ADMIN_HTTP}, tls=$( [ -n "${TLS_DIR}" ] && echo 1 || echo 0 ))"
     print_rpmb_header
 }
 

@@ -1,0 +1,40 @@
+{
+  "suite": "v4_mtls_qemu_smoke",
+  "environment": {
+    "target": "QEMU ARMv8 (vexpress-qemu_armv8a, cortex-a57 TCG, 2 vCPUs)",
+    "optee_os": "4.11.0",
+    "optee_flags": {
+      "CFG_RPMB_FS": "y",
+      "CFG_REE_FS": "n",
+      "CFG_TA_VERSION_DB_RPMB": "y",
+      "CFG_TA_FLOAT_SUPPORT": "y",
+      "CFG_WITH_VFP": "y",
+      "CFG_TZDRAM_SIZE": "0x02f00000"
+    },
+    "artifacts": {
+      "ta_uuid": "7a519e32-1220-49f0-a831-012209abcdef",
+      "ta_version": 1,
+      "ta_size_kib": 589,
+      "ta_stripped_elf_sha256_deterministic": "5547526150986c42894c6f406474f72b70d32e28a532412cb9a512075310f675",
+      "tz_signer_http_sha256": "de146cbf0ec8e054bf530ca0dec4fd949ef4d57b7a41a7c286b9f7a585277ecd",
+      "tz_admin_cli_sha256": "108e58970381ceafd9daa48d0847f86e0ff9a88d1c8646a02fcf87d6db426b0a"
+    }
+  },
+  "results": {
+    "boot1_ready_s": 21.93,
+    "mtls_strict_enforced": true,
+    "keygen_warm_qemu_s": 173.01,
+    "boot1_xmss_sign_ms": 2467.9,
+    "rpmb_write_counter_pre_reboot": 53,
+    "boot2_ready_s": 19.46,
+    "post_reboot_http_412": {
+      "bls_double_vote": 412,
+      "xmss_leaf_reuse": 412,
+      "pq_ffg_surround_vote": 412,
+      "vrf_re_reveal": 412
+    },
+    "boot2_first_xmss_sig_ms": 172.8,
+    "rpmb_write_counter_post_reboot": 56,
+    "rpmb_delta_post_reboot": 3
+  }
+}

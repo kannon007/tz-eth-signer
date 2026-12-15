@@ -1,0 +1,209 @@
+//! M-of-N Hybrid (`Ed25519 + leanXMSS`) Admin Ceremony Dispatch (`CMD_ADMIN`).
+
+use alloc::vec::Vec;
+use tz_signer_wire::{
+    AdminAction, AdminCommandEnvelope, AdminResponse, KeyImportSecret, TaError, ValidatorSlotId,
+    BACKUP_DOMAIN_PREFIX, IMPORT_KEY_DOMAIN_PREFIX, MAX_VALIDATOR_SLOTS, SCHEME_BLS,
+};
+use zeroize::Zeroizing;
+
+use crate::admin_keys::{stage_generate_key, stage_import_key};
+use crate::admin_sign::{exec_sign_eip8483_pop, exec_sign_presigned_exit};
+use crate::crypto::admin_auth::{encrypt_pq_envelope, validate_admin_policy, verify_admin_signatures};
+use crate::fork::pq_consensus::IntraBootBurstGuard;
+use crate::ledger::bls_eip3076::{export_interchange_from_records, validate_and_merge_interchange};
+use crate::ledger::storage::{EntropySource, SecureStorage, StorageSlot};
+use crate::ledger::xmss_region::{HotLedger, SlotLedgerRecord};
+use crate::vault::{validate_policy_config, validate_scheme_id, ValidatorSecretSlot, VaultState};
+
+pub(crate) fn commit_staged<S: SecureStorage>(
+    vault: &VaultState,
+    ledger: &HotLedger,
+    storage: &mut S,
+    dirty_sdir: bool,
+    dirty_swm: bool,
+) -> Result<(), TaError> {
+    if dirty_sdir {
+        storage.commit_slot(StorageSlot::SlashingDir, &vault.encode_sdir()?).map_err(|_| TaError::StorageError)?;
+    }
+    if dirty_swm {
+        storage.commit_slot(StorageSlot::SlashingWatermarks, &ledger.encode()).map_err(|_| TaError::StorageError)?;
+    }
+    storage.commit_slot(StorageSlot::Vault, vault.encode_vault()?.as_slice()).map_err(|_| TaError::StorageError)
+}
+
+pub fn execute_admin<S: SecureStorage, E: EntropySource>(
+    vault: &mut VaultState,
+    ledger: &mut HotLedger,
+    burst: &mut IntraBootBurstGuard,
+    storage: &mut S,
+    entropy: &mut E,
+    env: &AdminCommandEnvelope,
+) -> Result<AdminResponse, TaError> {
+    let next_nonce = verify_admin_signatures(
+        &vault.admin_policy, &vault.genesis_validators_root, vault.chain_id, vault.network_class,
+        vault.admin_nonce, env.nonce, &env.raw_action, &env.signatures,
+    )
+    .map_err(|e| match e {
+        crate::crypto::CryptoError::InvalidAdminNonce | crate::crypto::CryptoError::NonceOverflow => {
+            TaError::InvalidAdminNonce
+        }
+        _ => TaError::UnauthorizedAdmin,
+    })?;
+
+    let (action, rest) =
+        postcard::take_from_bytes::<AdminAction>(&env.raw_action).map_err(|_| TaError::InvalidFrame)?;
+    if !rest.is_empty() { return Err(TaError::InvalidFrame); }
+
+    let mut staged_vault = vault.clone();
+    staged_vault.admin_nonce = next_nonce;
+    let mut staged_ledger = ledger.clone();
+    let (mut dirty_sdir, mut dirty_swm) = (false, false);
+
+    let response = match action {
+        AdminAction::GenerateKey { scheme_id, with_vrf, inline_finalize_top } => {
+            validate_scheme_id(scheme_id)?;
+            let info = stage_generate_key(&mut staged_vault, &mut staged_ledger, entropy, scheme_id, with_vrf, inline_finalize_top)?;
+            dirty_sdir = true;
+            dirty_swm = true;
+            AdminResponse::KeyGenerated(info)
+        }
+        AdminAction::ImportEncryptedKeys { bundles } => {
+            if bundles.is_empty() { return Err(TaError::InvalidFrame); }
+            let mut imported = Vec::with_capacity(bundles.len());
+            for b in &bundles {
+                validate_scheme_id(b.scheme_id)?;
+                let pt = staged_vault.import_x25519_sk.decrypt_pq_envelope(
+                    IMPORT_KEY_DOMAIN_PREFIX, &staged_vault.pq_psk, &b.ephemeral_x25519_pk,
+                    &b.ciphertext, &staged_vault.genesis_validators_root, staged_vault.chain_id,
+                    staged_vault.network_class, next_nonce,
+                ).map_err(|_| TaError::CryptoError)?;
+                let (secret, rem) = postcard::take_from_bytes::<KeyImportSecret>(pt.as_slice())
+                    .map_err(|_| TaError::InvalidFrame)?;
+                if !rem.is_empty() { return Err(TaError::InvalidFrame); }
+                imported.push(stage_import_key(&mut staged_vault, &mut staged_ledger, b.scheme_id, &secret)?);
+            }
+            dirty_sdir = true;
+            dirty_swm = true;
+            AdminResponse::KeysImported(imported)
+        }
+        AdminAction::DisableKey { slot_id } => {
+            staged_ledger.records.get_mut(usize::from(slot_id.0)).ok_or(TaError::UnknownValidator)?.tombstone = true;
+            dirty_swm = true;
+            AdminResponse::KeyDisabled { slot_id }
+        }
+        AdminAction::ExportEncryptedBackup { recipient_x25519_pk } => {
+            let payload: Vec<(u16, KeyImportSecret)> = staged_vault.slots.iter().map(|s| (
+                s.scheme_id,
+                KeyImportSecret {
+                    bls_sk: s.bls_sk.as_ref().map(|k| *k.as_secret_bytes()),
+                    xmss_seed: s.xmss_seed.as_ref().map(|k| **k),
+                    xmss_pk: s.xmss_pk,
+                    vrf_seed: s.vrf_seed.as_ref().map(|k| **k),
+                    vrf_root: s.vrf_roots[0].map(|(_, r)| r),
+                    vrf_chunk_idx: s.vrf_roots[0].map_or(0, |(c, _)| c),
+                },
+            )).collect();
+            let raw_pt = Zeroizing::new(postcard::to_allocvec(&payload).map_err(|_| TaError::CryptoError)?);
+            let mut eph_sk = Zeroizing::new([0u8; 32]);
+            entropy.fill_random(eph_sk.as_mut_slice()).map_err(|_| TaError::CryptoError)?;
+            let (ephemeral_x25519_pk, ciphertext) = encrypt_pq_envelope(
+                BACKUP_DOMAIN_PREFIX, &eph_sk, &recipient_x25519_pk, &staged_vault.pq_psk,
+                raw_pt.as_slice(), &staged_vault.genesis_validators_root, staged_vault.chain_id,
+                staged_vault.network_class, next_nonce,
+            ).map_err(|_| TaError::CryptoError)?;
+            AdminResponse::BackupExported { ephemeral_x25519_pk, ciphertext }
+        }
+        AdminAction::UpdateEpochLease { lease } => {
+            if lease.min_epoch > lease.max_epoch { return Err(TaError::LeaseViolation); }
+            staged_vault.epoch_lease = lease;
+            commit_staged(&staged_vault, &staged_ledger, storage, false, false)?;
+            *vault = staged_vault;
+            burst.clear_all();
+            return Ok(AdminResponse::LeaseUpdated(lease));
+        }
+        AdminAction::SkipAheadRecover {
+            slot_id, new_lease, min_att_leaf, min_slot_leaf, min_gen_leaf, min_bid_leaf, min_vrf_slot, reset_dpa_strikes,
+        } => {
+            if new_lease.min_epoch > new_lease.max_epoch { return Err(TaError::LeaseViolation); }
+            let rec = staged_ledger.records.get_mut(usize::from(slot_id.0)).ok_or(TaError::UnknownValidator)?;
+            let b = staged_vault.region_bounds;
+            if let Some(m) = min_att_leaf { rec.region_0_att.skip_ahead_min(m, b[0]); }
+            if let Some(m) = min_slot_leaf { rec.region_1_slot.skip_ahead_min(m, b[1]); }
+            if let Some(m) = min_gen_leaf { rec.region_2_gen_next = rec.region_2_gen_next.max(m.min(b[2].end)); }
+            if let Some(m) = min_bid_leaf { rec.region_3_bid_next = rec.region_3_bid_next.max(m.min(b[3].end)); }
+            if let Some(m) = min_vrf_slot { rec.vrf.skip_ahead_min(m); }
+            if reset_dpa_strikes { rec.reset_dpa_strikes(); }
+            staged_vault.epoch_lease = new_lease;
+            commit_staged(&staged_vault, &staged_ledger, storage, false, true)?;
+            *vault = staged_vault;
+            *ledger = staged_ledger;
+            burst.reset_slot(slot_id);
+            return Ok(AdminResponse::SkipAheadApplied { slot_id, new_lease });
+        }
+        AdminAction::RotateAdminSet { new_policy } => {
+            validate_admin_policy(&new_policy).map_err(|_| TaError::PolicyViolation)?;
+            staged_vault.admin_policy = new_policy;
+            AdminResponse::AdminSetRotated { admin_set_hash: staged_vault.admin_set_hash() }
+        }
+        AdminAction::UpdatePolicy { policy } => {
+            validate_policy_config(&policy)?;
+            staged_vault.policy = policy;
+            AdminResponse::PolicyUpdated
+        }
+        AdminAction::SignEip8483Pop { slot_id, witness, c_offset } => {
+            return exec_sign_eip8483_pop(vault, ledger, storage, staged_vault, staged_ledger, slot_id, &witness, c_offset);
+        }
+        AdminAction::SignPreSignedExit { slot_id, fork_info, voluntary_exit, xmss_witness } => {
+            return exec_sign_presigned_exit(
+                vault, ledger, storage, staged_vault, staged_ledger, slot_id, &fork_info, &voluntary_exit, xmss_witness.as_ref(),
+            );
+        }
+        AdminAction::ImportSlashingInterchange { interchange } => {
+            let (res, merged) = validate_and_merge_interchange(
+                &staged_vault.genesis_validators_root,
+                staged_vault.slots.len(),
+                |pk| staged_vault.bls_index.get(pk).and_then(|id| staged_ledger.records.get(usize::from(id.0))).map(|r| r.bls),
+                &interchange,
+            ).map_err(|e| match e {
+                crate::ledger::SlashingError::CapacityExceeded => TaError::CapacityExceeded,
+                _ => TaError::PolicyViolation,
+            })?;
+            for (pk, bls_rec) in merged {
+                if let Some(&slot_id) = staged_vault.bls_index.get(&pk) {
+                    staged_ledger.records[usize::from(slot_id.0)].bls = bls_rec;
+                } else {
+                    if staged_vault.slots.len() >= MAX_VALIDATOR_SLOTS { return Err(TaError::CapacityExceeded); }
+                    let slot_id = ValidatorSlotId(staged_vault.slots.len() as u16);
+                    staged_vault.slots.push(ValidatorSecretSlot {
+                        slot_id, scheme_id: SCHEME_BLS, bls_sk: None, bls_pk: Some(pk),
+                        xmss_seed: None, xmss_public_param: None, xmss_pk: None, vrf_seed: None, vrf_roots: [None, None],
+                    });
+                    staged_vault.bls_index.insert(pk, slot_id);
+                    let mut rec = SlotLedgerRecord::new(&staged_vault.region_bounds, true, false, false);
+                    rec.bls = bls_rec;
+                    rec.tombstone = true;
+                    staged_ledger.records.push(rec);
+                    dirty_sdir = true;
+                }
+            }
+            dirty_swm = true;
+            AdminResponse::InterchangeImported { contains_slashable_data: res.contains_slashable_data }
+        }
+        AdminAction::ExportSlashingInterchange => {
+            let pairs: Vec<_> = staged_vault.slots.iter().zip(staged_ledger.records.iter())
+                .filter_map(|(s, r)| s.bls_pk.map(|pk| (pk, r.bls))).collect();
+            AdminResponse::InterchangeExported(export_interchange_from_records(staged_vault.genesis_validators_root, &pairs))
+        }
+        AdminAction::ResetDpaLockout { slot_id } => {
+            staged_ledger.records.get_mut(usize::from(slot_id.0)).ok_or(TaError::UnknownValidator)?.reset_dpa_strikes();
+            dirty_swm = true;
+            AdminResponse::DpaLockoutReset { slot_id }
+        }
+    };
+
+    commit_staged(&staged_vault, &staged_ledger, storage, dirty_sdir, dirty_swm)?;
+    *vault = staged_vault;
+    if dirty_swm { *ledger = staged_ledger; }
+    Ok(response)
+}

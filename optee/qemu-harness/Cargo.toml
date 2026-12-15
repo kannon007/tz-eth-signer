@@ -1,0 +1,23 @@
+[package]
+name = "tz-qemu-harness"
+version = "0.4.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Stage-3 direct /dev/tee0 AArch64 QEMU ARMv8 OP-TEE 4.11.0 verification runner (BLS + leanXMSS + VRF + Group Commit + cold-reboot RPMB anti-rollback)"
+
+[workspace]
+
+[dependencies]
+tz-signer-wire = { path = "../../crates/tz-signer-wire" }
+tz-signer-core = { path = "../../crates/tz-signer-core" }
+optee-teec = "0.10.0"
+ed25519-dalek = { version = "2.1.1", default-features = false }
+postcard = { version = "1.1", features = ["alloc"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+keccak256 = { git = "https://github.com/leanEthereum/leanVM.git", rev = "283686575c4e81790591d2c6e3ed21c69c0e3bbe" }
+lean_xmss = { git = "https://github.com/leanEthereum/leanVM.git", rev = "283686575c4e81790591d2c6e3ed21c69c0e3bbe" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"

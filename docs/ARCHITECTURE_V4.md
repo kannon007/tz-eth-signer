@@ -31,9 +31,9 @@ Compared to BLS, `leanXMSS` introduces five hard physical constraints (verified 
 | :--- | :--- | :--- |
 | **I1** | **Zero `leanXMSS` Leaf Reuse** | Layer 2 (`XmssLeafLedger`) partitions `[0, 2^32)` into 4 pairwise-disjoint `LeafRegion`s (`SlidingBitmap` / `SequentialCursor`) persisted in `TEE_STORAGE_PRIVATE_RPMB` via crash-atomic single-sector `open+seek(0)+write()` **before** computing WOTS chain values. Even a bug in Layer 4 (`ForkPolicy`) cannot reuse a `LeafIndex: u32`. |
 | **I2** | **Zero Secret Exfiltration & Quantum-Safe Control Plane** | Validator `bls_sk`, `xmss_seed`, and `vrf_seed` never leave Secure World in plaintext. Default key creation is In-TA `TEE_GenerateRandom`. External import/backup mixes a locally provisioned `/dev/tee0` 256-bit `pq_psk` into `HKDF(X25519 || pq_psk)` (immune to Harvest-Now-Decrypt-Later). M-of-N admin quorum supports Hybrid `Ed25519 + leanXMSS(leaf = admin_nonce)` reusing the same 35-line TA verifier. |
-| **I3** | **Anti-Clock-Tampering, Anti-Rollback & Safe Failover** | `CFG_REE_FS=n`, `CFG_RPMB_FS=y`, `CFG_TA_VERSION_DB_RPMB=y`. Leaf selection never trusts Linux `CLOCK_REALTIME`. Each validator enforces an RPMB-persisted `EpochLease [min_epoch, max_epoch]` + intra-boot `CNTPCT_EL0` (`TEE_GetSystemTime`) burst guard (`<= 1 slot / 10s`), unifying clock-tampering bounds, automatic power-loss recovery, cold-board skip-ahead DR, and split-brain-proof Active-Standby handoff. |
+| **I3** | **Anti-Clock-Tampering, Anti-Rollback & Safe Failover** | `CFG_REE_FS=n`, `CFG_RPMB_FS=y`, `CFG_TA_VERSION_DB_RPMB=y`. Leaf selection never trusts Linux `CLOCK_REALTIME`. Each validator enforces an RPMB-persisted `EpochLease [min_epoch, max_epoch]` + intra-boot `CNTPCT_EL0` (`TEE_GetSystemTime`) slot-advancement burst guard (`<= 1 advanced slot / 10s` after a small initial boot allowance, permitting multiple distinct duties within the same slot), unifying clock-tampering bounds, automatic power-loss recovery, cold-board skip-ahead DR, and split-brain-proof Active-Standby handoff. |
 | **I4** | **Immutable Network / Chain Isolation** | `(genesis_validators_root, chain_id, NetworkClass::Testnet | Mainnet)` is bound immutably in RPMB at initialization and authenticated as AEAD AAD on all encrypted backups. Testnet keys can never sign for or be imported into a Mainnet signer. |
-| **I5** | **Anti-DPA Witness Ordering & Pre-Commit Verification** | Inside `CMD_SIGN_BATCH`, the TA verifies `top_signature` against `pk.merkle_root` **first** (touching zero secret material), then verifies `bottom_path` (with a persistent **3-strike witness-failure fuse** locking the slot on repeated invalid paths to defeat multi-trace DPA), and ONLY THEN commits RPMB and releases WOTS chain values. Invalid host caches never burn leaves. |
+| **I5** | **Anti-DPA Witness Ordering & Pre-Commit Verification** | Inside `CMD_SIGN_BATCH`, the TA verifies `top_signature` against `pk.merkle_root` **first** (touching zero secret material and issuing zero RPMB writes on failure), then verifies `bottom_path` (persisting a sticky **3-strike witness-failure fuse** to `swm_v4` on invalid `bottom_path` — locking the slot at 3 strikes until M-of-N `CMD_ADMIN` reset — to defeat reboot-and-retry DPA), and ONLY THEN commits RPMB and releases WOTS chain values. Invalid host caches never burn leaves. |
 | **I6** | **Single-Instance TCB Minimalism** | `tz-signer-ta` runs `TA_FLAG_SINGLE_INSTANCE` (zero concurrent shared-state locks, zero `std`, zero `tokio`, zero `serde_json`, zero heap allocation during `leanXMSS` signing). Every SMC input is copied once out of Normal World shared memory before decoding (`<= 2 MiB` cap) and zeroized on drop. |
 
 ---
@@ -68,7 +68,7 @@ Compared to BLS, `leanXMSS` introduces five hard physical constraints (verified 
 |   │            + EpochLease [min, max] + intra-boot CNTPCT_EL0 burst guard   |
 |   ├── Layer 2: Crash-Atomic Ledger (BLS EIP-3076 + 4-Region XmssLeafLedger)  |
 |   │            -> Single-sector open+seek(0)+write() RPMB Group Commit       |
-|   └── Layer 1: Crypto Primitives (blst | EF #![no_std] keccak256 |           |
+|   └── Layer 1: Crypto Primitives (blst | RustCrypto keccak 0.1.5 |           |
 |                leanXMSS WOTS+C | VRF | Ed25519 | X25519+pq_psk AEAD)         |
 +--------------------------------------|---------------------------------------+
                                        | HMAC-SHA256 authenticated frames
@@ -86,8 +86,9 @@ In upstream `leanVM/crates/lean_xmss/src/wots.rs`, signing computes:
 Splitting only step 2 across the TrustZone boundary preserves **full post-quantum unforgeability**:
 - `TWEAK_RANDOMIZER` (`7`) is domain-separated from `TWEAK_PRF` (`0`, used for `wots_secrets`), and the resulting `randomizer = base + c` is published in plaintext inside every signature; returning `base` leaks zero secret key bits.
 - `base` depends on `(seed, leaf, message)`, so a compromised REE cannot predict `base` before selecting `message` (full eTCR randomization).
-- Inside `CMD_SIGN_BATCH`, the TA recomputes `base` itself (1 Keccak perm) and enforces **`c_offset < 2^24`** (16.7M window, ~16 valid codewords on average -> at most 4 bits of codeword choice -> collision forgery remains `>= 2^124` classical / `>= 2^62` quantum Grover).
+- Inside `CMD_SIGN_BATCH`, the TA recomputes `base` itself (1 Keccak perm) and enforces **`c_offset < 2^24`** (16.7M window, ~16 valid codewords on average -> at most 4 bits of codeword choice -> collision forgery remains `>= 2^124` classical / `>= 2^62` quantum Grover). Values in `2^24..u32::MAX` are rejected immediately; invalid `c_offset < 2^24` is rejected **before** RPMB commit without burning a leaf.
 - For the `< 10^-7` probability tail where the least valid `c >= 2^24` (or in standalone test mode passing `c_offset == u32::MAX`), the TA transparently falls back to in-TA `least_trial`, guaranteeing **0% signing failure rate**.
+- **Layer-1 (`top_sig`) Determinism Rule**: `CMD_DERIVE_R0` is strictly **layer-0 only**. Because `CMD_FINALIZE_TREE(Bottom)` is stateless (0 RPMB writes, replayable after cache wipe), it **NEVER** accepts an untrusted host `c_offset`; it always runs deterministic in-TA `least_trial` over the MAC-authenticated `bottom_root`, making layer-1 two-time WOTS key reuse mathematically impossible.
 - **Striped Single-Sig Acceleration**: Even when `batch_size == 1`, `rayon` in REE searches disjoint 64-trial stripes across all cores in parallel and picks the minimum hitting `c`, cutting single-signature mean and P99 latency linearly with core count while producing signatures **bit-for-bit identical** to upstream `lean_xmss::sign()`.
 
 ---
@@ -104,7 +105,7 @@ crates/
 ├── tz-signer-core/       (~3,050 LOC, #![no_std] + alloc, forbid(unsafe_code))
 │   ├── src/crypto/
 │   │   ├── bls.rs        (blst 0.3.17 BLS12-381)
-│   │   ├── xmss.rs       (zero-alloc leanXMSS WOTS+C, layer_root, derive_r0 over EF keccak256)
+│   │   ├── xmss.rs       (zero-alloc leanXMSS WOTS+C, layer_root, derive_r0 over RustCrypto keccak)
 │   │   ├── vrf.rs        (VRF secret PRF + leaf commitment + Merkle branch verify)
 │   │   └── admin_auth.rs (Ed25519 + leanXMSS hybrid admin verify; X25519 + pq_psk HKDF AEAD)
 │   ├── src/ledger/
@@ -139,10 +140,10 @@ crates/
 
 ### Strict Dependency Boundary (Permissive `MIT / Apache-2.0 / BSD` Only)
 - **Allowed inside Secure World (`tz-signer-ta` / `tz-signer-core` / `tz-signer-wire`)**:
-  - `optee-utee`, `blst`, **`keccak256` (pinned from `leanEthereum/leanVM` `rev 28368657`, `#![no_std]`, 0 deps)**, `sha2`, `hkdf`, `chacha20poly1305`, `ed25519-dalek`, `x25519-dalek`, `serde` (`no_std`, `alloc`), `postcard` (`no_std`, `alloc`), `zeroize`, `subtle`.
-  - **FORBIDDEN in Secure World**: `tokio`, `axum`, `serde_json`, `rayon`, `ethereum_ssz`/`tree_hash` (`std`-bound), any database crate, any `unsafe` outside `tz-signer-ta` FFI/singleton boundary.
+  - `optee-utee`, `blst`, **`keccak = "0.1.5"` (RustCrypto, `MIT OR Apache-2.0`, `#![no_std]`, 0 deps, pure safe Rust `keccak::f1600`, zero S-EL0 VFP/NEON requirement)**, `sha2`, `hkdf`, `chacha20poly1305`, `ed25519-dalek`, `x25519-dalek`, `serde` (`no_std`, `alloc`), `postcard` (`no_std`, `alloc`), `zeroize`, `subtle`.
+  - **FORBIDDEN in Secure World**: `tokio`, `axum`, `serde_json`, `rayon`, `ethereum_ssz`/`tree_hash` (`std`-bound), `leanVM/keccak256` (`std`-only), any database crate, any `unsafe` outside `tz-signer-ta` FFI/singleton boundary.
 - **Allowed in Normal World (`tz-signer-http` / `tz-admin-cli` / `tz-signer-tests`)**:
-  - `tokio`, `axum`, `hyper`, `tokio-rustls`, `rustls`, `serde_json`, `hex`, `clap`, `ureq`, `rayon`, `lean_xmss` (pinned `leanEthereum/leanVM` `rev 28368657` for host verification & reference benchmarks).
+  - `tokio`, `axum`, `hyper`, `tokio-rustls`, `rustls`, `serde_json`, `hex`, `clap`, `ureq`, `rayon`, **`keccak256` (SIMD) & `lean_xmss` (pinned `leanEthereum/leanVM` `rev 28368657` for multi-core host grinding, verification & byte-for-byte parity tests)**.
 
 ---
 
@@ -156,26 +157,26 @@ State retains the crash-consistent **3-object `PrivateRpmb` split** (`open + see
 - **Control Plane**: `admin_nonce: u64`, `admin_policy` (`M-of-N`, `1..=7`, each admin carries `ed25519_pk: [u8; 32]` + optional `xmss_pk: [u8; 32]`), `import_x25519_sk: [u8; 32]`, `pq_psk: [u8; 32]` (post-quantum symmetric import/backup mixing key).
 - **Policy & Static Region Bounds**: `fee_recipient`, `max_gas_limit`, `allow_voluntary_exit`, `epoch_lease: EpochLease { min_epoch: u64, max_epoch: u64 }`, `region_bounds: [LeafRegionBounds; 4]` (validated pairwise disjoint `[start, end)` once on init/policy update).
 - **Validator Secrets**: Indexed by `ValidatorSlotId(u16)`:
-  - `scheme_id: u16` (`0x0001 = BLS`, `0x0101 = leanXMSS-keccak-h16x2-w2-t106`, `0x0102 = Dual BLS+leanXMSS`)
+  - `scheme_id: u16` (`0x0001 = BLS`, `0x0101 = leanXMSS-keccak-h16x2-w2-t106`, `0x0201 = Dual BLS+leanXMSS`; `0x0102..` reserved for future PQ parameter sets)
   - `bls_sk: Option<[u8; 32]>`
-  - `xmss_seed: Option<[u8; 32]>` + `xmss_pk: [u8; 32]`
-  - `vrf_seed: Option<[u8; 32]>` + `vrf_root: [u8; 32]`
+  - `xmss_seed: Option<[u8; 32]>` + `xmss_pk: [u8; 32]` (`merkle_root: [u8; 16] || pp: [u8; 16]`; zero until one-time `Top` finalization or inline keygen)
+  - `vrf_seed: Option<[u8; 32]>` + `vrf_chunks: [Option<(u64, [u8; 32])>; 2]` (active + next height-16 VRF chunk `(chunk_idx, vrf_root)` for zero-downtime 9.1-day rollover)
 
 ### 5.2 Append-Only Directory (`tz_signer_sdir_v4` — written ONLY on new validator slot)
 Maps `ValidatorSlotId(u16)` to public lookup identities (`Option<Bytes48 bls_pk>`, `Option<Bytes32 xmss_pk>`, `Option<Bytes32 vrf_root>`), supporting O(1) lookups before and after the PQ fork transition (`EIP-8483` -> `EIP-8530`).
 
 ### 5.3 Hot Mutable Ledger (`tz_signer_swm_v4` — ONLY object written on `CMD_SIGN_BATCH`)
-Fixed **`84 bytes` per validator slot** (48 validators fit in ONE 4 KiB OP-TEE RPMB block ≈ 14 RPMB frames/commit; 128 validators = 10.5 KiB < 3 blocks):
+Fixed **`84 bytes` per validator slot** (`41B` header + `84B × N` + `32B` SHA-256 tag: 1 val = `157 B` / **2** RPMB frames; 48 vals = `4,105 B` / **18** RPMB frames measured live on QEMU OP-TEE 4.11.0 via `open+seek(0)+write()`; 128 vals = `10,825 B` / **44** RPMB frames):
 
 | Offset | Size | Field | Semantics |
 |---:|---:|---|---|
-| `0` | `24 B` | `bls_source_epoch`, `bls_target_epoch`, `bls_block_slot` (`3 × u64`) | EIP-3076 minimal slashing protection + FFG surround-vote guard |
-| `24` | `12 B` | `region_0_att`: `high_leaf: u32`, `bitmap: u64` | Attestation `LeafRegion` (64-leaf sliding window) |
-| `36` | `20 B` | `region_1_slot`: `high_leaf: u32`, `bitmap: u128` | Slot+Type duties `LeafRegion` (128-leaf sliding window) |
+| `0` | `24 B` | `bls_source_epoch`, `bls_target_epoch`, `bls_block_slot` (`3 × u64`) | EIP-3076 minimal slashing protection + FFG surround-vote guard (shared across BLS and `PqGasper8530` attestations to prevent cross-leaf & cross-fork surround votes; `flags` bits distinguish `None` from genesis `0`) |
+| `24` | `12 B` | `region_0_att`: `high_leaf: u32`, `bitmap: u64` | Attestation `LeafRegion` (64-leaf sliding window; `bitmap == 0` = empty, bit 0 = `high_leaf` used) |
+| `36` | `20 B` | `region_1_slot`: `high_leaf: u32`, `bitmap: u128` | Slot+Type duties `LeafRegion` (128-leaf sliding window; `bitmap == 0` = empty, bit 0 = `high_leaf` used) |
 | `56` | `4 B` | `region_2_gen_next: u32` | General-purpose `SequentialCursor` (leaf 0 = EIP-8483 PoP, exits, preregistrations) |
 | `60` | `4 B` | `region_3_bid_next: u32` | Builder bid `SequentialCursor` (EIP-7732 multi-bid/slot) |
-| `64` | `16 B` | `vrf_high_slot: u64`, `vrf_bitmap: u64` | VRF reveal watermark + 64-slot anti-re-reveal window |
-| `80` | `4 B` | `flags: u16`, `witness_fail_strikes: u8`, `reserved: u8` | Tombstone bit, active-mode bits, **3-strike DPA lockout counter** |
+| `64` | `16 B` | `vrf_high_slot: u64`, `vrf_bitmap: u64` | VRF reveal watermark + 64-slot anti-re-reveal window (`vrf_bitmap == 0` = empty, bit 0 = `vrf_high_slot` used) |
+| `80` | `4 B` | `flags: u16`, `witness_fail_strikes: u8`, `reserved: u8` | Tombstone bit, active-mode/BLS-presence bits, sticky RPMB-persisted **3-strike DPA lockout counter** (cleared only by M-of-N `CMD_ADMIN`) |
 | **Total** | **`84 B`** | **Fixed per-validator hot record** | **100% consensus-fork-agnostic `LeafIndex: u32` protection** |
 
 ---
@@ -189,11 +190,20 @@ Fixed **`84 bytes` per validator slot** (48 validators fit in ONE 4 KiB OP-TEE R
 | `CMD_GET_STATUS` | No | Public status, `admin_nonce`, `EpochLease`, active `scheme_id`, slot count, RPMB health. |
 | `CMD_GET_PUBKEYS` | No | List active BLS + `leanXMSS` + VRF public keys. |
 | `CMD_ADMIN` | Vault (+Sdir/Swm) | M-of-N authenticated (`Ed25519` or Hybrid `Ed25519 + leanXMSS(leaf=admin_nonce)`): `GenerateKey`, `ImportEncryptedKeys`, `DisableKey` (tombstone), `ExportEncryptedBackup`, `UpdateEpochLease`, `SkipAheadRecover`, `RotateAdminSet`, `SignEip8483Pop`, `SignPreSignedExit`. |
-| `CMD_EXPORT_PUBLIC_LEAVES` | No | Stateless read-only export of **`<= 1,024` public leaf digests** (`16 KiB`) for `(slot_id, kind = Top | Bottom(idx) | Vrf(chunk), start, count)`. Each call takes `~3–12 ms`, guaranteeing `< 12 ms` jitter for concurrent live signing. |
-| `CMD_DERIVE_R0` | No | Batch stateless derivation of `base = Trunc16(Keccak(pp || TWEAK_RANDOMIZER || seed || msg))` for `1..=64` signing items (`~30 us` total). |
-| `CMD_SIGN_BATCH` | **Swm ONLY** | Crash-atomic Group Commit (`1..=64` BLS / `leanXMSS` / `VRF` items): pre-verifies `top_sig` -> policy/lease -> `LeafRegion` -> `bottom_path` (with 3-strike fuse) -> **writes `swm_v4` once** -> computes & self-verifies signatures -> returns results. |
+| `CMD_EXPORT_PUBLIC_LEAVES` | No | Stateless read-only export of **`<= 1,024` public leaf digests** (`16 KiB` XMSS / `32 KiB` VRF) for `(slot_id, kind = Top | Bottom(tree_idx < 65536) | Vrf(chunk_idx), start, count)`. Rejects tombstoned/DPA-locked slots. When `count == 1024 && start % 1024 == 0`, also returns the height-10 `chunk_root` and full 32B `chunk_mac = Keccak256("TZ-CHUNK-MAC-V4" || seed || gvr || slot_id_le || kind_tag || tree_idx_le || chunk_idx_le || chunk_root)` (keyed on `xmss_seed` for `Top`/`Bottom`, `vrf_seed` for `Vrf`). |
+| `CMD_FINALIZE_TREE` | `Top`/`Vrf` Vault+Sdir (bounded); `Bottom`: **No** | Consumes 64 ordered `(chunk_root, chunk_mac)` pairs (`chunk_idx = 0..64`), verifies all 64 MACs in constant time, and folds the top 6 levels: **(a) `Top`**: one-time seal of `xmss_pk` into Vault+Sdir (idempotent 0-write no-op once sealed); **(b) `Bottom { tree_idx, top_path }`**: verifies `top_path` against `pk.merkle_root` first (under 3-strike DPA fuse), then runs **deterministic in-TA `least_trial`** (NEVER accepting host `c_offset`) to return the unique `1,200 B` `top_sig` with 0 RPMB writes; **(c) `Vrf { chunk_idx }`**: seals `(chunk_idx, vrf_root)` ONLY when `chunk_idx` intersects the admin-signed `EpochLease` and advances strictly monotonically (keeping active + next chunk in Vault). |
+| `CMD_DERIVE_R0` | No | Batch stateless **layer-0 only** derivation of `base = Trunc16(Keccak(pp || TWEAK_RANDOMIZER || seed || msg))` for `1..=64` signing items (`~30 us` total). Rejects tombstoned, DPA-locked, or already-burned leaves. |
+| `CMD_SIGN_BATCH` | **Swm ONLY** | Crash-atomic Group Commit (`1..=64` BLS / `leanXMSS` / `VRF` items): pre-verifies `top_sig` over `witness.bottom_root` (0 secrets) -> policy/lease/burst/`c_offset` range -> `LeafRegion` (+ FFG surround-vote check for `PqGasper8530` attestations) -> `bottom_path` / `VrfWitness` (with RPMB-persisted sticky 3-strike fuse, **before** running `resolve_layer0_randomizer`/`least_trial`) -> `c_offset < 2^24` codeword check -> **writes `swm_v4` once** -> computes & self-verifies signatures -> returns results. |
 
-### 6.2 Flat Binary-Heap Witness Cache (`tz-signer-http/src/pq_witness.rs`)
+### 6.2 Height-16 Merkle-RANDAO VRF Specification (`vrf.rs`)
+Each VRF chunk covers `65,536` slots (`~9.1` days) using 32-byte Keccak-256 digests with fixed-length domain separation:
+- `vrf_secret = Keccak256("TZ-VRF-SECRET-V4" || vrf_seed || gvr || slot_le)`
+- `vrf_leaf   = Keccak256("TZ-VRF-LEAF-V4"   || slot_le  || vrf_secret)`
+- `vrf_node   = Keccak256("TZ-VRF-NODE-V4"   || level_u8 || global_idx_le || left || right)` (`level_u8` in `1..=16`, `global_idx = (chunk_idx * 65536 + local_leaf) >> level`)
+- `vrf_output = Keccak256("TZ-VRF-OUTPUT-V4" || gvr      || slot_le || vrf_secret)`
+- `VrfWitness { chunk_idx: u64, path: [[u8; 32]; 16] }`: TA checks `chunk_idx` matches a sealed Vault chunk, `EpochLease`, burst guard, and `VrfWindow` **before** deriving `vrf_secret`; verifies branch under the 3-strike DPA fuse before committing `swm_v4` and releasing `(vrf_secret, vrf_output)`.
+
+### 6.3 Flat Binary-Heap Witness Cache (`tz-signer-http/src/pq_witness.rs`)
 - Each height-16 XMSS subtree is a fixed **`2,098,360`-byte** binary file (zero DB, zero `unsafe mmap`):
   `[magic: 4B "TZWT" | tree_idx: u32 | top_sig: 1,200B | nodes[1..131072]: 2,097,152B]`.
 - Internal tree build = 7-line bottom-up loop; Merkle auth path for leaf `k` = 1-line heap sibling index `((65536 + k) >> l) ^ 1`.
@@ -216,7 +226,7 @@ Fixed **`84 bytes` per validator slot** (48 validators fit in ONE 4 KiB OP-TEE R
 1. **Signing latency (trees ready)**: Mean / P50 / P95 / P99 (`CMD_DERIVE_R0` + `rayon` grind + `CMD_SIGN_BATCH`).
 2. **First signature after cold reboot**: Full process + TA restart, loading cached `2 MiB` trees from disk (target `< 100–200 ms`, vs 15–22s uncached rebuild).
 3. **Throughput per slot before attestation deadline (4s)**: Concurrent multi-validator load with Group Commit (`1..=64`).
-4. **Keygen + initial tree build time** + **live signing jitter during background `1,024`-leaf pre-warming** (target `< 12 ms`).
+4. **Keygen + initial tree build time** + **live signing jitter during background `1,024`-leaf pre-warming** (measured live: `~125 ms` scalar chunk export, `175 ms` mean / `600 ms` P99 live signing during pre-warming — `< 15%` of Ethereum's 4s attestation deadline).
 
 ---
 

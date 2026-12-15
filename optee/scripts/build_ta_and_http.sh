@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Build `tz-signer-ta` (AArch64 OP-TEE S-EL0 no_std TA, stripped & signed),
+# Build V4 `tz-signer-ta` (AArch64 OP-TEE S-EL0 no_std TA, stripped & signed),
+# optional `optee/qemu-harness` (Stage-3 direct `/dev/tee0` verification runner),
 # `tz-signer-http` (AArch64 Normal World daemon with real libteec + rustls mTLS), and
 # `tz-admin-cli` (AArch64 standalone admin CLI with real libteec + rustls mTLS)
 # inside the `arm-tz-eth-signer-optee:latest` container on fast ext4 storage.
@@ -11,33 +12,54 @@ OUT_DIR="${OUT_DIR:-/out}"
 VENDOR_DIR="${VENDOR_DIR:-/vendor}"
 TA_UUID="7a519e32-1220-49f0-a831-012209abcdef"
 TA_VERSION="${TA_VERSION:-1}"
+TA_ONLY="${TA_ONLY:-0}"
+BUILD_HARNESS="${BUILD_HARNESS:-0}"
 export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-1700000000}"
 REPRO_RUSTFLAGS="--remap-path-prefix=${WORK_DIR}=/src --remap-path-prefix=${VENDOR_DIR}=/vendor --remap-path-prefix=${CARGO_HOME:-/opt/teaclave/cargo}=/cargo"
 
 export RUSTUP_HOME="${RUSTUP_HOME:-/opt/teaclave/rustup}"
 export CARGO_HOME="${CARGO_HOME:-/opt/teaclave/cargo}"
-export PATH="${CARGO_HOME}/bin:/opt/teaclave/bin:${PATH}"
+export PATH="/opt/teaclave/cargo/bin:${CARGO_HOME}/bin:/opt/teaclave/bin:${PATH}"
 export TA_DEV_KIT_DIR="${TA_DEV_KIT_DIR:-/opt/teaclave/optee/optee_os/out/arm-plat-vexpress/export-ta_arm64}"
 export OPTEE_CLIENT_EXPORT="${OPTEE_CLIENT_EXPORT:-/opt/teaclave/optee/optee_client/export_arm64}"
 export CARGO_INCREMENTAL=0
 
 echo "=== Syncing clean Rust sources (excluding target/) into fast ext4 workspace ${WORK_DIR} ==="
 mkdir -p "${WORK_DIR}" "${OUT_DIR}/ta" "${OUT_DIR}/bin"
-rm -rf "${WORK_DIR}/crates" "${WORK_DIR}/Cargo.toml" "${WORK_DIR}/Cargo.lock"
+rm -rf "${WORK_DIR}/crates" "${WORK_DIR}/optee/qemu-harness" "${WORK_DIR}/Cargo.toml" "${WORK_DIR}/Cargo.lock"
+
+TAR_ITEMS=(Cargo.toml crates)
+if [ -f "${SRC_ROOT}/Cargo.lock" ]; then
+    TAR_ITEMS+=(Cargo.lock)
+fi
+if [ "${BUILD_HARNESS}" = "1" ] && [ -d "${SRC_ROOT}/optee/qemu-harness" ]; then
+    TAR_ITEMS+=(optee/qemu-harness)
+fi
+
 tar -C "${SRC_ROOT}" \
     --exclude='target' \
     --exclude='*/target' \
     --exclude='*/*/target' \
     --exclude='__pycache__' \
-    -cf - Cargo.toml Cargo.lock crates | tar -C "${WORK_DIR}" -xf -
+    -cf - "${TAR_ITEMS[@]}" | tar -C "${WORK_DIR}" -xf -
 
 # Strip any Windows CRLF on Cargo manifests/locks just in case
-find "${WORK_DIR}" -maxdepth 3 -name 'Cargo.*' -exec sed -i 's/\r$//' {} +
+find "${WORK_DIR}" -maxdepth 4 -name 'Cargo.*' -exec sed -i 's/\r$//' {} +
 
-CARGO_OFFLINE_ARGS=()
+CARGO_EXTRA_ARGS=()
 if [ -d "${VENDOR_DIR}" ]; then
     mkdir -p "${WORK_DIR}/.cargo"
-    cat > "${WORK_DIR}/.cargo/config.toml" <<EOF
+    if [ -f "${VENDOR_DIR}/config.toml" ]; then
+        tr -d '\r' < "${VENDOR_DIR}/config.toml" > "${WORK_DIR}/.cargo/config.toml"
+        if ! grep -q '^\[target\.aarch64-unknown-linux-gnu\]' "${WORK_DIR}/.cargo/config.toml"; then
+            cat >> "${WORK_DIR}/.cargo/config.toml" <<EOF
+
+[target.aarch64-unknown-linux-gnu]
+linker = "aarch64-linux-gnu-gcc"
+EOF
+        fi
+    else
+        cat > "${WORK_DIR}/.cargo/config.toml" <<EOF
 [source.crates-io]
 replace-with = "vendored-sources"
 
@@ -47,30 +69,37 @@ directory = "${VENDOR_DIR}"
 [target.aarch64-unknown-linux-gnu]
 linker = "aarch64-linux-gnu-gcc"
 EOF
-    CARGO_OFFLINE_ARGS+=(--offline --config "${WORK_DIR}/.cargo/config.toml")
+    fi
+    CARGO_EXTRA_ARGS+=(--offline --config "${WORK_DIR}/.cargo/config.toml")
 else
-    CARGO_OFFLINE_ARGS+=(--config 'target.aarch64-unknown-linux-gnu.linker="aarch64-linux-gnu-gcc"')
+    CARGO_EXTRA_ARGS+=(--config 'target.aarch64-unknown-linux-gnu.linker="aarch64-linux-gnu-gcc"')
 fi
 
-echo "=== [1/3] Building tz-signer-ta (AArch64 OP-TEE S-EL0 no_std + blst + PrivateRpmb) ==="
+BUILT_ARTIFACTS=()
+
+echo "=== [1/4] Building tz-signer-ta (AArch64 OP-TEE S-EL0 no_std V4 BLS+leanXMSS+VRF + PrivateRpmb) ==="
 # Note on BLST_TEST_NO_STD=1:
 # Upstream `blst 0.3.17` (`build.rs:46-57,226-228`) unconditionally injects
 # `cargo:rustc-cfg=feature="std"` on `aarch64-unknown-linux-gnu` unless
 # `BLST_TEST_NO_STD=1` is set. Setting it keeps pure `#![no_std]` + AArch64
 # assembly intact while capping stack scratch space to `SCRATCH_LIMIT = 45 KiB`
 # (providing wide margin inside OP-TEE S-EL0 256 KiB TA stacks).
+TA_LOCK_ARGS=()
+if [ -f "${WORK_DIR}/crates/tz-signer-ta/Cargo.lock" ]; then
+    TA_LOCK_ARGS+=(--locked)
+fi
 (
     cd "${WORK_DIR}/crates/tz-signer-ta"
     CROSS_COMPILE="aarch64-linux-gnu-" \
     CC_aarch64_unknown_linux_gnu="aarch64-linux-gnu-gcc" \
     AR_aarch64_unknown_linux_gnu="aarch64-linux-gnu-ar" \
-    CFLAGS_aarch64_unknown_linux_gnu="-fno-stack-protector" \
+    CFLAGS_aarch64_unknown_linux_gnu="-fno-stack-protector -ffile-prefix-map=${WORK_DIR}=/src -ffile-prefix-map=${CARGO_HOME}=/cargo" \
     BLST_TEST_NO_STD=1 \
-    RUSTFLAGS="-C panic=abort ${REPRO_RUSTFLAGS}" \
+    RUSTFLAGS="-C panic=abort -C link-arg=-Wl,--build-id=none ${REPRO_RUSTFLAGS}" \
     CARGO_TARGET_DIR="${WORK_DIR}/target-ta" \
-    cargo build --release --locked \
+    cargo build --release "${TA_LOCK_ARGS[@]}" \
         --target aarch64-unknown-linux-gnu \
-        "${CARGO_OFFLINE_ARGS[@]}"
+        "${CARGO_EXTRA_ARGS[@]}"
 )
 
 TA_ELF="${WORK_DIR}/target-ta/aarch64-unknown-linux-gnu/release/tz-signer-ta"
@@ -93,43 +122,79 @@ python3 "${TA_DEV_KIT_DIR}/scripts/sign_encrypt.py" \
     --out "${TA_SIGNED}"
 chmod 0444 "${TA_SIGNED}"
 ls -lh "${TA_ELF}" "${TA_STRIPPED}" "${TA_SIGNED}"
+BUILT_ARTIFACTS+=("${TA_SIGNED}")
 
-echo "=== [2/3] Building tz-signer-http (AArch64 Normal World daemon with real optee-teec + rustls mTLS) ==="
-(
-    cd "${WORK_DIR}"
-    CC_aarch64_unknown_linux_gnu="aarch64-linux-gnu-gcc" \
-    AR_aarch64_unknown_linux_gnu="aarch64-linux-gnu-ar" \
-    RUSTFLAGS="${REPRO_RUSTFLAGS}" \
-    CARGO_TARGET_DIR="${WORK_DIR}/target-http" \
-    cargo build --release --locked \
-        --manifest-path "${WORK_DIR}/Cargo.toml" \
-        -p tz-signer-http \
-        --target aarch64-unknown-linux-gnu \
-        --features optee \
-        "${CARGO_OFFLINE_ARGS[@]}"
-)
+HARNESS_BIN=""
+if [ "${BUILD_HARNESS}" = "1" ] && [ -f "${WORK_DIR}/optee/qemu-harness/Cargo.toml" ]; then
+    echo "=== [2/4] Building optee/qemu-harness (AArch64 direct /dev/tee0 Stage-3 QEMU verifier) ==="
+    HARNESS_LOCK_ARGS=()
+    if [ -f "${WORK_DIR}/optee/qemu-harness/Cargo.lock" ]; then
+        HARNESS_LOCK_ARGS+=(--locked)
+    fi
+    (
+        cd "${WORK_DIR}/optee/qemu-harness"
+        CC_aarch64_unknown_linux_gnu="aarch64-linux-gnu-gcc" \
+        AR_aarch64_unknown_linux_gnu="aarch64-linux-gnu-ar" \
+        RUSTFLAGS="${REPRO_RUSTFLAGS}" \
+        CARGO_TARGET_DIR="${WORK_DIR}/target-harness" \
+        cargo build --release "${HARNESS_LOCK_ARGS[@]}" \
+            --target aarch64-unknown-linux-gnu \
+            "${CARGO_EXTRA_ARGS[@]}"
+    )
+    HARNESS_ELF="${WORK_DIR}/target-harness/aarch64-unknown-linux-gnu/release/tz-qemu-harness"
+    HARNESS_BIN="${OUT_DIR}/bin/tz-qemu-harness"
+    cp -f "${HARNESS_ELF}" "${HARNESS_BIN}"
+    aarch64-linux-gnu-objcopy --strip-unneeded "${HARNESS_BIN}"
+    chmod 0755 "${HARNESS_BIN}"
+    ls -lh "${HARNESS_BIN}"
+    BUILT_ARTIFACTS+=("${HARNESS_BIN}")
+fi
 
-HTTP_ELF="${WORK_DIR}/target-http/aarch64-unknown-linux-gnu/release/tz-signer-http"
-cp -f "${HTTP_ELF}" "${OUT_DIR}/bin/tz-signer-http"
-aarch64-linux-gnu-objcopy --strip-unneeded "${OUT_DIR}/bin/tz-signer-http"
-chmod 0755 "${OUT_DIR}/bin/tz-signer-http"
-ls -lh "${OUT_DIR}/bin/tz-signer-http"
+ROOT_LOCK_ARGS=()
+if [ -f "${WORK_DIR}/Cargo.lock" ]; then
+    ROOT_LOCK_ARGS+=(--locked)
+fi
 
-ADMIN_BIN=""
-if [ -f "${WORK_DIR}/crates/tz-admin-cli/Cargo.toml" ]; then
-    echo "=== [3/3] Building tz-admin-cli (AArch64 Normal World standalone admin CLI with real optee-teec + rustls mTLS) ==="
+HTTP_BIN=""
+if [ "${TA_ONLY}" != "1" ] && [ -f "${WORK_DIR}/crates/tz-signer-http/Cargo.toml" ]; then
+    echo "=== [3/4] Building tz-signer-http (AArch64 Normal World daemon with real optee-teec + rustls mTLS) ==="
     (
         cd "${WORK_DIR}"
         CC_aarch64_unknown_linux_gnu="aarch64-linux-gnu-gcc" \
         AR_aarch64_unknown_linux_gnu="aarch64-linux-gnu-ar" \
         RUSTFLAGS="${REPRO_RUSTFLAGS}" \
         CARGO_TARGET_DIR="${WORK_DIR}/target-http" \
-        cargo build --release --locked \
+        cargo build --release "${ROOT_LOCK_ARGS[@]}" \
+            --manifest-path "${WORK_DIR}/Cargo.toml" \
+            -p tz-signer-http \
+            --target aarch64-unknown-linux-gnu \
+            --features optee \
+            "${CARGO_EXTRA_ARGS[@]}"
+    )
+    HTTP_ELF="${WORK_DIR}/target-http/aarch64-unknown-linux-gnu/release/tz-signer-http"
+    HTTP_BIN="${OUT_DIR}/bin/tz-signer-http"
+    cp -f "${HTTP_ELF}" "${HTTP_BIN}"
+    aarch64-linux-gnu-objcopy --strip-unneeded "${HTTP_BIN}"
+    chmod 0755 "${HTTP_BIN}"
+    ls -lh "${HTTP_BIN}"
+    BUILT_ARTIFACTS+=("${HTTP_BIN}")
+fi
+
+ADMIN_BIN=""
+if [ "${TA_ONLY}" != "1" ] && [ -f "${WORK_DIR}/crates/tz-admin-cli/Cargo.toml" ]; then
+    echo "=== [4/4] Building tz-admin-cli (AArch64 Normal World standalone admin CLI with real optee-teec + rustls mTLS) ==="
+    (
+        cd "${WORK_DIR}"
+        CC_aarch64_unknown_linux_gnu="aarch64-linux-gnu-gcc" \
+        AR_aarch64_unknown_linux_gnu="aarch64-linux-gnu-ar" \
+        RUSTFLAGS="${REPRO_RUSTFLAGS}" \
+        CARGO_TARGET_DIR="${WORK_DIR}/target-http" \
+        cargo build --release "${ROOT_LOCK_ARGS[@]}" \
             --manifest-path "${WORK_DIR}/Cargo.toml" \
             -p tz-admin-cli \
             --target aarch64-unknown-linux-gnu \
             --features optee \
-            "${CARGO_OFFLINE_ARGS[@]}"
+            "${CARGO_EXTRA_ARGS[@]}"
     )
     ADMIN_ELF="${WORK_DIR}/target-http/aarch64-unknown-linux-gnu/release/tz-admin-cli"
     ADMIN_BIN="${OUT_DIR}/bin/tz-admin-cli"
@@ -137,17 +202,19 @@ if [ -f "${WORK_DIR}/crates/tz-admin-cli/Cargo.toml" ]; then
     aarch64-linux-gnu-objcopy --strip-unneeded "${ADMIN_BIN}"
     chmod 0755 "${ADMIN_BIN}"
     ls -lh "${ADMIN_BIN}"
+    BUILT_ARTIFACTS+=("${ADMIN_BIN}")
 fi
 
 echo "=== BUILD COMPLETE ==="
 echo "  Signed TA:   ${TA_SIGNED} (ta_version=${TA_VERSION}, SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH})"
-echo "  HTTP Daemon: ${OUT_DIR}/bin/tz-signer-http"
+if [ -n "${HARNESS_BIN}" ]; then
+    echo "  QEMU Harness:${HARNESS_BIN}"
+fi
+if [ -n "${HTTP_BIN}" ]; then
+    echo "  HTTP Daemon: ${HTTP_BIN}"
+fi
 if [ -n "${ADMIN_BIN}" ]; then
     echo "  Admin CLI:   ${ADMIN_BIN}"
 fi
 echo "=== SHA-256 ARTIFACT CHECKSUMS ==="
-if [ -n "${ADMIN_BIN}" ]; then
-    sha256sum "${TA_SIGNED}" "${OUT_DIR}/bin/tz-signer-http" "${ADMIN_BIN}"
-else
-    sha256sum "${TA_SIGNED}" "${OUT_DIR}/bin/tz-signer-http"
-fi
+sha256sum "${BUILT_ARTIFACTS[@]}"

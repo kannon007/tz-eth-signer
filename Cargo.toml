@@ -1,0 +1,59 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/tz-signer-wire",
+    "crates/tz-signer-core",
+    "crates/tz-signer-http",
+    "crates/tz-admin-cli",
+    "crates/tz-signer-tests",
+]
+exclude = [
+    "crates/tz-signer-ta",
+]
+
+[workspace.package]
+version = "0.4.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/kannon007/tz-eth-signer"
+
+[workspace.dependencies]
+tz-signer-wire = { path = "crates/tz-signer-wire", default-features = false }
+tz-signer-core = { path = "crates/tz-signer-core", default-features = false }
+
+# Secure World TCB (strictly #![no_std], permissive MIT / Apache-2.0 / BSD)
+blst = { version = "0.3.17", default-features = false, features = ["portable", "no-threads"] }
+keccak = { version = "0.1.5", default-features = false }
+sha2 = { version = "0.10.8", default-features = false }
+ed25519-dalek = { version = "2.1.1", default-features = false, features = ["zeroize"] }
+x25519-dalek = { version = "2.0.1", default-features = false, features = ["static_secrets", "zeroize"] }
+hkdf = { version = "0.12.4", default-features = false }
+chacha20poly1305 = { version = "0.10.1", default-features = false }
+serde = { version = "1.0", default-features = false, features = ["alloc", "derive"] }
+postcard = { version = "1.1", default-features = false, features = ["alloc"] }
+zeroize = { version = "1.8.1", default-features = false, features = ["alloc", "derive"] }
+subtle = { version = "2.6.1", default-features = false }
+
+# Normal World & verification reference crates (std, pinned EF leanVM rev 28368657)
+keccak256 = { git = "https://github.com/leanEthereum/leanVM.git", rev = "283686575c4e81790591d2c6e3ed21c69c0e3bbe" }
+lean_xmss = { git = "https://github.com/leanEthereum/leanVM.git", rev = "283686575c4e81790591d2c6e3ed21c69c0e3bbe" }
+proptest = "1.6"
+
+# Optimize heavy crypto & PQ reference crates during `cargo test` without skipping any checks.
+[profile.test]
+opt-level = 2
+
+[profile.dev.package.keccak]
+opt-level = 3
+
+[profile.dev.package.keccak256]
+opt-level = 3
+
+[profile.dev.package.lean_xmss]
+opt-level = 3
+
+[profile.dev.package.blst]
+opt-level = 2
+
+[profile.dev.package.sha2]
+opt-level = 2

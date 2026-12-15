@@ -1,0 +1,21 @@
+[package]
+name = "tz-signer-tests"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Zero-mock verification & Amendment 1 benchmark suite for tz-eth-signer V4 (840/840 SSZ, 38/38 EIP-3076, 81/81 BLS, upstream leanVM leanXMSS parity, VRF, adversarial security, 4-metric benchmarks)"
+
+[dependencies]
+tz-signer-wire = { workspace = true }
+tz-signer-core = { workspace = true, features = ["test-utils"] }
+keccak256 = { workspace = true }
+lean_xmss = { workspace = true }
+ed25519-dalek = { workspace = true }
+postcard = { workspace = true }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+serde_yaml = "0.9"
+hex = "0.4"
+rayon = "1.10"
+zeroize = { workspace = true }

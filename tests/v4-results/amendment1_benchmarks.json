@@ -1,0 +1,378 @@
+﻿{
+    "schema_version":  2,
+    "lean_xmss_upstream_rev":  "283686575c4e81790591d2c6e3ed21c69c0e3bbe",
+    "profiles":  {
+                     "native_avx2_lanes4_idle":  {
+                                                     "schema_version":  1,
+                                                     "measurement_mode":  "host_native_real_crypto_upstream_verified",
+                                                     "host_os":  "windows",
+                                                     "host_arch":  "x86_64",
+                                                     "logical_cpus":  6,
+                                                     "lean_xmss_upstream_rev":  "283686575c4e81790591d2c6e3ed21c69c0e3bbe",
+                                                     "metric_1_signing_latency_trees_ready":  [
+                                                                                                  {
+                                                                                                      "threads":  1,
+                                                                                                      "end_to_end":  {
+                                                                                                                         "samples":  24,
+                                                                                                                         "mean_ms":  128.77116250000003,
+                                                                                                                         "p50_ms":  113.1318,
+                                                                                                                         "p95_ms":  271.1716,
+                                                                                                                         "p99_ms":  765.2872,
+                                                                                                                         "min_ms":  3.8769,
+                                                                                                                         "max_ms":  765.2872
+                                                                                                                     },
+                                                                                                      "ta_sign_batch_only":  {
+                                                                                                                                 "samples":  24,
+                                                                                                                                 "mean_ms":  4.623187499999999,
+                                                                                                                                 "p50_ms":  2.2889,
+                                                                                                                                 "p95_ms":  11.199499999999999,
+                                                                                                                                 "p99_ms":  42.6917,
+                                                                                                                                 "min_ms":  1.6665,
+                                                                                                                                 "max_ms":  42.6917
+                                                                                                                             },
+                                                                                                      "all_upstream_verified":  true
+                                                                                                  },
+                                                                                                  {
+                                                                                                      "threads":  2,
+                                                                                                      "end_to_end":  {
+                                                                                                                         "samples":  24,
+                                                                                                                         "mean_ms":  76.08715833333333,
+                                                                                                                         "p50_ms":  64.63929999999999,
+                                                                                                                         "p95_ms":  149.5417,
+                                                                                                                         "p99_ms":  397.2675,
+                                                                                                                         "min_ms":  9.5662,
+                                                                                                                         "max_ms":  397.2675
+                                                                                                                     },
+                                                                                                      "ta_sign_batch_only":  {
+                                                                                                                                 "samples":  24,
+                                                                                                                                 "mean_ms":  1.8415583333333334,
+                                                                                                                                 "p50_ms":  1.8075999999999999,
+                                                                                                                                 "p95_ms":  2.165,
+                                                                                                                                 "p99_ms":  2.2523999999999997,
+                                                                                                                                 "min_ms":  1.6249,
+                                                                                                                                 "max_ms":  2.2523999999999997
+                                                                                                                             },
+                                                                                                      "all_upstream_verified":  true
+                                                                                                  },
+                                                                                                  {
+                                                                                                      "threads":  4,
+                                                                                                      "end_to_end":  {
+                                                                                                                         "samples":  24,
+                                                                                                                         "mean_ms":  46.13366666666666,
+                                                                                                                         "p50_ms":  36.6211,
+                                                                                                                         "p95_ms":  99.2271,
+                                                                                                                         "p99_ms":  161.40370000000001,
+                                                                                                                         "min_ms":  2.5593,
+                                                                                                                         "max_ms":  161.40370000000001
+                                                                                                                     },
+                                                                                                      "ta_sign_batch_only":  {
+                                                                                                                                 "samples":  24,
+                                                                                                                                 "mean_ms":  1.8380999999999996,
+                                                                                                                                 "p50_ms":  1.7451999999999999,
+                                                                                                                                 "p95_ms":  2.4673999999999996,
+                                                                                                                                 "p99_ms":  2.7986,
+                                                                                                                                 "min_ms":  1.5545,
+                                                                                                                                 "max_ms":  2.7986
+                                                                                                                             },
+                                                                                                      "all_upstream_verified":  true
+                                                                                                  },
+                                                                                                  {
+                                                                                                      "threads":  6,
+                                                                                                      "end_to_end":  {
+                                                                                                                         "samples":  24,
+                                                                                                                         "mean_ms":  29.29737499999999,
+                                                                                                                         "p50_ms":  16.5133,
+                                                                                                                         "p95_ms":  82.4783,
+                                                                                                                         "p99_ms":  128.2438,
+                                                                                                                         "min_ms":  3.4135,
+                                                                                                                         "max_ms":  128.2438
+                                                                                                                     },
+                                                                                                      "ta_sign_batch_only":  {
+                                                                                                                                 "samples":  24,
+                                                                                                                                 "mean_ms":  1.7961458333333338,
+                                                                                                                                 "p50_ms":  1.7979,
+                                                                                                                                 "p95_ms":  2.0921,
+                                                                                                                                 "p99_ms":  2.112,
+                                                                                                                                 "min_ms":  1.663,
+                                                                                                                                 "max_ms":  2.112
+                                                                                                                             },
+                                                                                                      "all_upstream_verified":  true
+                                                                                                  }
+                                                                                              ],
+                                                     "metric_2_first_sig_after_cold_reboot":  {
+                                                                                                  "runs":  5,
+                                                                                                  "tree_file_bytes":  2098360,
+                                                                                                  "engine_open_mean_ms":  1.36336,
+                                                                                                  "tree_disk_load_mean_ms":  1.59118,
+                                                                                                  "first_sig_total":  {
+                                                                                                                          "samples":  5,
+                                                                                                                          "mean_ms":  38.87244,
+                                                                                                                          "p50_ms":  31.553400000000003,
+                                                                                                                          "p95_ms":  60.2674,
+                                                                                                                          "p99_ms":  60.2674,
+                                                                                                                          "min_ms":  21.0995,
+                                                                                                                          "max_ms":  60.2674
+                                                                                                                      },
+                                                                                                  "all_upstream_verified":  true
+                                                                                              },
+                                                     "metric_3_throughput_per_4s_slot":  [
+                                                                                             {
+                                                                                                 "total_vault_swm_slots":  10,
+                                                                                                 "active_warmed_xmss_slots":  10,
+                                                                                                 "batch_size":  10,
+                                                                                                 "window_ms":  4399,
+                                                                                                 "completed_sigs":  110,
+                                                                                                 "sigs_per_sec":  25.000884690396887,
+                                                                                                 "sigs_per_4s_slot":  100,
+                                                                                                 "swm_v4_bytes":  913,
+                                                                                                 "rpmb_frames_per_commit":  5,
+                                                                                                 "vault_writes":  0,
+                                                                                                 "swm_commits":  11,
+                                                                                                 "all_upstream_verified":  true
+                                                                                             },
+                                                                                             {
+                                                                                                 "total_vault_swm_slots":  64,
+                                                                                                 "active_warmed_xmss_slots":  16,
+                                                                                                 "batch_size":  64,
+                                                                                                 "window_ms":  4841,
+                                                                                                 "completed_sigs":  128,
+                                                                                                 "sigs_per_sec":  26.43900917169228,
+                                                                                                 "sigs_per_4s_slot":  106,
+                                                                                                 "swm_v4_bytes":  5449,
+                                                                                                 "rpmb_frames_per_commit":  23,
+                                                                                                 "vault_writes":  0,
+                                                                                                 "swm_commits":  2,
+                                                                                                 "all_upstream_verified":  true
+                                                                                             },
+                                                                                             {
+                                                                                                 "total_vault_swm_slots":  128,
+                                                                                                 "active_warmed_xmss_slots":  16,
+                                                                                                 "batch_size":  64,
+                                                                                                 "window_ms":  5878,
+                                                                                                 "completed_sigs":  192,
+                                                                                                 "sigs_per_sec":  32.66118986143592,
+                                                                                                 "sigs_per_4s_slot":  131,
+                                                                                                 "swm_v4_bytes":  10825,
+                                                                                                 "rpmb_frames_per_commit":  44,
+                                                                                                 "vault_writes":  0,
+                                                                                                 "swm_commits":  3,
+                                                                                                 "all_upstream_verified":  true
+                                                                                             }
+                                                                                         ],
+                                                     "metric_4_keygen_tree_build_and_prewarm_jitter":  {
+                                                                                                           "keygen_admin_ms":  5.4166,
+                                                                                                           "top_64_chunks_export_ms":  7343.3496,
+                                                                                                           "top_finalize_ms":  2.5728999999999997,
+                                                                                                           "bottom_64_chunks_export_ms":  6644.8686,
+                                                                                                           "bottom_finalize_top_sig_ms":  16.439700000000002,
+                                                                                                           "disk_save_ms":  3.5463,
+                                                                                                           "total_keygen_and_tree_ms":  14097.156200000001,
+                                                                                                           "single_1024_chunk_export":  {
+                                                                                                                                            "samples":  64,
+                                                                                                                                            "mean_ms":  103.79938437500002,
+                                                                                                                                            "p50_ms":  91.9175,
+                                                                                                                                            "p95_ms":  183.0433,
+                                                                                                                                            "p99_ms":  202.3985,
+                                                                                                                                            "min_ms":  79.7319,
+                                                                                                                                            "max_ms":  231.2396
+                                                                                                                                        },
+                                                                                                           "live_sign_during_prewarm":  {
+                                                                                                                                            "samples":  16,
+                                                                                                                                            "mean_ms":  38.447337499999996,
+                                                                                                                                            "p50_ms":  32.222300000000004,
+                                                                                                                                            "p95_ms":  69.5125,
+                                                                                                                                            "p99_ms":  144.4901,
+                                                                                                                                            "min_ms":  11.253900000000002,
+                                                                                                                                            "max_ms":  144.4901
+                                                                                                                                        },
+                                                                                                           "all_upstream_verified":  true
+                                                                                                       }
+                                                 },
+                     "baseline_scalar_lanes1_concurrent_qemu":  {
+                                                                    "schema_version":  1,
+                                                                    "measurement_mode":  "host_native_real_crypto_upstream_verified",
+                                                                    "host_os":  "windows",
+                                                                    "host_arch":  "x86_64",
+                                                                    "logical_cpus":  6,
+                                                                    "lean_xmss_upstream_rev":  "283686575c4e81790591d2c6e3ed21c69c0e3bbe",
+                                                                    "metric_1_signing_latency_trees_ready":  [
+                                                                                                                 {
+                                                                                                                     "threads":  1,
+                                                                                                                     "end_to_end":  {
+                                                                                                                                        "samples":  24,
+                                                                                                                                        "mean_ms":  429.6293041666667,
+                                                                                                                                        "p50_ms":  381.376,
+                                                                                                                                        "p95_ms":  1163.0883000000001,
+                                                                                                                                        "p99_ms":  1486.5987,
+                                                                                                                                        "min_ms":  11.534600000000001,
+                                                                                                                                        "max_ms":  1486.5987
+                                                                                                                                    },
+                                                                                                                     "ta_sign_batch_only":  {
+                                                                                                                                                "samples":  24,
+                                                                                                                                                "mean_ms":  2.186104166666667,
+                                                                                                                                                "p50_ms":  1.6853,
+                                                                                                                                                "p95_ms":  4.1333,
+                                                                                                                                                "p99_ms":  4.1983999999999995,
+                                                                                                                                                "min_ms":  1.5131000000000001,
+                                                                                                                                                "max_ms":  4.1983999999999995
+                                                                                                                                            },
+                                                                                                                     "all_upstream_verified":  true
+                                                                                                                 },
+                                                                                                                 {
+                                                                                                                     "threads":  2,
+                                                                                                                     "end_to_end":  {
+                                                                                                                                        "samples":  24,
+                                                                                                                                        "mean_ms":  375.88891250000006,
+                                                                                                                                        "p50_ms":  342.3536,
+                                                                                                                                        "p95_ms":  726.9073000000001,
+                                                                                                                                        "p99_ms":  2049.5309,
+                                                                                                                                        "min_ms":  40.6596,
+                                                                                                                                        "max_ms":  2049.5309
+                                                                                                                                    },
+                                                                                                                     "ta_sign_batch_only":  {
+                                                                                                                                                "samples":  24,
+                                                                                                                                                "mean_ms":  1.7813041666666665,
+                                                                                                                                                "p50_ms":  1.6437,
+                                                                                                                                                "p95_ms":  2.6919,
+                                                                                                                                                "p99_ms":  2.7701000000000002,
+                                                                                                                                                "min_ms":  1.4617,
+                                                                                                                                                "max_ms":  2.7701000000000002
+                                                                                                                                            },
+                                                                                                                     "all_upstream_verified":  true
+                                                                                                                 },
+                                                                                                                 {
+                                                                                                                     "threads":  4,
+                                                                                                                     "end_to_end":  {
+                                                                                                                                        "samples":  24,
+                                                                                                                                        "mean_ms":  278.5003958333333,
+                                                                                                                                        "p50_ms":  165.61790000000002,
+                                                                                                                                        "p95_ms":  816.8910999999999,
+                                                                                                                                        "p99_ms":  834.4617,
+                                                                                                                                        "min_ms":  10.9523,
+                                                                                                                                        "max_ms":  834.4617
+                                                                                                                                    },
+                                                                                                                     "ta_sign_batch_only":  {
+                                                                                                                                                "samples":  24,
+                                                                                                                                                "mean_ms":  2.6750583333333338,
+                                                                                                                                                "p50_ms":  1.8268,
+                                                                                                                                                "p95_ms":  6.5056,
+                                                                                                                                                "p99_ms":  7.0216,
+                                                                                                                                                "min_ms":  1.4651,
+                                                                                                                                                "max_ms":  7.0216
+                                                                                                                                            },
+                                                                                                                     "all_upstream_verified":  true
+                                                                                                                 },
+                                                                                                                 {
+                                                                                                                     "threads":  6,
+                                                                                                                     "end_to_end":  {
+                                                                                                                                        "samples":  24,
+                                                                                                                                        "mean_ms":  182.17524999999998,
+                                                                                                                                        "p50_ms":  118.39330000000001,
+                                                                                                                                        "p95_ms":  542.9087999999999,
+                                                                                                                                        "p99_ms":  726.3041999999999,
+                                                                                                                                        "min_ms":  13.157200000000001,
+                                                                                                                                        "max_ms":  726.3041999999999
+                                                                                                                                    },
+                                                                                                                     "ta_sign_batch_only":  {
+                                                                                                                                                "samples":  24,
+                                                                                                                                                "mean_ms":  2.337195833333333,
+                                                                                                                                                "p50_ms":  1.736,
+                                                                                                                                                "p95_ms":  5.4177,
+                                                                                                                                                "p99_ms":  5.5437,
+                                                                                                                                                "min_ms":  1.5024000000000002,
+                                                                                                                                                "max_ms":  5.5437
+                                                                                                                                            },
+                                                                                                                     "all_upstream_verified":  true
+                                                                                                                 }
+                                                                                                             ],
+                                                                    "metric_2_first_sig_after_cold_reboot":  {
+                                                                                                                 "runs":  5,
+                                                                                                                 "tree_file_bytes":  2098360,
+                                                                                                                 "engine_open_mean_ms":  2.10042,
+                                                                                                                 "tree_disk_load_mean_ms":  3.28352,
+                                                                                                                 "first_sig_total":  {
+                                                                                                                                         "samples":  5,
+                                                                                                                                         "mean_ms":  198.75596000000002,
+                                                                                                                                         "p50_ms":  181.0906,
+                                                                                                                                         "p95_ms":  309.0047,
+                                                                                                                                         "p99_ms":  309.0047,
+                                                                                                                                         "min_ms":  119.78030000000001,
+                                                                                                                                         "max_ms":  309.0047
+                                                                                                                                     },
+                                                                                                                 "all_upstream_verified":  true
+                                                                                                             },
+                                                                    "metric_3_throughput_per_4s_slot":  [
+                                                                                                            {
+                                                                                                                "total_vault_swm_slots":  10,
+                                                                                                                "active_warmed_xmss_slots":  10,
+                                                                                                                "batch_size":  10,
+                                                                                                                "window_ms":  4319,
+                                                                                                                "completed_sigs":  20,
+                                                                                                                "sigs_per_sec":  4.630055123121268,
+                                                                                                                "sigs_per_4s_slot":  19,
+                                                                                                                "swm_v4_bytes":  913,
+                                                                                                                "rpmb_frames_per_commit":  5,
+                                                                                                                "vault_writes":  0,
+                                                                                                                "swm_commits":  2,
+                                                                                                                "all_upstream_verified":  true
+                                                                                                            },
+                                                                                                            {
+                                                                                                                "total_vault_swm_slots":  64,
+                                                                                                                "active_warmed_xmss_slots":  16,
+                                                                                                                "batch_size":  64,
+                                                                                                                "window_ms":  10491,
+                                                                                                                "completed_sigs":  64,
+                                                                                                                "sigs_per_sec":  6.100292100095994,
+                                                                                                                "sigs_per_4s_slot":  24,
+                                                                                                                "swm_v4_bytes":  5449,
+                                                                                                                "rpmb_frames_per_commit":  23,
+                                                                                                                "vault_writes":  0,
+                                                                                                                "swm_commits":  1,
+                                                                                                                "all_upstream_verified":  true
+                                                                                                            },
+                                                                                                            {
+                                                                                                                "total_vault_swm_slots":  128,
+                                                                                                                "active_warmed_xmss_slots":  16,
+                                                                                                                "batch_size":  64,
+                                                                                                                "window_ms":  10740,
+                                                                                                                "completed_sigs":  64,
+                                                                                                                "sigs_per_sec":  5.958581490407698,
+                                                                                                                "sigs_per_4s_slot":  24,
+                                                                                                                "swm_v4_bytes":  10825,
+                                                                                                                "rpmb_frames_per_commit":  44,
+                                                                                                                "vault_writes":  0,
+                                                                                                                "swm_commits":  1,
+                                                                                                                "all_upstream_verified":  true
+                                                                                                            }
+                                                                                                        ],
+                                                                    "metric_4_keygen_tree_build_and_prewarm_jitter":  {
+                                                                                                                          "keygen_admin_ms":  12.6831,
+                                                                                                                          "top_64_chunks_export_ms":  8188.246700000001,
+                                                                                                                          "top_finalize_ms":  3.9883,
+                                                                                                                          "bottom_64_chunks_export_ms":  8255.575,
+                                                                                                                          "bottom_finalize_top_sig_ms":  5.7986,
+                                                                                                                          "disk_save_ms":  4.6981,
+                                                                                                                          "total_keygen_and_tree_ms":  16546.2669,
+                                                                                                                          "single_1024_chunk_export":  {
+                                                                                                                                                           "samples":  64,
+                                                                                                                                                           "mean_ms":  128.9805375,
+                                                                                                                                                           "p50_ms":  125.26339999999999,
+                                                                                                                                                           "p95_ms":  156.635,
+                                                                                                                                                           "p99_ms":  167.9831,
+                                                                                                                                                           "min_ms":  113.2099,
+                                                                                                                                                           "max_ms":  183.25369999999998
+                                                                                                                                                       },
+                                                                                                                          "live_sign_during_prewarm":  {
+                                                                                                                                                           "samples":  16,
+                                                                                                                                                           "mean_ms":  175.13595625,
+                                                                                                                                                           "p50_ms":  133.8926,
+                                                                                                                                                           "p95_ms":  341.58729999999997,
+                                                                                                                                                           "p99_ms":  599.9547,
+                                                                                                                                                           "min_ms":  44.502,
+                                                                                                                                                           "max_ms":  599.9547
+                                                                                                                                                       },
+                                                                                                                          "all_upstream_verified":  true
+                                                                                                                      }
+                                                                }
+                 }
+}

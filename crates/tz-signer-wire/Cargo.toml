@@ -1,0 +1,14 @@
+[package]
+name = "tz-signer-wire"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = []
+
+[dependencies]
+serde = { workspace = true }
+postcard = { workspace = true }
+zeroize = { workspace = true }
