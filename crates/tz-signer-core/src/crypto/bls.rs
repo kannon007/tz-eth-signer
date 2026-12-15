@@ -40,7 +40,7 @@ impl BlsSecretKey {
         if bool::from(bytes.ct_eq(&[0u8; 32])) {
             return Err(CryptoError::InvalidSecretKey);
         }
-        let sk = SecretKey::from_bytes(bytes).map_err(|_| CryptoError::InvalidSecretKey)?;
+        let sk = Zeroizing::new(SecretKey::from_bytes(bytes).map_err(|_| CryptoError::InvalidSecretKey)?);
         let roundtrip = Zeroizing::new(sk.to_bytes());
         if !bool::from(bytes.as_slice().ct_eq(roundtrip.as_slice())) {
             return Err(CryptoError::InvalidSecretKey);
@@ -53,7 +53,7 @@ impl BlsSecretKey {
         if ikm.len() < 32 {
             return Err(CryptoError::InsufficientEntropy);
         }
-        let sk = SecretKey::key_gen(ikm, &[]).map_err(|_| CryptoError::InvalidSecretKey)?;
+        let sk = Zeroizing::new(SecretKey::key_gen(ikm, &[]).map_err(|_| CryptoError::InvalidSecretKey)?);
         let raw = Zeroizing::new(sk.to_bytes());
         Self::from_bytes(&raw)
     }
@@ -67,7 +67,7 @@ impl BlsSecretKey {
     }
 
     pub fn public_key(&self) -> Result<Bytes48, CryptoError> {
-        let sk = SecretKey::from_bytes(&self.raw).map_err(|_| CryptoError::InvalidSecretKey)?;
+        let sk = Zeroizing::new(SecretKey::from_bytes(&self.raw).map_err(|_| CryptoError::InvalidSecretKey)?);
         Ok(sk.sk_to_pk().to_bytes())
     }
 
@@ -76,7 +76,7 @@ impl BlsSecretKey {
     }
 
     pub fn sign_message(&self, msg: &[u8]) -> Result<Bytes96, CryptoError> {
-        let sk = SecretKey::from_bytes(&self.raw).map_err(|_| CryptoError::InvalidSecretKey)?;
+        let sk = Zeroizing::new(SecretKey::from_bytes(&self.raw).map_err(|_| CryptoError::InvalidSecretKey)?);
         Ok(sk.sign(msg, ETH2_BLS_DST, &[]).to_bytes())
     }
 }

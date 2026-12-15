@@ -273,6 +273,8 @@ fn eip3076_interchange_enforced_across_cold_restart_in_v4_engine() {
                 max_gas_limit: 36_000_000,
                 allow_voluntary_exit: false,
                 allow_deposit: false,
+                allow_builder_request_auth: false,
+                genesis_time: None,
                 pq_mode: PqConsensusMode::PqGasper8530,
             },
             epoch_lease: EpochLease { min_epoch: 0, max_epoch: 1000 },

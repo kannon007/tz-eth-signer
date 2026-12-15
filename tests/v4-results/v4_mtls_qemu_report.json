@@ -9,32 +9,37 @@
       "CFG_TA_VERSION_DB_RPMB": "y",
       "CFG_TA_FLOAT_SUPPORT": "y",
       "CFG_WITH_VFP": "y",
-      "CFG_TZDRAM_SIZE": "0x02f00000"
+      "CFG_TZDRAM_SIZE": "0x02f00000",
+      "CFG_RPMB_WRITE_KEY": "y (QEMU dev/sim only; MUST be n on production silicon)",
+      "CFG_RPMB_TESTKEY": "y (QEMU dev/sim only; MUST be n on production silicon)"
     },
     "artifacts": {
       "ta_uuid": "7a519e32-1220-49f0-a831-012209abcdef",
       "ta_version": 1,
-      "ta_size_kib": 589,
-      "ta_stripped_elf_sha256_deterministic": "5547526150986c42894c6f406474f72b70d32e28a532412cb9a512075310f675",
-      "tz_signer_http_sha256": "de146cbf0ec8e054bf530ca0dec4fd949ef4d57b7a41a7c286b9f7a585277ecd",
-      "tz_admin_cli_sha256": "108e58970381ceafd9daa48d0847f86e0ff9a88d1c8646a02fcf87d6db426b0a"
+      "ta_size_kib": 621,
+      "ta_stripped_elf_bytes": 635128,
+      "ta_stripped_elf_sha256_deterministic": "57ccb4c0c200e928ea5bdbbab2f49553c5885959c1a4d67bc58517de27403040",
+      "tz_signer_http_sha256": "f7b47f2362a608aaab4b7f6bf84e49fbe57d92a4949f04ac0e4f8312004d8550",
+      "tz_admin_cli_sha256": "fa4a8427dd70fe9760db9ecbff50d4dca0e750c01e1fea63b6cbe9a46e71f75a"
     }
   },
   "results": {
-    "boot1_ready_s": 21.93,
+    "boot1_ready_s": 33.85,
     "mtls_strict_enforced": true,
-    "keygen_warm_qemu_s": 173.01,
-    "boot1_xmss_sign_ms": 2467.9,
-    "rpmb_write_counter_pre_reboot": 53,
-    "boot2_ready_s": 19.46,
+    "keygen_warm_qemu_s": 171.56,
+    "boot1_xmss_sign_ms": 593.8,
+    "rpmb_write_counter_pre_reboot": 72,
+    "boot2_ready_s": 23.76,
+    "ab_open_recovered": "vault=gen:4(B) sdir=gen:4(B) swm=gen:5(A)",
+    "metrics_disabled_on_boot2_404": true,
     "post_reboot_http_412": {
       "bls_double_vote": 412,
       "xmss_leaf_reuse": 412,
       "pq_ffg_surround_vote": 412,
       "vrf_re_reveal": 412
     },
-    "boot2_first_xmss_sig_ms": 172.8,
-    "rpmb_write_counter_post_reboot": 56,
+    "boot2_first_xmss_sig_ms": 1602.6,
+    "rpmb_write_counter_post_reboot": 75,
     "rpmb_delta_post_reboot": 3
   }
 }

@@ -9,50 +9,81 @@
       "CFG_TA_VERSION_DB_RPMB": "y",
       "CFG_TA_FLOAT_SUPPORT": "y",
       "CFG_WITH_VFP": "y",
-      "CFG_TZDRAM_SIZE": "0x02f00000"
+      "CFG_TZDRAM_SIZE": "0x02f00000",
+      "CFG_RPMB_WRITE_KEY": "y (QEMU dev/sim only; MUST be n on production silicon)",
+      "CFG_RPMB_TESTKEY": "y (QEMU dev/sim only; MUST be n on production silicon)"
     },
     "ta_uuid": "7a519e32-1220-49f0-a831-012209abcdef",
-    "ta_stripped_elf_sha256_deterministic": "5547526150986c42894c6f406474f72b70d32e28a532412cb9a512075310f675",
+    "ta_flags": "TA_FLAG_SINGLE_INSTANCE | TA_FLAG_MULTI_SESSION | TA_FLAG_INSTANCE_KEEP_ALIVE",
+    "rpmb_storage_layout": "A/B ping-pong authenticated envelopes (tz_signer_{vault,sdir,swm}_v4_{a,b})",
+    "ta_size_kib": 621,
+    "ta_stripped_elf_bytes": 635128,
+    "ta_stripped_elf_sha256_deterministic": "57ccb4c0c200e928ea5bdbbab2f49553c5885959c1a4d67bc58517de27403040",
     "upstream_verifier": "leanEthereum/leanVM rev 283686575c4e81790591d2c6e3ed21c69c0e3bbe"
   },
   "results": {
     "boot1": {
-      "bot0_max_chunk_ms": 1585.4236959999998,
-      "c_att2": 564461,
+      "bot0_max_chunk_ms": 2124.7716,
+      "c_att2": 614474,
       "eip8483_pop_verified": true,
-      "mixed_batch_ta_ms": 380.662,
+      "mixed_batch_ta_ms": 573.97976,
       "mixed_bls_xmss_vrf_verified": true,
       "phase": "boot1",
-      "qemu_neon_grind_ms": 1308.5093279999999,
-      "top_max_chunk_ms": 1722.2694079999999,
+      "qemu_neon_grind_ms": 1251.643392,
+      "top_max_chunk_ms": 1796.478,
       "validators": 48,
-      "vrf_max_chunk_ms": 26.014096000000002
+      "warmed_xmss_validators": 5,
+      "vrf_max_chunk_ms": 586.693696
     },
-    "group48": {
+    "group48_bls_on_dual_swm_v4": {
       "batch_size": 48,
-      "group48_ta_ms": 2899.427424,
-      "phase": "group48",
-      "rpmb_write_counter_before": 1776,
-      "rpmb_write_counter_after": 1794,
+      "bls_items": 48,
+      "xmss_items": 0,
+      "vrf_items": 0,
+      "group48_ta_ms": 3569.116048,
+      "phase": "group48_bls_on_dual_swm_v4",
+      "scheme": "bls_1_block_47_attestations_on_48_dual_swm_v4_slots",
+      "rpmb_write_counter_before": 2008,
+      "rpmb_write_counter_after": 2026,
+      "rpmb_frames_delta": 18
+    },
+    "group4_xmss_on_dual_swm_v4": {
+      "batch_size": 4,
+      "bls_items": 0,
+      "xmss_items": 4,
+      "vrf_items": 0,
+      "all_upstream_verified": true,
+      "group_xmss_ta_ms": 343.03176,
+      "qemu_neon_grind_total_ms": 9632.906464,
+      "phase": "group4_xmss_on_dual_swm_v4",
+      "scheme": "lean_xmss_attestations_on_48_dual_swm_v4_slots",
+      "rpmb_write_counter_before": 2026,
+      "rpmb_write_counter_after": 2044,
       "rpmb_frames_delta": 18
     },
     "dpa_trip": {
+      "ab_vault_shrink_truncate_ok": true,
+      "keep_alive_burst_guard_enforced": true,
       "locked": true,
       "phase": "dpa_trip",
       "strikes": 3
     },
     "boot2": {
+      "ab_open_recovered": "vault=gen:57(A) sdir=gen:55(A) swm=gen:56(B)",
+      "ab_shrunk_policy_persisted": true,
       "advancing_vrf_verified": true,
       "advancing_xmss_upstream_verified": true,
       "bls_slashing_rejected": true,
+      "cursor_mismatch_zero_strikes": true,
       "phase": "boot2",
       "post_reboot_slots": 48,
       "pq_ffg_surround_rejected": true,
+      "short_buffer_precheck_no_burn": true,
       "sticky_dpa_lockout_verified": true,
       "vrf_replay_rejected": true,
       "xmss_leaf_reuse_rejected": true,
-      "rpmb_write_counter_pre_reboot": 1848,
-      "rpmb_write_counter_post_reboot": 1914
+      "rpmb_write_counter_pre_reboot": 2129,
+      "rpmb_write_counter_post_reboot": 2197
     }
   }
 }

@@ -45,10 +45,14 @@ case "$1" in
       mkdir -p "${WITNESS_CACHE_DIR}"
       set -- --bind 0.0.0.0:9000 --cache-dir "${WITNESS_CACHE_DIR}" --coalesce-ms "${COALESCE_MS}"
       if [ "${ENABLE_ADMIN_HTTP}" = "1" ]; then
-        set -- "$@" --enable-admin-http
+        set -- "$@" --enable-admin-http=true
+      else
+        set -- "$@" --enable-admin-http=false
       fi
       if [ "${ENABLE_METRICS}" = "1" ]; then
-        set -- "$@" --enable-metrics
+        set -- "$@" --enable-metrics=true
+      else
+        set -- "$@" --enable-metrics=false
       fi
       if [ -n "${TLS_CERT}" ] && [ -n "${TLS_KEY}" ]; then
         set -- "$@" --tls-cert "${TLS_CERT}" --tls-key "${TLS_KEY}"

@@ -110,7 +110,7 @@ def main():
         assert (os.stat(rpmb_file).st_mode & 0o002) == 0, "rpmb_state.bin must not be world-writable"
         h_before_g48 = read_rpmb_header(rpmb_file)
 
-        print("=== [BOOT 1] Running 48-validator single crash-atomic Group Commit (swm_v4 only) ===")
+        print("=== [BOOT 1] Running 48-validator BLS Group Commit on 48 Dual swm_v4 slots ===")
         out_g48 = run_checked(
             ["bash", run_qemu, "exec-guest", "/mnt/host/bin/tz-qemu-harness", "group48", state_guest],
             env=qemu_env,
@@ -121,11 +121,27 @@ def main():
         r_g48["rpmb_write_counter_before"] = h_before_g48["write_counter"]
         r_g48["rpmb_write_counter_after"] = h_after_g48["write_counter"]
         r_g48["rpmb_frames_delta"] = g48_frames
-        results["group48"] = r_g48
-        print(f"[BOOT 1] 48-val Group Commit PASS: {g48_frames} RPMB frames ({h_before_g48['write_counter']} -> {h_after_g48['write_counter']}), {r_g48['group48_ta_ms']:.1f} ms")
-        assert 1 <= g48_frames <= 20, f"Expected single-block swm_v4 (~17 frames), got {g48_frames}"
+        results["group48_bls_on_dual_swm_v4"] = r_g48
+        print(f"[BOOT 1] 48-val BLS Group Commit PASS: {g48_frames} RPMB frames ({h_before_g48['write_counter']} -> {h_after_g48['write_counter']}), {r_g48['group48_ta_ms']:.1f} ms")
+        assert 1 <= g48_frames <= 24, f"Expected single A/B swm_v4 commit (~18 frames), got {g48_frames}"
 
-        print("=== [BOOT 1] Tripping sticky 3-strike anti-DPA bottom_path fuse ===")
+        h_before_gxmss = read_rpmb_header(rpmb_file)
+        print("=== [BOOT 1] Running 4-validator leanXMSS Group Commit on 48 Dual swm_v4 slots ===")
+        out_gxmss = run_checked(
+            ["bash", run_qemu, "exec-guest", "/mnt/host/bin/tz-qemu-harness", "group_xmss", state_guest],
+            env=qemu_env,
+        )
+        r_gxmss = json.loads(out_gxmss.strip().splitlines()[-1])
+        h_after_gxmss = read_rpmb_header(rpmb_file)
+        gxmss_frames = h_after_gxmss["write_counter"] - h_before_gxmss["write_counter"]
+        r_gxmss["rpmb_write_counter_before"] = h_before_gxmss["write_counter"]
+        r_gxmss["rpmb_write_counter_after"] = h_after_gxmss["write_counter"]
+        r_gxmss["rpmb_frames_delta"] = gxmss_frames
+        results["group4_xmss_on_dual_swm_v4"] = r_gxmss
+        print(f"[BOOT 1] 4-val leanXMSS Group Commit PASS: {gxmss_frames} RPMB frames ({h_before_gxmss['write_counter']} -> {h_after_gxmss['write_counter']}), {r_gxmss['group_xmss_ta_ms']:.1f} ms")
+        assert 1 <= gxmss_frames <= 24, f"Expected single A/B swm_v4 commit (~18 frames), got {gxmss_frames}"
+
+        print("=== [BOOT 1] Verifying TA_FLAG_INSTANCE_KEEP_ALIVE burst guard + sticky 3-strike DPA + A/B vault shrink ===")
         out_dpa = run_checked(
             ["bash", run_qemu, "exec-guest", "/mnt/host/bin/tz-qemu-harness", "dpa_trip", state_guest],
             env=qemu_env,
@@ -133,23 +149,27 @@ def main():
         r_dpa = json.loads(out_dpa.strip().splitlines()[-1])
         results["dpa_trip"] = r_dpa
         h_pre_reboot = read_rpmb_header(rpmb_file)
-        print(f"[BOOT 1] DPA 3-strike fuse tripped; pre-reboot RPMB write_counter={h_pre_reboot['write_counter']}")
+        print(f"[BOOT 1] Keep-alive burst + DPA 3-strike + A/B shrink PASS; pre-reboot RPMB write_counter={h_pre_reboot['write_counter']}")
 
-        # Verify Secure World UART1 public attestation from Boot 1
+        # Verify Secure World UART1 public attestation & TA_FLAG_INSTANCE_KEEP_ALIVE from Boot 1
         sw_log = os.path.join(log_dir, "secure_world.log")
         time.sleep(0.5)
         with open(sw_log, "r", errors="replace") as f:
             sw_boot1 = f.read()
         for expected in [
-            "V4 TA create (SINGLE_INSTANCE, BLS+leanXMSS+VRF, PrivateRpmb)",
+            "V4 TA create (SINGLE_INSTANCE|KEEP_ALIVE, BLS+leanXMSS+VRF, A/B PrivateRpmb)",
+            "RPMB A/B open: vault=gen:0(-) sdir=gen:0(-) swm=gen:0(-)",
             "CMD_INIT OK gvr=0x" + "11" * 32,
             "TopFinalized OK xmss_pk=0x",
             "VrfFinalized OK chunk=0 vrf_root=0x",
             "SignEip8483Pop OK slot=0 leaf=0",
+            "UpdatePolicy OK",
         ]:
             assert expected in sw_boot1, f"Missing UART1 attestation line: {expected}"
+        assert sw_boot1.count("V4 TA create") == 1, "TA_FLAG_INSTANCE_KEEP_ALIVE failed: TA recreated across sessions!"
+        assert "destroy — zeroizing" not in sw_boot1, "TA_FLAG_INSTANCE_KEEP_ALIVE failed: TA destroyed between sessions!"
         assert ("77" * 32) not in sw_boot1, "CRITICAL: pq_psk leaked into UART1 log!"
-        print("[BOOT 1] Secure World UART1 public attestation verified (0 secret leakage)")
+        print("[BOOT 1] Secure World UART1 public attestation + KEEP_ALIVE verified (0 secret leakage)")
 
         print("=== [COLD REBOOT] Destroying QEMU container (wiping RAM + /var/lib/tee & /data/tee; keeping ONLY rpmb_state.bin) ===")
         reboot_env = qemu_env.copy()
@@ -174,6 +194,7 @@ def main():
         with open(sw_log, "r", errors="replace") as f:
             sw_boot2 = f.read()
         assert "ResetDpaLockout OK slot=0" in sw_boot2, "Missing ResetDpaLockout UART1 line in Boot 2"
+        assert "RPMB A/B open: vault=gen:" in sw_boot2 and "vault=gen:0(-)" not in sw_boot2, "Missing nonzero RPMB A/B recovery line in Boot 2"
 
         out_path = os.environ.get(
             "V4_VERIFY_REPORT_JSON",

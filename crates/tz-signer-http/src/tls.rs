@@ -111,13 +111,15 @@ pub fn build_server_config_from_pem(
 }
 
 /// Strictly refuses non-loopback binds without mutual TLS unless explicitly overridden for dev/QEMU.
+/// Returns the validated resolved `SocketAddr`s so callers bind them directly (no double-DNS TOCTOU).
 pub fn validate_bind_policy(
     bind_addr: &str,
     mtls_enabled: bool,
     allow_insecure_remote_http: bool,
-) -> Result<(), TlsError> {
+) -> Result<Vec<SocketAddr>, TlsError> {
     if let Ok(sock) = bind_addr.parse::<SocketAddr>() {
-        return validate_socket_addr_policy(sock, mtls_enabled, allow_insecure_remote_http);
+        validate_socket_addr_policy(sock, mtls_enabled, allow_insecure_remote_http)?;
+        return Ok(vec![sock]);
     }
     let resolved: Vec<SocketAddr> = bind_addr
         .to_socket_addrs()
@@ -126,10 +128,10 @@ pub fn validate_bind_policy(
     if resolved.is_empty() {
         return Err(TlsError(format!("bind '{bind_addr}' resolved to no addresses")));
     }
-    for sock in resolved {
+    for &sock in &resolved {
         validate_socket_addr_policy(sock, mtls_enabled, allow_insecure_remote_http)?;
     }
-    Ok(())
+    Ok(resolved)
 }
 
 pub fn validate_socket_addr_policy(

@@ -1,6 +1,5 @@
 #![forbid(unsafe_code)]
 
-use std::path::PathBuf;
 use std::process;
 use std::sync::Arc;
 use std::time::Duration;
@@ -8,40 +7,14 @@ use std::time::Duration;
 use clap::Parser;
 use tokio::net::TcpListener;
 use tokio::sync::watch;
+use tz_signer_http::cli::HttpDaemonArgs;
 use tz_signer_http::pq_witness::WitnessCache;
 use tz_signer_http::scheduler::GroupCommitScheduler;
 use tz_signer_http::server::{build_router, serve_listener, HttpServerConfig};
 use tz_signer_http::tls::{
     build_server_config_from_files, validate_bind_policy, TlsServerPaths,
 };
-use tz_signer_http::transport::{TeeTransport, DEFAULT_TA_UUID};
-
-#[derive(Debug, Parser)]
-#[command(name = "tz-signer-http", version, about = "V4 TrustZone Web3Signer + PQ leanXMSS/VRF mTLS HTTP daemon")]
-struct Args {
-    #[arg(long, default_value = "127.0.0.1:9000")]
-    bind: String,
-    #[arg(long, default_value = "/var/lib/tz-signer/witness-cache")]
-    cache_dir: PathBuf,
-    #[arg(long)]
-    tls_cert: Option<PathBuf>,
-    #[arg(long)]
-    tls_key: Option<PathBuf>,
-    #[arg(long)]
-    tls_client_ca: Option<PathBuf>,
-    #[arg(long, default_value_t = false)]
-    enable_admin_http: bool,
-    #[arg(long, default_value_t = true)]
-    enable_metrics: bool,
-    #[arg(long, default_value_t = false)]
-    allow_insecure_remote_http: bool,
-    #[arg(long, default_value = DEFAULT_TA_UUID)]
-    ta_uuid: String,
-    #[arg(long, default_value_t = 0)]
-    coalesce_ms: u64,
-    #[arg(long)]
-    rayon_threads: Option<usize>,
-}
+use tz_signer_http::transport::TeeTransport;
 
 #[tokio::main]
 async fn main() {
@@ -52,7 +25,7 @@ async fn main() {
 }
 
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let args = Args::parse();
+    let args = HttpDaemonArgs::parse();
     if let Some(n) = args.rayon_threads {
         let _ = rayon::ThreadPoolBuilder::new().num_threads(n).build_global();
     }
@@ -72,7 +45,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         _ => return Err("--tls-cert and --tls-key must be specified together".into()),
     };
     let mtls_enabled = tls_cfg.is_some() && args.tls_client_ca.is_some();
-    validate_bind_policy(&args.bind, mtls_enabled, args.allow_insecure_remote_http)?;
+    let bind_addrs = validate_bind_policy(&args.bind, mtls_enabled, args.allow_insecure_remote_http)?;
 
     let transport = open_production_transport(&args.ta_uuid)?;
     let witness = Arc::new(WitnessCache::new(&args.cache_dir)?);
@@ -81,7 +54,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         witness,
         Duration::from_millis(args.coalesce_ms),
     );
-    let _ = scheduler.refresh_metadata().await;
+    scheduler.try_refresh_metadata().await;
 
     let router = build_router(
         scheduler,
@@ -91,22 +64,38 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             tls_server_config: tls_cfg.clone(),
         },
     );
-    let listener = TcpListener::bind(&args.bind).await?;
+    let listener = TcpListener::bind(bind_addrs.as_slice()).await?;
     eprintln!(
-        "[tz-signer-http] listening on {} (tls={}, mtls={}, admin_http={})",
+        "[tz-signer-http] listening on {} (tls={}, mtls={}, admin_http={}, metrics={})",
         listener.local_addr()?,
         tls_cfg.is_some(),
         mtls_enabled,
-        args.enable_admin_http
+        args.enable_admin_http,
+        args.enable_metrics,
     );
 
     let (tx, rx) = watch::channel(false);
     tokio::spawn(async move {
-        let _ = tokio::signal::ctrl_c().await;
+        wait_for_shutdown_signal().await;
         let _ = tx.send(true);
     });
     serve_listener(listener, router, tls_cfg, rx).await?;
     Ok(())
+}
+
+async fn wait_for_shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        if let Ok(mut sigterm) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = sigterm.recv() => {}
+            }
+            return;
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
 }
 
 #[cfg(all(target_os = "linux", feature = "optee"))]

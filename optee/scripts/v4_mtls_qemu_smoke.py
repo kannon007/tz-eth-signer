@@ -240,8 +240,8 @@ def main():
         st, _, b = https_req(mtls, "GET", f"{base_url}/api/v1/pq/publicKeys")
         assert st == 200 and json.loads(b)[0]["xmss_pubkey"] == xmss_pk
 
-        # 3. Sign BLS (0->1) + leanXMSS (1->2, leaf 65538) + VRF (slot 32) over mTLS!
-        st, _, b = https_req(mtls, "POST", f"{base_url}/api/v1/eth2/sign/{bls_pk}", att_body(gvr_hex, gfv_hex, 32, 0, 1, "aa"), {"Content-Type": "application/json"})
+        # 3. Sign BLS (slot 63, 0->1) + leanXMSS (slot 64, 1->2, leaf 65538) + VRF (slot 32) over mTLS!
+        st, _, b = https_req(mtls, "POST", f"{base_url}/api/v1/eth2/sign/{bls_pk}", att_body(gvr_hex, gfv_hex, 63, 0, 1, "aa"), {"Content-Type": "application/json"})
         assert st == 200 and len(json.loads(b)["signature"]) == 194, f"BLS sign failed: {st} {b}"
 
         t_pq = time.time()
@@ -265,19 +265,26 @@ def main():
         time.sleep(0.5)
         with open(sw_log, "r", errors="replace") as f:
             sw1 = f.read()
+        assert "V4 TA create (SINGLE_INSTANCE|KEEP_ALIVE, BLS+leanXMSS+VRF, A/B PrivateRpmb)" in sw1
         assert f"CMD_INIT OK gvr={gvr_hex}" in sw1 and f"TopFinalized OK xmss_pk={xmss_pk}" in sw1
         assert pq_psk_hex not in sw1, "CRITICAL: pq_psk leaked into UART1 log!"
 
         # 4. COLD REBOOT + FULL GUEST REE FS WIPE (/var/lib/tee & /data/tee destroyed!)
-        print("=== [COLD REBOOT] Destroying QEMU container (wipes RAM + /var/lib/tee & /data/tee) ===")
+        #    Also boot with ENABLE_METRICS=0 to prove S99tz_signer H6 + clap --enable-metrics=false H13!
+        print("=== [COLD REBOOT] Destroying QEMU container (wipes RAM + /var/lib/tee & /data/tee; ENABLE_METRICS=0) ===")
         reboot_env = qemu_env.copy()
         reboot_env["RESET_RPMB"] = "0"
+        reboot_env["ENABLE_METRICS"] = "0"
         t0 = time.time()
         run_checked(["bash", run_qemu, "reboot"], env=reboot_env, capture=False)
         report["boot2_ready_s"] = round(time.time() - t0, 2)
 
+        st_metrics_off, _, _ = https_req(mtls, "GET", f"{base_url}/metrics")
+        assert st_metrics_off == 404, f"Expected 404 on /metrics when ENABLE_METRICS=0, got {st_metrics_off}"
+        report["metrics_disabled_on_boot2_404"] = True
+
         # 5. Post-reboot HTTP 412 rejections across ALL 4 attack classes!
-        st_bls_412, _, _ = https_req(mtls, "POST", f"{base_url}/api/v1/eth2/sign/{bls_pk}", att_body(gvr_hex, gfv_hex, 32, 0, 1, "cc"), {"Content-Type": "application/json"})
+        st_bls_412, _, _ = https_req(mtls, "POST", f"{base_url}/api/v1/eth2/sign/{bls_pk}", att_body(gvr_hex, gfv_hex, 63, 0, 1, "cc"), {"Content-Type": "application/json"})
         assert st_bls_412 == 412, f"Expected 412 on post-reboot BLS double-vote, got {st_bls_412}"
 
         st_xmss_412, _, _ = https_req(mtls, "POST", f"{base_url}/api/v1/pq/sign/{xmss_pk}", att_body(gvr_hex, gfv_hex, 64, 1, 2, "dd"), {"Content-Type": "application/json"})

@@ -6,9 +6,9 @@ use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 use tz_signer_wire::{
     AdminPolicy, Bytes32, Bytes48, EpochLease, LeafRegionBounds, NetworkClass, PolicyConfig, Root,
-    TaError, ValidatorPubkeyInfo, ValidatorSlotId, Version, MAX_FEE_RECIPIENT_ALLOWLIST,
-    MAX_VALIDATOR_SLOTS, SCHEME_BLS, SCHEME_DUAL_BLS_XMSS, SCHEME_LEAN_XMSS, VRF_SLOTS_PER_CHUNK,
-    XMSS_PP_LEN,
+    TaError, ValidatorPubkeyInfo, ValidatorSlotId, Version, MAX_ADMIN_SIGNERS,
+    MAX_FEE_RECIPIENT_ALLOWLIST, MAX_VALIDATOR_SLOTS, SCHEME_BLS, SCHEME_DUAL_BLS_XMSS,
+    SCHEME_LEAN_XMSS, VRF_SLOTS_PER_CHUNK, XMSS_PP_LEN,
 };
 use zeroize::{Zeroize, Zeroizing};
 
@@ -47,24 +47,50 @@ impl ValidatorSecretSlot {
         root: Bytes32,
         lease: &EpochLease,
         slots_per_epoch: u64,
+        vrf_high_slot: Option<u64>,
     ) -> Result<bool, TaError> {
+        let (lease_start, _) = vrf_chunk_intersects_lease(chunk_idx, lease, slots_per_epoch)?;
         if let Some(existing) = self.vrf_root_for_chunk(chunk_idx) {
             return if bool::from(existing.ct_eq(&root)) { Ok(false) } else { Err(TaError::PolicyViolation) };
         }
-        let chunk_start = chunk_idx.checked_mul(VRF_SLOTS_PER_CHUNK).ok_or(TaError::LeaseViolation)?;
-        let chunk_end = chunk_start.checked_add(VRF_SLOTS_PER_CHUNK - 1).ok_or(TaError::LeaseViolation)?;
-        let lease_start = lease.min_epoch.saturating_mul(slots_per_epoch);
-        let lease_end = lease.max_epoch.saturating_add(1).saturating_mul(slots_per_epoch).saturating_sub(1);
-        if chunk_end < lease_start || chunk_start > lease_end {
-            return Err(TaError::LeaseViolation);
-        }
-        if self.vrf_roots.iter().flatten().map(|(c, _)| *c).max().is_some_and(|m| chunk_idx <= m) {
-            return Err(TaError::LeaseViolation);
-        }
+        let active_chunk = vrf_high_slot.map_or(lease_start, |s| s.max(lease_start)) / VRF_SLOTS_PER_CHUNK;
         match (self.vrf_roots[0], self.vrf_roots[1]) {
-            (None, _) => self.vrf_roots[0] = Some((chunk_idx, root)),
-            (Some(_), None) => self.vrf_roots[1] = Some((chunk_idx, root)),
-            (Some(_), Some(newer)) => self.vrf_roots = [Some(newer), Some((chunk_idx, root))],
+            (None, None) => {
+                if chunk_idx != active_chunk {
+                    return Err(TaError::LeaseViolation);
+                }
+                self.vrf_roots[0] = Some((chunk_idx, root));
+            }
+            (Some((c0, _)), None) => {
+                if active_chunk > c0 {
+                    if chunk_idx != active_chunk {
+                        return Err(TaError::LeaseViolation);
+                    }
+                    self.vrf_roots = [Some((chunk_idx, root)), None];
+                } else {
+                    if c0.checked_add(1) != Some(chunk_idx) {
+                        return Err(TaError::LeaseViolation);
+                    }
+                    self.vrf_roots[1] = Some((chunk_idx, root));
+                }
+            }
+            (Some(_), Some((c1, r1))) => {
+                if active_chunk < c1 {
+                    return Err(TaError::LeaseViolation);
+                }
+                if active_chunk == c1 {
+                    if c1.checked_add(1) != Some(chunk_idx) {
+                        return Err(TaError::LeaseViolation);
+                    }
+                    self.vrf_roots = [Some((c1, r1)), Some((chunk_idx, root))];
+                } else {
+                    if chunk_idx != active_chunk {
+                        return Err(TaError::LeaseViolation);
+                    }
+                    self.vrf_roots = [Some((chunk_idx, root)), None];
+                }
+            }
+            (None, Some(_)) => return Err(TaError::StorageError),
         }
         Ok(true)
     }
@@ -97,6 +123,7 @@ pub struct VaultState {
     pub network_class: NetworkClass,
     pub admin_policy: AdminPolicy,
     pub admin_nonce: u64,
+    pub admin_xmss_last_leaves: Vec<Option<u32>>,
     pub import_x25519_sk: X25519SecretKey,
     pub pq_psk: Zeroizing<Bytes32>,
     pub policy: PolicyConfig,
@@ -147,11 +174,14 @@ struct PersistedVault {
     network_class: NetworkClass,
     admin_policy: AdminPolicy,
     admin_nonce: u64,
+    #[serde(deserialize_with = "tz_signer_wire::bounded::deserialize_vec::<_, _, MAX_ADMIN_SIGNERS>")]
+    admin_xmss_last_leaves: Vec<Option<u32>>,
     import_x25519_sk: Bytes32,
     pq_psk: Bytes32,
     policy: PolicyConfig,
     epoch_lease: EpochLease,
     region_bounds: [LeafRegionBounds; 4],
+    #[serde(deserialize_with = "tz_signer_wire::bounded::deserialize_vec::<_, _, MAX_VALIDATOR_SLOTS>")]
     slots: Vec<PersistedSlot>,
 }
 
@@ -165,7 +195,42 @@ impl Drop for PersistedVault {
 #[derive(Serialize, Deserialize)]
 struct PersistedSdir {
     gvr: Root,
+    #[serde(deserialize_with = "tz_signer_wire::bounded::deserialize_vec::<_, _, MAX_VALIDATOR_SLOTS>")]
     entries: Vec<SdirEntry>,
+}
+
+pub fn validate_epoch_lease(lease: &EpochLease, slots_per_epoch: u64) -> Result<(), TaError> {
+    if lease.min_epoch > lease.max_epoch {
+        return Err(TaError::LeaseViolation);
+    }
+    lease
+        .max_epoch
+        .checked_add(1)
+        .and_then(|e| e.checked_mul(slots_per_epoch))
+        .ok_or(TaError::LeaseViolation)?;
+    Ok(())
+}
+
+/// Validates that `chunk_idx` intersects `[lease.min_epoch, lease.max_epoch]` using checked arithmetic.
+pub fn vrf_chunk_intersects_lease(
+    chunk_idx: u64,
+    lease: &EpochLease,
+    slots_per_epoch: u64,
+) -> Result<(u64, u64), TaError> {
+    validate_epoch_lease(lease, slots_per_epoch)?;
+    let chunk_start = chunk_idx.checked_mul(VRF_SLOTS_PER_CHUNK).ok_or(TaError::LeaseViolation)?;
+    let chunk_end = chunk_start.checked_add(VRF_SLOTS_PER_CHUNK - 1).ok_or(TaError::LeaseViolation)?;
+    let lease_start = lease.min_epoch.checked_mul(slots_per_epoch).ok_or(TaError::LeaseViolation)?;
+    let lease_end = lease
+        .max_epoch
+        .checked_add(1)
+        .and_then(|e| e.checked_mul(slots_per_epoch))
+        .and_then(|s| s.checked_sub(1))
+        .ok_or(TaError::LeaseViolation)?;
+    if chunk_end < lease_start || chunk_start > lease_end {
+        return Err(TaError::LeaseViolation);
+    }
+    Ok((lease_start, lease_end))
 }
 
 pub fn validate_scheme_id(scheme_id: u16) -> Result<(), TaError> {
@@ -228,6 +293,7 @@ impl VaultState {
             network_class: self.network_class,
             admin_policy: self.admin_policy.clone(),
             admin_nonce: self.admin_nonce,
+            admin_xmss_last_leaves: self.admin_xmss_last_leaves.clone(),
             import_x25519_sk: *self.import_x25519_sk.as_secret_bytes(),
             pq_psk: *self.pq_psk,
             policy: self.policy.clone(),
@@ -245,7 +311,17 @@ impl VaultState {
         if !rest.is_empty() || pv.slots.len() > MAX_VALIDATOR_SLOTS { return Err(TaError::StorageError); }
         validate_admin_policy(&pv.admin_policy).map_err(|_| TaError::StorageError)?;
         validate_policy_config(&pv.policy).map_err(|_| TaError::StorageError)?;
+        validate_epoch_lease(&pv.epoch_lease, pv.policy.preset.slots_per_epoch())
+            .map_err(|_| TaError::StorageError)?;
         validate_region_bounds(&pv.region_bounds).map_err(|_| TaError::StorageError)?;
+        if pv.admin_xmss_last_leaves.len() != pv.admin_policy.signers.len() {
+            return Err(TaError::StorageError);
+        }
+        for (s, leaf) in pv.admin_policy.signers.iter().zip(pv.admin_xmss_last_leaves.iter()) {
+            if s.xmss_pk.is_none() && leaf.is_some() {
+                return Err(TaError::StorageError);
+            }
+        }
         let import_x25519_sk = X25519SecretKey::from_bytes(&pv.import_x25519_sk).map_err(|_| TaError::StorageError)?;
         let mut slots = Vec::with_capacity(pv.slots.len());
         for ps in &pv.slots {
@@ -272,6 +348,7 @@ impl VaultState {
             network_class: pv.network_class,
             admin_policy: pv.admin_policy.clone(),
             admin_nonce: pv.admin_nonce,
+            admin_xmss_last_leaves: pv.admin_xmss_last_leaves.clone(),
             import_x25519_sk,
             pq_psk: Zeroizing::new(pv.pq_psk),
             policy: pv.policy.clone(),

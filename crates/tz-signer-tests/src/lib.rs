@@ -1,5 +1,7 @@
 //! Shared zero-mock test & benchmark harness utilities for `tz-eth-signer` V4.
 
+pub mod bench_report;
+pub mod bench_runners;
 pub mod pq_helpers;
 pub mod yaml_parsers;
 
@@ -16,7 +18,7 @@ use tz_signer_wire::{
 
 pub use pq_helpers::{
     grind_least_c_single, grind_least_c_striped, vrf_witness_from_heap, warm_top_and_bottom,
-    warm_tree_setup_parallel, warm_vrf_chunk, AtomicClock, FlatXmssTree, FLAT_XMSS_FILE_LEN,
+    warm_tree_setup_parallel, warm_vrf_chunk, AtomicClock, FlatXmssTree,
 };
 pub use tz_signer_core::ledger::storage::test_harness::{
     DeterministicTestRng, MemoryStorage, TestMonotonicClock,

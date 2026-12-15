@@ -169,11 +169,12 @@ pub const fn ta_error_http_status(err: TaError) -> u16 {
         TaError::SlashingViolation | TaError::LeafReuseViolation | TaError::VrfReplayViolation => 412,
         TaError::PolicyViolation | TaError::LeaseViolation | TaError::BurstRateExceeded
         | TaError::ValidatorDisabled | TaError::ValidatorLockedDpa | TaError::UnauthorizedAdmin => 403,
-        TaError::InvalidFrame | TaError::InvalidWitness | TaError::InvalidSignature
+        TaError::InvalidFrame | TaError::InvalidWitness
         | TaError::InvalidScheme | TaError::InvalidAdminNonce | TaError::BatchLimitExceeded => 400,
         TaError::ValidatorPendingRoot | TaError::NotInitialized => 503,
-        TaError::AlreadyInitialized => 409,
-        TaError::StorageError | TaError::CryptoError | TaError::CapacityExceeded => 500,
+        TaError::AlreadyInitialized | TaError::CursorMismatch => 409,
+        TaError::InvalidSignature | TaError::StorageError | TaError::CryptoError
+        | TaError::CapacityExceeded => 500,
     }
 }
 

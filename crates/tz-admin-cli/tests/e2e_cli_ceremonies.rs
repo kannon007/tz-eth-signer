@@ -158,6 +158,7 @@ async fn e2e_cli_full_lifecycle_over_live_mtls() {
             max_gas_limit: 36_000_000,
             capella_fork_version: Some("0x03000000".into()),
             pq_psk: Some(format!("file:{}", psk_path.display())),
+            allow_unsafe_remote_psk_for_tests: true,
             transport: targs.clone(),
         }, None).unwrap();
         assert_eq!(init_out["ok"], true);
@@ -214,6 +215,9 @@ async fn e2e_cli_full_lifecycle_over_live_mtls() {
             xmss_seed: None,
             vrf_seed: None,
             vrf_chunk_idx: 0,
+            backup: None,
+            backup_x25519_sk: None,
+            backup_pq_psk: None,
             pq_psk: format!("file:{}", psk_path.display()),
             auth: auth(),
             transport: targs.clone(),
@@ -250,7 +254,7 @@ async fn e2e_cli_full_lifecycle_over_live_mtls() {
         let exit_out = PathBuf::from(base.join("exit.json"));
         let ex = execute(Command::PresignedExit {
             slot_id: 0, epoch: 100, validator_index: 42,
-            prev_fork_version: "0x00000000".into(), curr_fork_version: "0x03000000".into(), fork_epoch: 0,
+            prev_fork_version: Some("0x00000000".into()), curr_fork_version: Some("0x03000000".into()), fork_epoch: 0,
             cache_dir: Some(cli_cache), out: Some(exit_out.clone()),
             auth: auth(), transport: targs.clone(),
         }, None).unwrap();
@@ -261,6 +265,7 @@ async fn e2e_cli_full_lifecycle_over_live_mtls() {
         let exit_json: serde_json::Value = serde_json::from_str(&fs::read_to_string(&exit_out).unwrap()).unwrap();
         assert_eq!(exit_json["message"]["epoch"], "100");
         assert_eq!(exit_json["message"]["validator_index"], "42");
+        assert_eq!(exit_json["xmss_signature"]["leaf_index"], 1);
 
         // 9. status check!
         let st = execute(Command::Status { transport: targs }, None).unwrap();

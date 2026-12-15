@@ -2,13 +2,16 @@ use alloc::vec::Vec;
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
+pub use crate::batch_wire::*;
+use crate::codec::MAX_WIRE_MESSAGE_SIZE;
 use crate::pq::{
-    EpochLease, FinalizeTreeKind, LeafExportKind, LeafRegionBounds, NetworkClass, PqConsensusMode,
-    PqDutyPayload, ValidatorSlotId, VrfWitness, XmssLayerSig, XmssWitness, XMSS_N, XMSS_PP_LEN,
+    EpochLease, LeafRegionBounds, NetworkClass, PqConsensusMode, ValidatorSlotId, XmssWitness,
+    MAX_ADMIN_SIGNERS, MAX_ENCRYPTED_KEY_BUNDLE_LEN, MAX_FEE_RECIPIENT_ALLOWLIST,
+    MAX_IMPORT_BUNDLES, MAX_SIG_BUFFER_LEN, MAX_VALIDATOR_SLOTS, XMSS_PP_LEN,
 };
 use crate::types::{
-    Bytes20, Bytes32, Bytes48, Bytes64, Bytes96, ForkInfo, InterchangeData, NetworkPreset, Root,
-    SigningPayload, Version, VoluntaryExit,
+    Bytes20, Bytes32, Bytes48, Bytes64, ForkInfo, InterchangeData, NetworkPreset, Root, Version,
+    VoluntaryExit,
 };
 
 /// Canonical OP-TEE Trusted Application UUID for `tz-signer-ta`.
@@ -55,6 +58,7 @@ pub enum TaError {
     LeafReuseViolation,
     VrfReplayViolation,
     InvalidWitness,
+    CursorMismatch,
     InvalidSignature,
     InvalidScheme,
     StorageError,
@@ -93,16 +97,19 @@ pub struct AdminKey {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdminPolicy {
     pub threshold: u8,
+    #[serde(deserialize_with = "crate::bounded::deserialize_vec::<_, _, MAX_ADMIN_SIGNERS>")]
     pub signers: Vec<AdminKey>,
 }
 
-/// One administrator signature over `ADMIN_DOMAIN_PREFIX || gvr || chain_id || nonce || raw_action`.
+/// One administrator signature over `ADMIN_DOMAIN_PREFIX || gvr || chain_id || network_class || nonce || raw_action`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdminSignature {
     pub signer_index: u8,
     #[serde(with = "crate::codec::fixed_array")]
     pub ed25519_sig: Bytes64,
-    /// Required (`2,404 B` canonical `leanXMSS` sig with `leaf_index == admin_nonce`) when signer has `xmss_pk`.
+    /// Required (`2,404 B` canonical `leanXMSS` sig with strictly monotonic `leaf_index > last_admin_xmss_leaf[idx]`)
+    /// when signer has `xmss_pk`.
+    #[serde(deserialize_with = "crate::bounded::deserialize_opt_vec::<_, _, MAX_SIG_BUFFER_LEN>")]
     pub xmss_sig: Option<Vec<u8>>,
 }
 
@@ -111,10 +118,16 @@ pub struct PolicyConfig {
     pub preset: NetworkPreset,
     pub capella_fork_version: Option<Version>,
     pub allow_any_fee_recipient: bool,
+    #[serde(deserialize_with = "crate::bounded::deserialize_vec::<_, _, MAX_FEE_RECIPIENT_ALLOWLIST>")]
     pub fee_recipient_allowlist: Vec<Bytes20>,
     pub max_gas_limit: u64,
     pub allow_voluntary_exit: bool,
     pub allow_deposit: bool,
+    /// Fail-closed gate for `SigningPayload::BuilderRequestAuth` (Gloas).
+    pub allow_builder_request_auth: bool,
+    /// Optional beacon chain Unix `genesis_time` (seconds) used to derive `EpochLease` from
+    /// `ValidatorRegistration.timestamp`. Required for PQ `ValidatorRegistration`.
+    pub genesis_time: Option<u64>,
     pub pq_mode: PqConsensusMode,
 }
 
@@ -154,6 +167,9 @@ pub struct StatusResponse {
     pub network_class: NetworkClass,
     pub admin_nonce: u64,
     pub admin_set_hash: Root,
+    /// Per-admin-signer highest consumed `leanXMSS` leaf index (`None` if unused or Ed25519-only).
+    #[serde(deserialize_with = "crate::bounded::deserialize_vec::<_, _, MAX_ADMIN_SIGNERS>")]
+    pub admin_xmss_last_leaves: Vec<Option<u32>>,
     pub import_x25519_pk: Bytes32,
     pub epoch_lease: EpochLease,
     pub region_bounds: [LeafRegionBounds; 4],
@@ -190,6 +206,7 @@ pub struct ValidatorPubkeyInfo {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GetPubkeysResponse {
+    #[serde(deserialize_with = "crate::bounded::deserialize_vec::<_, _, MAX_VALIDATOR_SLOTS>")]
     pub validators: Vec<ValidatorPubkeyInfo>,
 }
 
@@ -202,6 +219,7 @@ pub struct GetPubkeysResponse {
 pub struct EncryptedKeyBundle {
     pub ephemeral_x25519_pk: Bytes32,
     pub scheme_id: u16,
+    #[serde(deserialize_with = "crate::bounded::deserialize_vec::<_, _, MAX_ENCRYPTED_KEY_BUNDLE_LEN>")]
     pub ciphertext: Vec<u8>,
 }
 
@@ -227,7 +245,9 @@ impl core::fmt::Debug for KeyImportSecret {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdminCommandEnvelope {
     pub nonce: u64,
+    #[serde(deserialize_with = "crate::bounded::deserialize_vec::<_, _, MAX_WIRE_MESSAGE_SIZE>")]
     pub raw_action: Vec<u8>,
+    #[serde(deserialize_with = "crate::bounded::deserialize_vec::<_, _, MAX_ADMIN_SIGNERS>")]
     pub signatures: Vec<AdminSignature>,
 }
 
@@ -236,11 +256,10 @@ pub enum AdminAction {
     GenerateKey {
         scheme_id: u16,
         with_vrf: bool,
-        /// If `true`, compute top-tree root synchronously in-TA (CLI/test convenience);
-        /// if `false`, return `PendingRoot` for `< 12 ms` chunked `CMD_FINALIZE_TREE(Top)`.
         inline_finalize_top: bool,
     },
     ImportEncryptedKeys {
+        #[serde(deserialize_with = "crate::bounded::deserialize_vec::<_, _, MAX_IMPORT_BUNDLES>")]
         bundles: Vec<EncryptedKeyBundle>,
     },
     DisableKey {
@@ -291,12 +310,16 @@ pub enum AdminAction {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AdminResponse {
     KeyGenerated(ValidatorPubkeyInfo),
-    KeysImported(Vec<ValidatorPubkeyInfo>),
+    KeysImported(
+        #[serde(deserialize_with = "crate::bounded::deserialize_vec::<_, _, MAX_IMPORT_BUNDLES>")]
+        Vec<ValidatorPubkeyInfo>,
+    ),
     KeyDisabled {
         slot_id: ValidatorSlotId,
     },
     BackupExported {
         ephemeral_x25519_pk: Bytes32,
+        #[serde(deserialize_with = "crate::bounded::deserialize_vec::<_, _, MAX_WIRE_MESSAGE_SIZE>")]
         ciphertext: Vec<u8>,
     },
     LeaseUpdated(EpochLease),
@@ -311,14 +334,18 @@ pub enum AdminResponse {
     Eip8483PopSigned {
         slot_id: ValidatorSlotId,
         pop_digest: Root,
+        #[serde(deserialize_with = "crate::bounded::deserialize_opt_vec::<_, _, MAX_SIG_BUFFER_LEN>")]
         bls_signature: Option<Vec<u8>>,
         xmss_leaf_index: u32,
+        #[serde(deserialize_with = "crate::bounded::deserialize_vec::<_, _, MAX_SIG_BUFFER_LEN>")]
         xmss_signature: Vec<u8>,
     },
     PreSignedExit {
         slot_id: ValidatorSlotId,
         signing_root: Root,
+        #[serde(deserialize_with = "crate::bounded::deserialize_opt_vec::<_, _, MAX_SIG_BUFFER_LEN>")]
         bls_signature: Option<Vec<u8>>,
+        #[serde(deserialize_with = "crate::bounded::deserialize_opt_u32_bytes::<_, MAX_SIG_BUFFER_LEN>")]
         xmss_signature: Option<(u32, Vec<u8>)>,
     },
     InterchangeImported {
@@ -328,122 +355,4 @@ pub enum AdminResponse {
     DpaLockoutReset {
         slot_id: ValidatorSlotId,
     },
-}
-
-// ---------------------------------------------------------------------------
-// Pre-Warming, Randomizer Derivation, Tree Finalization & Batch Signing
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ExportLeavesRequest {
-    pub slot_id: ValidatorSlotId,
-    pub kind: LeafExportKind,
-    pub start: u32,
-    pub count: u32,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ExportLeavesResponse {
-    pub slot_id: ValidatorSlotId,
-    pub kind: LeafExportKind,
-    pub start: u32,
-    pub count: u32,
-    /// `16` for XMSS `Top`/`Bottom`, `32` for `Vrf`.
-    pub leaf_size: u8,
-    pub leaves_bytes: Vec<u8>,
-    /// Present when `count == 1024 && start % 1024 == 0`: height-10 subtree root (`16 B` XMSS / `32 B` VRF).
-    pub chunk_root: Option<Vec<u8>>,
-    /// Authenticated 32B TA MAC over `(gvr, slot_id, kind, tree_idx, chunk_idx, chunk_root)`.
-    pub chunk_mac: Option<Bytes32>,
-}
-
-/// Strictly layer-0 randomizer base derivation item (never exposes layer-1 top-tree `c_offset`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DeriveR0Item {
-    pub slot_id: ValidatorSlotId,
-    pub leaf_index: u32,
-    pub message: Bytes32,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DeriveR0Request {
-    pub items: Vec<DeriveR0Item>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DeriveR0Response {
-    pub results: Vec<TaResult<[u8; XMSS_N]>>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FinalizeTreeRequest {
-    pub slot_id: ValidatorSlotId,
-    pub kind: FinalizeTreeKind,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum FinalizeTreeResponse {
-    TopFinalized {
-        xmss_pk: Bytes32,
-    },
-    BottomSigned {
-        tree_idx: u16,
-        bottom_root: [u8; XMSS_N],
-        top_signature: XmssLayerSig,
-    },
-    VrfFinalized {
-        chunk_idx: u64,
-        vrf_root: Bytes32,
-    },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum SignBatchItem {
-    Bls {
-        #[serde(with = "crate::codec::fixed_array")]
-        pubkey: Bytes48,
-        payload: SigningPayload,
-    },
-    Xmss {
-        slot_id: ValidatorSlotId,
-        duty: PqDutyPayload,
-        witness: XmssWitness,
-        c_offset: u32,
-    },
-    Vrf {
-        slot_id: ValidatorSlotId,
-        fork_info: ForkInfo,
-        slot: u64,
-        witness: VrfWitness,
-    },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SignBatchRequest {
-    pub items: Vec<SignBatchItem>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum SignBatchItemResult {
-    BlsSignature {
-        #[serde(with = "crate::codec::fixed_array")]
-        signature: Bytes96,
-        signing_root: Root,
-    },
-    XmssSignature {
-        leaf_index: u32,
-        signature: Vec<u8>,
-        signing_root: Root,
-    },
-    VrfReveal {
-        slot: u64,
-        secret: Bytes32,
-        output: Bytes32,
-    },
-    Error(TaError),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SignBatchResponse {
-    pub results: Vec<SignBatchItemResult>,
 }

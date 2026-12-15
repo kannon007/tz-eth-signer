@@ -1,20 +1,27 @@
 //! M-of-N Hybrid (`Ed25519 + leanXMSS`) Admin Ceremony Dispatch (`CMD_ADMIN`).
 
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
+use subtle::ConstantTimeEq;
 use tz_signer_wire::{
-    AdminAction, AdminCommandEnvelope, AdminResponse, KeyImportSecret, TaError, ValidatorSlotId,
-    BACKUP_DOMAIN_PREFIX, IMPORT_KEY_DOMAIN_PREFIX, MAX_VALIDATOR_SLOTS, SCHEME_BLS,
+    AdminAction, AdminCommandEnvelope, AdminResponse, Bytes32, KeyImportSecret, TaError,
+    ValidatorSlotId, BACKUP_DOMAIN_PREFIX, IMPORT_KEY_DOMAIN_PREFIX, MAX_IMPORT_BUNDLES,
+    MAX_VALIDATOR_SLOTS, SCHEME_BLS,
 };
 use zeroize::Zeroizing;
 
 use crate::admin_keys::{stage_generate_key, stage_import_key};
 use crate::admin_sign::{exec_sign_eip8483_pop, exec_sign_presigned_exit};
 use crate::crypto::admin_auth::{encrypt_pq_envelope, validate_admin_policy, verify_admin_signatures};
+use crate::engine::is_r0_leaf_eligible;
 use crate::fork::pq_consensus::IntraBootBurstGuard;
 use crate::ledger::bls_eip3076::{export_interchange_from_records, validate_and_merge_interchange};
 use crate::ledger::storage::{EntropySource, SecureStorage, StorageSlot};
 use crate::ledger::xmss_region::{HotLedger, SlotLedgerRecord};
-use crate::vault::{validate_policy_config, validate_scheme_id, ValidatorSecretSlot, VaultState};
+use crate::vault::{
+    validate_epoch_lease, validate_policy_config, validate_scheme_id, ValidatorSecretSlot,
+    VaultState,
+};
 
 pub(crate) fn commit_staged<S: SecureStorage>(
     vault: &VaultState,
@@ -36,13 +43,14 @@ pub fn execute_admin<S: SecureStorage, E: EntropySource>(
     vault: &mut VaultState,
     ledger: &mut HotLedger,
     burst: &mut IntraBootBurstGuard,
+    r0_counts: &mut BTreeMap<(ValidatorSlotId, u32), u8>,
     storage: &mut S,
     entropy: &mut E,
     env: &AdminCommandEnvelope,
 ) -> Result<AdminResponse, TaError> {
-    let next_nonce = verify_admin_signatures(
+    let (next_nonce, updated_xmss_leaves) = verify_admin_signatures(
         &vault.admin_policy, &vault.genesis_validators_root, vault.chain_id, vault.network_class,
-        vault.admin_nonce, env.nonce, &env.raw_action, &env.signatures,
+        vault.admin_nonce, &vault.admin_xmss_last_leaves, env.nonce, &env.raw_action, &env.signatures,
     )
     .map_err(|e| match e {
         crate::crypto::CryptoError::InvalidAdminNonce | crate::crypto::CryptoError::NonceOverflow => {
@@ -57,6 +65,7 @@ pub fn execute_admin<S: SecureStorage, E: EntropySource>(
 
     let mut staged_vault = vault.clone();
     staged_vault.admin_nonce = next_nonce;
+    staged_vault.admin_xmss_last_leaves = updated_xmss_leaves;
     let mut staged_ledger = ledger.clone();
     let (mut dirty_sdir, mut dirty_swm) = (false, false);
 
@@ -69,9 +78,16 @@ pub fn execute_admin<S: SecureStorage, E: EntropySource>(
             AdminResponse::KeyGenerated(info)
         }
         AdminAction::ImportEncryptedKeys { bundles } => {
-            if bundles.is_empty() { return Err(TaError::InvalidFrame); }
+            if bundles.is_empty() || bundles.len() > MAX_IMPORT_BUNDLES {
+                return Err(TaError::InvalidFrame);
+            }
+            let mut seen_ephemeral: BTreeSet<Bytes32> = BTreeSet::new();
             let mut imported = Vec::with_capacity(bundles.len());
             for b in &bundles {
+                // L14: Prevent ChaCha20-Poly1305 (key, nonce) reuse across bundles under the same admin_nonce.
+                if !seen_ephemeral.insert(b.ephemeral_x25519_pk) {
+                    return Err(TaError::CryptoError);
+                }
                 validate_scheme_id(b.scheme_id)?;
                 let pt = staged_vault.import_x25519_sk.decrypt_pq_envelope(
                     IMPORT_KEY_DOMAIN_PREFIX, &staged_vault.pq_psk, &b.ephemeral_x25519_pk,
@@ -115,17 +131,18 @@ pub fn execute_admin<S: SecureStorage, E: EntropySource>(
             AdminResponse::BackupExported { ephemeral_x25519_pk, ciphertext }
         }
         AdminAction::UpdateEpochLease { lease } => {
-            if lease.min_epoch > lease.max_epoch { return Err(TaError::LeaseViolation); }
+            validate_epoch_lease(&lease, staged_vault.policy.preset.slots_per_epoch())?;
             staged_vault.epoch_lease = lease;
             commit_staged(&staged_vault, &staged_ledger, storage, false, false)?;
             *vault = staged_vault;
             burst.clear_all();
+            r0_counts.retain(|&(sid, leaf), _| is_r0_leaf_eligible(vault, ledger, sid, leaf));
             return Ok(AdminResponse::LeaseUpdated(lease));
         }
         AdminAction::SkipAheadRecover {
             slot_id, new_lease, min_att_leaf, min_slot_leaf, min_gen_leaf, min_bid_leaf, min_vrf_slot, reset_dpa_strikes,
         } => {
-            if new_lease.min_epoch > new_lease.max_epoch { return Err(TaError::LeaseViolation); }
+            validate_epoch_lease(&new_lease, staged_vault.policy.preset.slots_per_epoch())?;
             let rec = staged_ledger.records.get_mut(usize::from(slot_id.0)).ok_or(TaError::UnknownValidator)?;
             let b = staged_vault.region_bounds;
             if let Some(m) = min_att_leaf { rec.region_0_att.skip_ahead_min(m, b[0]); }
@@ -139,24 +156,45 @@ pub fn execute_admin<S: SecureStorage, E: EntropySource>(
             *vault = staged_vault;
             *ledger = staged_ledger;
             burst.reset_slot(slot_id);
+            r0_counts.retain(|&(sid, leaf), _| is_r0_leaf_eligible(vault, ledger, sid, leaf));
             return Ok(AdminResponse::SkipAheadApplied { slot_id, new_lease });
         }
         AdminAction::RotateAdminSet { new_policy } => {
             validate_admin_policy(&new_policy).map_err(|_| TaError::PolicyViolation)?;
+            // Preserve monotonic admin XMSS leaf floors for any admin XMSS key carried over across rotation.
+            let carried_leaves: Vec<Option<u32>> = new_policy
+                .signers
+                .iter()
+                .map(|ns| {
+                    ns.xmss_pk.and_then(|new_xpk| {
+                        staged_vault
+                            .admin_policy
+                            .signers
+                            .iter()
+                            .zip(staged_vault.admin_xmss_last_leaves.iter())
+                            .find(|(os, _)| os.xmss_pk.is_some_and(|ox| bool::from(ox.ct_eq(&new_xpk))))
+                            .and_then(|(_, &leaf)| leaf)
+                    })
+                })
+                .collect();
             staged_vault.admin_policy = new_policy;
+            staged_vault.admin_xmss_last_leaves = carried_leaves;
             AdminResponse::AdminSetRotated { admin_set_hash: staged_vault.admin_set_hash() }
         }
         AdminAction::UpdatePolicy { policy } => {
             validate_policy_config(&policy)?;
+            validate_epoch_lease(&staged_vault.epoch_lease, policy.preset.slots_per_epoch())?;
             staged_vault.policy = policy;
             AdminResponse::PolicyUpdated
         }
         AdminAction::SignEip8483Pop { slot_id, witness, c_offset } => {
-            return exec_sign_eip8483_pop(vault, ledger, storage, staged_vault, staged_ledger, slot_id, &witness, c_offset);
+            return exec_sign_eip8483_pop(
+                vault, ledger, r0_counts, storage, staged_vault, staged_ledger, slot_id, &witness, c_offset,
+            );
         }
         AdminAction::SignPreSignedExit { slot_id, fork_info, voluntary_exit, xmss_witness } => {
             return exec_sign_presigned_exit(
-                vault, ledger, storage, staged_vault, staged_ledger, slot_id, &fork_info, &voluntary_exit, xmss_witness.as_ref(),
+                vault, ledger, r0_counts, storage, staged_vault, staged_ledger, slot_id, &fork_info, &voluntary_exit, xmss_witness.as_ref(),
             );
         }
         AdminAction::ImportSlashingInterchange { interchange } => {
@@ -205,5 +243,8 @@ pub fn execute_admin<S: SecureStorage, E: EntropySource>(
     commit_staged(&staged_vault, &staged_ledger, storage, dirty_sdir, dirty_swm)?;
     *vault = staged_vault;
     if dirty_swm { *ledger = staged_ledger; }
+    if matches!(response, AdminResponse::KeyDisabled { .. }) {
+        r0_counts.retain(|&(sid, leaf), _| is_r0_leaf_eligible(vault, ledger, sid, leaf));
+    }
     Ok(response)
 }

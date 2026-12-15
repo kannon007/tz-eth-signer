@@ -1,14 +1,16 @@
 //! Thin Secure World Orchestrator (`SignerEngine`, `< 260` LOC, zero locks, `#![no_std]`).
 
 use alloc::collections::BTreeMap;
+use alloc::vec;
 use alloc::vec::Vec;
 use subtle::ConstantTimeEq;
 use tz_signer_wire::{
     decode_frame, encode_frame, AdminCommandEnvelope, DeriveR0Request, DeriveR0Response,
     ExportLeavesRequest, ExportLeavesResponse, FinalizeTreeRequest, FinalizeTreeResponse,
     GetPubkeysResponse, InitRequest, InitResponse, SignBatchRequest, SignBatchResponse,
-    StatusResponse, TaError, TaResult, CMD_ADMIN, CMD_DERIVE_R0, CMD_EXPORT_PUBLIC_LEAVES,
-    CMD_FINALIZE_TREE, CMD_GET_PUBKEYS, CMD_GET_STATUS, CMD_INIT, CMD_SIGN_BATCH, MAX_BATCH_SIZE,
+    StatusResponse, TaError, TaResult, ValidatorSlotId, CMD_ADMIN, CMD_DERIVE_R0,
+    CMD_EXPORT_PUBLIC_LEAVES, CMD_FINALIZE_TREE, CMD_GET_PUBKEYS, CMD_GET_STATUS, CMD_INIT,
+    CMD_SIGN_BATCH, MAX_BATCH_SIZE, SCHEME_BLS,
 };
 use zeroize::Zeroizing;
 
@@ -16,11 +18,53 @@ use crate::admin::execute_admin;
 use crate::batch::execute_sign_batch;
 use crate::crypto::admin_auth::{validate_admin_policy, X25519SecretKey};
 use crate::crypto::xmss;
-use crate::fork::pq_consensus::IntraBootBurstGuard;
+use crate::fork::pq_consensus::{
+    check_epoch_lease, general_non_pop_leaf, IntraBootBurstGuard,
+};
 use crate::ledger::storage::{EntropySource, MonotonicClock, SecureStorage, StorageSlot};
 use crate::ledger::xmss_region::{validate_region_bounds, HotLedger};
 use crate::prewarm::{execute_export_public_leaves, execute_finalize_tree};
-use crate::vault::{validate_policy_config, VaultState};
+use crate::vault::{validate_epoch_lease, validate_policy_config, VaultState};
+
+/// Per-`(slot, leaf)` `CMD_DERIVE_R0` derivation cap per boot session (blocks infinite chosen-message oracle, C3).
+pub const MAX_DERIVE_R0_PER_LEAF: u8 = 4;
+/// Upper bound on distinct unburned `(slot, leaf)` entries tracked in S-EL0 RAM.
+const MAX_R0_TRACKED_ENTRIES: usize = 8192;
+
+/// Returns `true` iff `(slot_id, leaf)` is still signable (non-tombstoned, finalized XMSS key,
+/// unused/open leaf, within active `EpochLease` / sequential cursor). Used for lazy & admin-triggered
+/// `r0_counts` pruning so closed/out-of-lease/tombstoned leaves never exhaust `MAX_R0_TRACKED_ENTRIES`
+/// without ever resetting the per-leaf derivation cap on any still-signable leaf.
+pub(crate) fn is_r0_leaf_eligible(
+    v: &VaultState,
+    l: &HotLedger,
+    slot_id: ValidatorSlotId,
+    leaf: u32,
+) -> bool {
+    let Some(slot) = v.slot(slot_id) else { return false; };
+    let Some(rec) = l.records.get(usize::from(slot_id.0)) else { return false; };
+    if rec.tombstone || slot.xmss_pk.is_none() || slot.xmss_seed.is_none() {
+        return false;
+    }
+    let b = &v.region_bounds;
+    if rec.is_leaf_used_or_closed(leaf, b) {
+        return false;
+    }
+    let spe = v.policy.preset.slots_per_epoch();
+    if leaf >= b[0].start && leaf < b[0].end {
+        check_epoch_lease(&v.epoch_lease, u64::from(leaf - b[0].start)).is_ok()
+    } else if leaf >= b[1].start && leaf < b[1].end {
+        let slot_num = u64::from(leaf - b[1].start) / 4;
+        check_epoch_lease(&v.epoch_lease, slot_num / spe).is_ok()
+    } else if leaf >= b[2].start && leaf < b[2].end {
+        let non_pop = general_non_pop_leaf(b[2], rec.region_2_gen_next).ok();
+        leaf == rec.region_2_gen_next || Some(leaf) == non_pop
+    } else if leaf >= b[3].start && leaf < b[3].end {
+        leaf == rec.region_3_bid_next
+    } else {
+        false
+    }
+}
 
 /// Single-instance dual-mode (BLS12-381 + `leanXMSS` + VRF) Secure World signing engine.
 pub struct SignerEngine<S: SecureStorage, E: EntropySource, C: MonotonicClock> {
@@ -30,13 +74,18 @@ pub struct SignerEngine<S: SecureStorage, E: EntropySource, C: MonotonicClock> {
     vault: Option<VaultState>,
     ledger: Option<HotLedger>,
     burst: IntraBootBurstGuard,
+    r0_counts: BTreeMap<(ValidatorSlotId, u32), u8>,
 }
 
 impl<S: SecureStorage, E: EntropySource, C: MonotonicClock> SignerEngine<S, E, C> {
     /// Opens the engine from 3-slot `SecureStorage`, recovering cleanly from interrupted
     /// `sdir -> swm -> vault` admin commits (`#197` #4) while failing closed on any consumed trailing state.
     pub fn open(storage: S, entropy: E, clock: C) -> Result<Self, TaError> {
-        let vault_raw = storage.load_slot(StorageSlot::Vault).map_err(|_| TaError::StorageError)?;
+        // M10: Immediately wrap plaintext vault bytes in Zeroizing so early errors still scrub RAM.
+        let vault_raw = storage
+            .load_slot(StorageSlot::Vault)
+            .map_err(|_| TaError::StorageError)?
+            .map(Zeroizing::new);
         let sdir_raw = storage.load_slot(StorageSlot::SlashingDir).map_err(|_| TaError::StorageError)?;
         let swm_raw = storage.load_slot(StorageSlot::SlashingWatermarks).map_err(|_| TaError::StorageError)?;
 
@@ -50,7 +99,7 @@ impl<S: SecureStorage, E: EntropySource, C: MonotonicClock> SignerEngine<S, E, C
                 (None, None)
             }
             Some(vb) => {
-                let v = VaultState::decode_vault(&vb)?;
+                let v = VaultState::decode_vault(vb.as_slice())?;
                 let n = v.slots.len();
                 let sb = sdir_raw.ok_or(TaError::StorageError)?;
                 let (sdir_gvr, sdir_entries) = VaultState::decode_sdir(&sb)?;
@@ -68,10 +117,27 @@ impl<S: SecureStorage, E: EntropySource, C: MonotonicClock> SignerEngine<S, E, C
                 if l.gvr != v.genesis_validators_root || l.records.len() < n {
                     return Err(TaError::StorageError);
                 }
-                // Power-cut recovery (#197 #4): truncate uncommitted trailing swm records ONLY if pristine!
+                // Power-cut recovery (#197 #4 + H5): truncate uncommitted trailing swm records ONLY if
+                // either pristine (interrupted GenerateKey/Import) OR a matching tombstoned BLS-only
+                // placeholder from an interrupted `ImportSlashingInterchange`.
                 if l.records.len() > n {
-                    if !l.records[n..].iter().all(|r| r.is_pristine(&v.region_bounds)) {
+                    if sdir_entries.len() < l.records.len() {
                         return Err(TaError::StorageError);
+                    }
+                    for (i, rec) in l.records.iter().enumerate().skip(n) {
+                        let entry = &sdir_entries[i];
+                        if usize::from(entry.slot_id.0) != i {
+                            return Err(TaError::StorageError);
+                        }
+                        let ok_pristine = rec.is_pristine(&v.region_bounds);
+                        let ok_interchange = rec.is_interchange_placeholder(&v.region_bounds)
+                            && entry.scheme_id == SCHEME_BLS
+                            && entry.xmss_pk.is_none()
+                            && entry.vrf_roots == [None, None]
+                            && entry.bls_pk.is_some_and(|pk| !v.bls_index.contains_key(&pk));
+                        if !ok_pristine && !ok_interchange {
+                            return Err(TaError::StorageError);
+                        }
                     }
                     l.records.truncate(n);
                 }
@@ -79,7 +145,15 @@ impl<S: SecureStorage, E: EntropySource, C: MonotonicClock> SignerEngine<S, E, C
             }
         };
 
-        Ok(Self { storage, entropy, clock, vault, ledger, burst: IntraBootBurstGuard::new() })
+        Ok(Self {
+            storage,
+            entropy,
+            clock,
+            vault,
+            ledger,
+            burst: IntraBootBurstGuard::new(),
+            r0_counts: BTreeMap::new(),
+        })
     }
 
     pub fn is_initialized(&self) -> bool { self.vault.is_some() }
@@ -111,7 +185,7 @@ impl<S: SecureStorage, E: EntropySource, C: MonotonicClock> SignerEngine<S, E, C
         validate_admin_policy(&req.admin_policy).map_err(|_| TaError::PolicyViolation)?;
         validate_policy_config(&req.policy)?;
         validate_region_bounds(&req.region_bounds).map_err(|_| TaError::PolicyViolation)?;
-        if req.epoch_lease.min_epoch > req.epoch_lease.max_epoch { return Err(TaError::LeaseViolation); }
+        validate_epoch_lease(&req.epoch_lease, req.policy.preset.slots_per_epoch())?;
 
         let mut x25519_raw = Zeroizing::new([0u8; 32]);
         self.entropy.fill_random(x25519_raw.as_mut_slice()).map_err(|_| TaError::CryptoError)?;
@@ -133,6 +207,7 @@ impl<S: SecureStorage, E: EntropySource, C: MonotonicClock> SignerEngine<S, E, C
             network_class: req.network_class,
             admin_policy: req.admin_policy.clone(),
             admin_nonce: 0,
+            admin_xmss_last_leaves: vec![None; req.admin_policy.signers.len()],
             import_x25519_sk,
             pq_psk,
             policy: req.policy.clone(),
@@ -168,6 +243,7 @@ impl<S: SecureStorage, E: EntropySource, C: MonotonicClock> SignerEngine<S, E, C
             network_class: v.network_class,
             admin_nonce: v.admin_nonce,
             admin_set_hash: v.admin_set_hash(),
+            admin_xmss_last_leaves: v.admin_xmss_last_leaves.clone(),
             import_x25519_pk: v.import_x25519_sk.public_key(),
             epoch_lease: v.epoch_lease,
             region_bounds: v.region_bounds,
@@ -189,7 +265,7 @@ impl<S: SecureStorage, E: EntropySource, C: MonotonicClock> SignerEngine<S, E, C
     pub fn handle_admin(&mut self, env: &AdminCommandEnvelope) -> Result<tz_signer_wire::AdminResponse, TaError> {
         let v = self.vault.as_mut().ok_or(TaError::NotInitialized)?;
         let l = self.ledger.as_mut().ok_or(TaError::NotInitialized)?;
-        execute_admin(v, l, &mut self.burst, &mut self.storage, &mut self.entropy, env)
+        execute_admin(v, l, &mut self.burst, &mut self.r0_counts, &mut self.storage, &mut self.entropy, env)
     }
 
     pub fn handle_export_public_leaves(&self, req: &ExportLeavesRequest) -> Result<ExportLeavesResponse, TaError> {
@@ -198,12 +274,15 @@ impl<S: SecureStorage, E: EntropySource, C: MonotonicClock> SignerEngine<S, E, C
         execute_export_public_leaves(v, l, req)
     }
 
-    pub fn handle_derive_r0(&self, req: &DeriveR0Request) -> Result<DeriveR0Response, TaError> {
+    pub fn handle_derive_r0(&mut self, req: &DeriveR0Request) -> Result<DeriveR0Response, TaError> {
         let v = self.vault.as_ref().ok_or(TaError::NotInitialized)?;
         let l = self.ledger.as_ref().ok_or(TaError::NotInitialized)?;
         if req.items.is_empty() || req.items.len() > MAX_BATCH_SIZE {
             return Err(TaError::BatchLimitExceeded);
         }
+        let spe = v.policy.preset.slots_per_epoch();
+        let b = &v.region_bounds;
+        let r0_counts = &mut self.r0_counts;
         let results = req.items.iter().map(|item| {
             (|| -> Result<[u8; 16], TaError> {
                 let slot = v.slot(item.slot_id).ok_or(TaError::UnknownValidator)?;
@@ -211,12 +290,47 @@ impl<S: SecureStorage, E: EntropySource, C: MonotonicClock> SignerEngine<S, E, C
                 if rec.tombstone { return Err(TaError::ValidatorDisabled); }
                 if rec.is_dpa_locked() { return Err(TaError::ValidatorLockedDpa); }
                 if slot.xmss_pk.is_none() { return Err(TaError::ValidatorPendingRoot); }
-                if rec.is_leaf_used_or_closed(item.leaf_index, &v.region_bounds) {
+                if rec.is_leaf_used_or_closed(item.leaf_index, b) {
+                    return Err(TaError::LeafReuseViolation);
+                }
+                // C3: Bind CMD_DERIVE_R0 to EpochLease / active sequential cursor.
+                let leaf = item.leaf_index;
+                if leaf >= b[0].start && leaf < b[0].end {
+                    check_epoch_lease(&v.epoch_lease, u64::from(leaf - b[0].start))?;
+                } else if leaf >= b[1].start && leaf < b[1].end {
+                    let slot_num = u64::from(leaf - b[1].start) / 4;
+                    check_epoch_lease(&v.epoch_lease, slot_num / spe)?;
+                } else if leaf >= b[2].start && leaf < b[2].end {
+                    let non_pop = general_non_pop_leaf(b[2], rec.region_2_gen_next).ok();
+                    if leaf != rec.region_2_gen_next && Some(leaf) != non_pop {
+                        return Err(TaError::LeaseViolation);
+                    }
+                } else if leaf >= b[3].start && leaf < b[3].end {
+                    if leaf != rec.region_3_bid_next {
+                        return Err(TaError::LeaseViolation);
+                    }
+                } else {
                     return Err(TaError::LeafReuseViolation);
                 }
                 let seed = slot.xmss_seed.as_ref().ok_or(TaError::InvalidScheme)?;
                 let pp = slot.xmss_public_param.ok_or(TaError::InvalidScheme)?;
-                Ok(xmss::derive_r0_layer0(&pp, seed, item.leaf_index, &item.message))
+                // C3: Enforce bounded per-leaf derivation cap (blocks infinite chosen-message oracle).
+                let key = (item.slot_id, leaf);
+                if let Some(cnt) = r0_counts.get_mut(&key) {
+                    if *cnt >= MAX_DERIVE_R0_PER_LEAF {
+                        return Err(TaError::BurstRateExceeded);
+                    }
+                    *cnt += 1;
+                } else {
+                    if r0_counts.len() >= MAX_R0_TRACKED_ENTRIES {
+                        r0_counts.retain(|&(sid, l_idx), _| is_r0_leaf_eligible(v, l, sid, l_idx));
+                        if r0_counts.len() >= MAX_R0_TRACKED_ENTRIES {
+                            return Err(TaError::BurstRateExceeded);
+                        }
+                    }
+                    r0_counts.insert(key, 1);
+                }
+                Ok(xmss::derive_r0_layer0(&pp, seed, leaf, &item.message))
             })().into()
         }).collect();
         Ok(DeriveR0Response { results })
@@ -232,6 +346,6 @@ impl<S: SecureStorage, E: EntropySource, C: MonotonicClock> SignerEngine<S, E, C
         let v = self.vault.as_ref().ok_or(TaError::NotInitialized)?;
         let l = self.ledger.as_mut().ok_or(TaError::NotInitialized)?;
         let now_ms = self.clock.now_ms();
-        execute_sign_batch(v, l, &mut self.burst, &mut self.storage, req, now_ms)
+        execute_sign_batch(v, l, &mut self.burst, &mut self.r0_counts, &mut self.storage, req, now_ms)
     }
 }

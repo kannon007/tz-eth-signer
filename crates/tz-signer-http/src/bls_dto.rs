@@ -191,13 +191,6 @@ struct SignEnvelopeDto {
     #[serde(default)] payload_attestation_message: Option<VerRawDto>,
     #[serde(default)] proposer_preferences: Option<VerRawDto>,
     #[serde(default)] builder_request_auth: Option<VerRawDto>,
-    #[serde(default, with = "opt_u64")] epoch: Option<u64>,
-}
-
-mod opt_u64 {
-    use super::*;
-    #[derive(Deserialize)] #[serde(transparent)] struct W(#[serde(with = "eth_serde::u64_val")] u64);
-    pub fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> { Ok(Option::<W>::deserialize(d)?.map(|w| w.0)) }
 }
 
 fn de_val<T: for<'de> Deserialize<'de>>(v: serde_json::Value, f: &str) -> Result<T, ApiParseError> {
@@ -269,7 +262,7 @@ pub(crate) fn parse_pq_envelope(body: &[u8]) -> Result<ParsedPqSignRequest, ApiP
         "AGGREGATE_AND_PROOF_V2" => { let (version, d) = parse_agg_v2(req_some(env.aggregate_and_proof, "aggregate_and_proof")?)?; PqDutyPayload::AggregateAndProof { fork_info: req_fi(env.fork_info)?, version, aggregate_and_proof: Box::new(d) } }
         "SYNC_COMMITTEE_CONTRIBUTION_AND_PROOF" => PqDutyPayload::SyncCommitteeContributionAndProof { fork_info: req_fi(env.fork_info)?, contribution_and_proof: Box::new(req_some(env.contribution_and_proof, "contribution_and_proof")?.into()) },
         "EXECUTION_PAYLOAD_BID" | "BUILDER_BID" => { let w = req_some(env.execution_payload_bid, "execution_payload_bid")?; PqDutyPayload::BuilderBid { fork_info: req_fi(env.fork_info)?, version: req_gloas(&w.version, "EXECUTION_PAYLOAD_BID")?, data: Box::new(de_val::<ExecBidGloasDto>(w.data, "data")?.into()) } }
-        "VALIDATOR_REGISTRATION" => PqDutyPayload::ValidatorRegistration { epoch: req_some(env.epoch, "epoch")?, validator_registration: req_some(env.validator_registration, "validator_registration")?.into() },
+        "VALIDATOR_REGISTRATION" => PqDutyPayload::ValidatorRegistration { validator_registration: req_some(env.validator_registration, "validator_registration")?.into() },
         "VOLUNTARY_EXIT" => PqDutyPayload::VoluntaryExit { fork_info: req_fi(env.fork_info)?, voluntary_exit: req_some(env.voluntary_exit, "voluntary_exit")?.into() },
         other => return Err(ApiParseError(format!("unsupported PQ request type: {other}"))),
     };

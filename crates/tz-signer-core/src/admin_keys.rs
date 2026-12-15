@@ -2,6 +2,7 @@
 //! Security (#197 #1): Imported keys NEVER trust unverified `xmss_pk` / `vrf_root` (must be sealed
 //! via `CMD_FINALIZE_TREE` 64-chunk MACs) and NEVER un-tombstone a previously disabled live key.
 
+use subtle::ConstantTimeEq;
 use tz_signer_wire::{
     KeyImportSecret, TaError, ValidatorPubkeyInfo, ValidatorSlotId, MAX_VALIDATOR_SLOTS,
     SCHEME_BLS, SCHEME_DUAL_BLS_XMSS, SCHEME_LEAN_XMSS,
@@ -32,6 +33,9 @@ pub(crate) fn stage_generate_key<E: EntropySource>(
         entropy.fill_random(ikm.as_mut_slice()).map_err(|_| TaError::CryptoError)?;
         let sk = BlsSecretKey::key_gen(ikm.as_slice()).map_err(|_| TaError::CryptoError)?;
         let pk = sk.public_key().map_err(|_| TaError::CryptoError)?;
+        if vault.bls_index.contains_key(&pk) {
+            return Err(TaError::PolicyViolation);
+        }
         (Some(sk), Some(pk))
     } else {
         (None, None)
@@ -41,7 +45,16 @@ pub(crate) fn stage_generate_key<E: EntropySource>(
         let mut seed = Zeroizing::new([0u8; 32]);
         entropy.fill_random(seed.as_mut_slice()).map_err(|_| TaError::CryptoError)?;
         let pp = xmss::public_param(&xmss::scheme_seed(&seed));
+        if vault.slots.iter().any(|s| {
+            s.xmss_seed.as_ref().is_some_and(|ex| bool::from(ex.ct_eq(seed.as_slice())))
+                || s.xmss_public_param.is_some_and(|ex_pp| bool::from(ex_pp.ct_eq(&pp)))
+        }) {
+            return Err(TaError::PolicyViolation);
+        }
         let pk = inline_finalize_top.then(|| xmss::compute_public_key_inline(&seed));
+        if pk.is_some_and(|xpk| vault.xmss_index.contains_key(&xpk)) {
+            return Err(TaError::PolicyViolation);
+        }
         (Some(seed), Some(pp), pk)
     } else {
         (None, None, None)
@@ -87,9 +100,18 @@ pub(crate) fn stage_import_key(
     };
 
     // Never trust unverified `secret.xmss_pk` or `secret.vrf_root`; TA seals authentic roots via CMD_FINALIZE_TREE.
+    // C1: Strictly deduplicate `xmss_seed` AND `xmss_public_param` across ALL existing slots to prevent
+    // cross-slot XMSS leaf reuse and reboot `rebuild_indices()` bricking.
     let (xmss_seed, xmss_public_param) = if want_xmss {
         let seed = Zeroizing::new(secret.xmss_seed.ok_or(TaError::InvalidScheme)?);
         let pp = xmss::public_param(&xmss::scheme_seed(&seed));
+        for existing in &vault.slots {
+            if existing.xmss_seed.as_ref().is_some_and(|ex| bool::from(ex.ct_eq(seed.as_slice())))
+                || existing.xmss_public_param.is_some_and(|ex_pp| bool::from(ex_pp.ct_eq(&pp)))
+            {
+                return Err(TaError::PolicyViolation);
+            }
+        }
         (Some(seed), Some(pp))
     } else {
         (None, None)

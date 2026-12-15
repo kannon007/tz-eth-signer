@@ -10,8 +10,9 @@ use tz_signer_core::{EntropySource, MonotonicClock, SecureStorage, SignerEngine}
 use tz_signer_wire::{
     decode_frame, encode_frame, TaError, TaResult, CMD_ADMIN, CMD_DERIVE_R0,
     CMD_EXPORT_PUBLIC_LEAVES, CMD_FINALIZE_TREE, CMD_GET_PUBKEYS, CMD_GET_STATUS, CMD_INIT,
-    CMD_SIGN_BATCH, TZ_SIGNER_TA_UUID,
+    CMD_SIGN_BATCH, MAX_WIRE_MESSAGE_SIZE, TZ_SIGNER_TA_UUID,
 };
+use zeroize::Zeroizing;
 
 /// Canonical OP-TEE Trusted Application UUID for `tz-signer-ta`.
 pub const DEFAULT_TA_UUID: &str = TZ_SIGNER_TA_UUID;
@@ -32,6 +33,14 @@ pub trait TeeTransport: Send + Sync {
     fn invoke(&self, cmd_id: u32, input_frame: &[u8]) -> Result<Vec<u8>, TeeError>;
 }
 
+/// Returns `true` ONLY for strictly read-only SMC commands safe to retry on `ShortBuffer`.
+pub const fn is_read_only_cmd(cmd_id: u32) -> bool {
+    matches!(
+        cmd_id,
+        CMD_GET_STATUS | CMD_GET_PUBKEYS | CMD_EXPORT_PUBLIC_LEAVES | CMD_DERIVE_R0
+    )
+}
+
 /// Output buffer capacity per canonical V4 SMC command (generously sized to prevent
 /// `TEE_ERROR_SHORT_BUFFER` on worst-case 64-item XMSS batches, 4,096-slot pubkey lists,
 /// 1,024-leaf VRF exports, and encrypted backups).
@@ -39,7 +48,7 @@ pub const fn output_capacity_for_cmd(cmd_id: u32) -> usize {
     match cmd_id {
         CMD_INIT => 8 * 1024,
         CMD_GET_STATUS => 32 * 1024,
-        CMD_GET_PUBKEYS => 512 * 1024,
+        CMD_GET_PUBKEYS => MAX_WIRE_MESSAGE_SIZE,
         CMD_ADMIN => 1024 * 1024,
         CMD_EXPORT_PUBLIC_LEAVES => 64 * 1024,
         CMD_DERIVE_R0 => 16 * 1024,
@@ -49,7 +58,7 @@ pub const fn output_capacity_for_cmd(cmd_id: u32) -> usize {
     }
 }
 
-/// Encodes `req` into a canonical `TZV4` frame, invokes `cmd_id`, and decodes `TaResult<Resp>`.
+/// Encodes `req` into a canonical `TZV4` frame (zeroized on drop), invokes `cmd_id`, and decodes `TaResult<Resp>`.
 pub fn invoke_ta_typed<Req, Resp>(
     transport: &dyn TeeTransport,
     cmd_id: u32,
@@ -59,8 +68,10 @@ where
     Req: Serialize,
     Resp: DeserializeOwned,
 {
-    let frame = encode_frame(req).map_err(|e| TeeError(format!("wire encode failed: {e}")))?;
-    let raw = transport.invoke(cmd_id, &frame)?;
+    let frame = Zeroizing::new(
+        encode_frame(req).map_err(|e| TeeError(format!("wire encode failed: {e}")))?,
+    );
+    let raw = transport.invoke(cmd_id, frame.as_slice())?;
     decode_ta_result(&raw)
 }
 
@@ -110,7 +121,7 @@ where
     }
 
     pub fn with_engine<R>(&self, f: impl FnOnce(&mut SignerEngine<S, E, C>) -> R) -> R {
-        let mut guard = self.engine.lock().expect("in-process engine mutex poisoned");
+        let mut guard = self.engine.lock().unwrap_or_else(|e| e.into_inner());
         f(&mut guard)
     }
 }
@@ -135,14 +146,16 @@ where
 /// Session resilience:
 /// - Holds `Mutex<Option<Session>>` and drops the session on fatal TEEC errors (`TargetDead`,
 ///   `Communication`, `BadState`, `ItemNotFound`) so the next call reconnects cleanly.
-/// - NEVER blindly retries the failed command (prevents replaying non-idempotent mutations).
+/// - Grows & retries on `ShortBuffer` ONLY for strictly read-only commands (up to 2 MiB);
+///   NEVER retries mutating commands.
 #[cfg(all(target_os = "linux", feature = "optee"))]
 pub mod optee {
     use std::sync::Mutex;
 
     use optee_teec::{Context, ErrorKind, Operation, ParamNone, ParamTmpRef, Session, Uuid};
+    use tz_signer_wire::MAX_WIRE_MESSAGE_SIZE;
 
-    use super::{output_capacity_for_cmd, TeeError, TeeTransport, DEFAULT_TA_UUID};
+    use super::{is_read_only_cmd, output_capacity_for_cmd, TeeError, TeeTransport, DEFAULT_TA_UUID};
 
     pub struct OpteeTransport {
         ta_uuid: String,
@@ -195,28 +208,49 @@ pub mod optee {
                 .as_mut()
                 .ok_or_else(|| TeeError("OP-TEE session unavailable".to_string()))?;
 
-            let mut out_buf = vec![0u8; output_capacity_for_cmd(cmd_id)];
-            let p0 = ParamTmpRef::new_input(input_frame);
-            let p1 = ParamTmpRef::new_output(&mut out_buf);
-            let mut op = Operation::new(0, p0, p1, ParamNone, ParamNone);
+            let mut cap = output_capacity_for_cmd(cmd_id);
+            loop {
+                let mut out_buf = vec![0u8; cap];
+                let p0 = ParamTmpRef::new_input(input_frame);
+                let p1 = ParamTmpRef::new_output(&mut out_buf);
+                let mut op = Operation::new(0, p0, p1, ParamNone, ParamNone);
 
-            if let Err(e) = session.invoke_command(cmd_id, &mut op) {
-                if Self::is_session_fatal(e.kind()) {
-                    *guard = None;
+                match session.invoke_command(cmd_id, &mut op) {
+                    Ok(()) => {
+                        let updated_len = op.parameters().1.updated_size();
+                        if updated_len > out_buf.len() {
+                            return Err(TeeError(format!(
+                                "TA updated_size {updated_len} exceeds capacity {}",
+                                out_buf.len()
+                            )));
+                        }
+                        out_buf.truncate(updated_len);
+                        return Ok(out_buf);
+                    }
+                    Err(e)
+                        if e.kind() == ErrorKind::ShortBuffer
+                            && is_read_only_cmd(cmd_id)
+                            && cap < MAX_WIRE_MESSAGE_SIZE =>
+                    {
+                        let needed = op.parameters().1.updated_size();
+                        let next_cap = needed.max(cap.saturating_mul(2)).min(MAX_WIRE_MESSAGE_SIZE);
+                        if next_cap <= cap {
+                            return Err(TeeError(format!(
+                                "TEEC_InvokeCommand(0x{cmd_id:04x}) ShortBuffer exceeds 2 MiB: {e}"
+                            )));
+                        }
+                        cap = next_cap;
+                    }
+                    Err(e) => {
+                        if Self::is_session_fatal(e.kind()) {
+                            *guard = None;
+                        }
+                        return Err(TeeError(format!(
+                            "TEEC_InvokeCommand(0x{cmd_id:04x}) failed: {e}"
+                        )));
+                    }
                 }
-                return Err(TeeError(format!(
-                    "TEEC_InvokeCommand(0x{cmd_id:04x}) failed: {e}"
-                )));
             }
-            let updated_len = op.parameters().1.updated_size();
-            if updated_len > out_buf.len() {
-                return Err(TeeError(format!(
-                    "TA updated_size {updated_len} exceeds capacity {}",
-                    out_buf.len()
-                )));
-            }
-            out_buf.truncate(updated_len);
-            Ok(out_buf)
         }
     }
 }

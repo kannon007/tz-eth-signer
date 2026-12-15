@@ -1,12 +1,15 @@
 //! Pluggable PQ Consensus Fork Adapters (`PqGasper8530` / `PqOrbit`), BLS/PQ Policy Guard,
 //! `EpochLease` checker, and intra-boot `CNTPCT_EL0` slot-advancement burst limiter (Invariant I3).
 
-use alloc::collections::BTreeMap;
 use subtle::ConstantTimeEq;
 use tz_signer_wire::{
     AggregateAndProofV2Data, Bytes20, Bytes48, EpochLease, ForkName, LeafRegionBounds,
     LeafRegionId, PolicyConfig, PqConsensusMode, PqDutyPayload, Root, SigningPayload, TaError,
-    ValidatorSlotId,
+};
+
+pub use crate::fork::burst::{
+    IntraBootBurstGuard, BOOT_SLOT_ALLOWANCE, INITIAL_ONBOARDING_EPOCHS, MS_PER_ADVANCED_SLOT,
+    MS_PER_SEQ_DUTY, SEQ_DUTY_BURST_ALLOWANCE,
 };
 
 use crate::fork::ssz_root::{
@@ -28,10 +31,12 @@ pub struct PqDutyMapping {
     pub region: LeafRegionId,
     pub leaf_index: u32,
     pub epoch: u64,
-    /// Monotonic burst slot (for attestations: `max(att.slot, target_epoch * spe)` to prevent slot=0 bypass).
+    /// Verified consensus slot for burst guard (strictly consistent with `epoch` and `EpochLease`).
     pub slot: u64,
     /// Optional FFG `(source_epoch, target_epoch)` checked against shared 24B surround-vote watermarks.
     pub ffg_attestation: Option<(u64, u64)>,
+    /// Optional block proposal slot checked against shared `rec.bls.highest_block_slot` (H6).
+    pub block_slot: Option<u64>,
 }
 
 #[inline]
@@ -89,8 +94,91 @@ pub fn check_payload_policy(
         SigningPayload::ProposerPreferences { data, .. } => {
             check_fee_and_gas(policy, &data.fee_recipient, data.target_gas_limit)
         }
+        SigningPayload::BuilderRequestAuth { .. } => {
+            if !policy.allow_builder_request_auth { Err(TaError::PolicyViolation) } else { Ok(()) }
+        }
         _ => Ok(()),
     }
+}
+
+/// Validates slot/epoch consistency on BLS payloads and returns `(slot, epoch)` to enforce against
+/// `EpochLease` and `IntraBootBurstGuard` (`None` only for timeless `Deposit` or `ValidatorRegistration` without `genesis_time`).
+pub fn bls_payload_lease_slot(
+    payload: &SigningPayload,
+    policy: &PolicyConfig,
+    spe: u64,
+) -> Result<Option<(u64, u64)>, TaError> {
+    match payload {
+        SigningPayload::AggregationSlot { slot, .. } => Ok(Some((*slot, *slot / spe))),
+        SigningPayload::AggregateAndProof { aggregate_and_proof: aap, .. } => {
+            let d = &aap.aggregate.data;
+            if d.slot / spe != d.target.epoch { return Err(TaError::PolicyViolation); }
+            Ok(Some((d.slot, d.target.epoch)))
+        }
+        SigningPayload::AggregateAndProofV2 { aggregate_and_proof, .. } => {
+            let d = match aggregate_and_proof.as_ref() {
+                AggregateAndProofV2Data::Phase0(aap) => &aap.aggregate.data,
+                AggregateAndProofV2Data::Electra(aap) => &aap.aggregate.data,
+            };
+            if d.slot / spe != d.target.epoch { return Err(TaError::PolicyViolation); }
+            Ok(Some((d.slot, d.target.epoch)))
+        }
+        SigningPayload::Attestation { attestation, .. } => {
+            if attestation.slot / spe != attestation.target.epoch { return Err(TaError::PolicyViolation); }
+            Ok(Some((attestation.slot, attestation.target.epoch)))
+        }
+        SigningPayload::Block { block, .. } => Ok(Some((block.slot, block.slot / spe))),
+        SigningPayload::BlockV2 { block, .. } => {
+            let s = block.slot();
+            Ok(Some((s, s / spe)))
+        }
+        SigningPayload::RandaoReveal { epoch, .. } => Ok(Some((epoch.saturating_mul(spe), *epoch))),
+        SigningPayload::VoluntaryExit { voluntary_exit, .. } => {
+            Ok(Some((voluntary_exit.epoch.saturating_mul(spe), voluntary_exit.epoch)))
+        }
+        SigningPayload::SyncCommitteeMessage { sync_committee_message, .. } => {
+            let s = sync_committee_message.slot;
+            Ok(Some((s, s / spe)))
+        }
+        SigningPayload::SyncCommitteeSelectionProof { sync_aggregator_selection_data, .. } => {
+            let s = sync_aggregator_selection_data.slot;
+            Ok(Some((s, s / spe)))
+        }
+        SigningPayload::SyncCommitteeContributionAndProof { contribution_and_proof, .. } => {
+            let s = contribution_and_proof.contribution.slot;
+            Ok(Some((s, s / spe)))
+        }
+        SigningPayload::ExecutionPayloadBid { data, .. } => Ok(Some((data.slot, data.slot / spe))),
+        SigningPayload::ExecutionPayloadEnvelope { data, .. } => {
+            let s = data.payload.slot_number;
+            Ok(Some((s, s / spe)))
+        }
+        SigningPayload::PayloadAttestationMessage { data, .. } => Ok(Some((data.slot, data.slot / spe))),
+        SigningPayload::ProposerPreferences { data, .. } => {
+            let s = data.proposal_slot;
+            Ok(Some((s, s / spe)))
+        }
+        SigningPayload::BuilderRequestAuth { data, .. } => Ok(Some((data.slot, data.slot / spe))),
+        SigningPayload::ValidatorRegistration { validator_registration: vr } => {
+            if let Some(gt) = policy.genesis_time {
+                let elapsed = vr.timestamp.checked_sub(gt).ok_or(TaError::LeaseViolation)?;
+                let slot = elapsed / policy.preset.seconds_per_slot();
+                Ok(Some((slot, slot / spe)))
+            } else {
+                Ok(None)
+            }
+        }
+        SigningPayload::Deposit { .. } => Ok(None),
+    }
+}
+
+/// Returns only the lease epoch for a BLS payload (delegates to `bls_payload_lease_slot`).
+pub fn bls_payload_lease_epoch(
+    payload: &SigningPayload,
+    policy: &PolicyConfig,
+    spe: u64,
+) -> Result<Option<u64>, TaError> {
+    Ok(bls_payload_lease_slot(payload, policy, spe)?.map(|(_, ep)| ep))
 }
 
 /// Maps a structured Post-Quantum `PqDutyPayload` to its in-TA SSZ signing root, `LeafRegionId`,
@@ -122,6 +210,9 @@ pub fn map_pq_duty(
             if src > tgt || (src == tgt && tgt > 0) {
                 return Err(TaError::SlashingViolation);
             }
+            if attestation.slot / spe != tgt {
+                return Err(TaError::PolicyViolation);
+            }
             let fv = compute_fork_version(&fork_info.fork, tgt);
             let domain = compute_domain(DOMAIN_BEACON_ATTESTER, fv, fork_info.genesis_validators_root);
             let obj_root = hash_tree_root_attestation_data(attestation).map_err(|_| TaError::InvalidFrame)?;
@@ -131,15 +222,14 @@ pub fn map_pq_duty(
                 .checked_add(u32::try_from(tgt).map_err(|_| TaError::PolicyViolation)?)
                 .filter(|&l| l < b.end)
                 .ok_or(TaError::PolicyViolation)?;
-            // Prevent slot=0 burst bypass when signing high target_epoch attestations (#197 #3).
-            let burst_slot = attestation.slot.max(tgt.saturating_mul(spe));
             Ok(PqDutyMapping {
                 signing_root: compute_signing_root(obj_root, domain),
                 region: LeafRegionId::Attestation,
                 leaf_index,
                 epoch: tgt,
-                slot: burst_slot,
+                slot: attestation.slot,
                 ffg_attestation: Some((src, tgt)),
+                block_slot: None,
             })
         }
         PqDutyPayload::BlockProposal { fork_info, header } => {
@@ -153,6 +243,7 @@ pub fn map_pq_duty(
                 epoch,
                 slot: header.slot,
                 ffg_attestation: None,
+                block_slot: Some(header.slot),
             })
         }
         PqDutyPayload::SyncCommittee { fork_info, data } => {
@@ -165,6 +256,7 @@ pub fn map_pq_duty(
                 epoch,
                 slot: data.slot,
                 ffg_attestation: None,
+                block_slot: None,
             })
         }
         PqDutyPayload::AggregateAndProof { fork_info, version, aggregate_and_proof } => {
@@ -180,6 +272,9 @@ pub fn map_pq_duty(
                 }
                 _ => return Err(TaError::InvalidFrame),
             };
+            if slot / spe != epoch {
+                return Err(TaError::PolicyViolation);
+            }
             let domain = compute_domain(DOMAIN_AGGREGATE_AND_PROOF, compute_fork_version(&fork_info.fork, epoch), fork_info.genesis_validators_root);
             Ok(PqDutyMapping {
                 signing_root: compute_signing_root(obj_root, domain),
@@ -188,6 +283,7 @@ pub fn map_pq_duty(
                 epoch,
                 slot,
                 ffg_attestation: None,
+                block_slot: None,
             })
         }
         PqDutyPayload::SyncCommitteeContributionAndProof { fork_info, contribution_and_proof } => {
@@ -202,6 +298,7 @@ pub fn map_pq_duty(
                 epoch,
                 slot,
                 ffg_attestation: None,
+                block_slot: None,
             })
         }
         PqDutyPayload::BuilderBid { fork_info, version, data } => {
@@ -218,20 +315,27 @@ pub fn map_pq_duty(
                 epoch,
                 slot: data.slot,
                 ffg_attestation: None,
+                block_slot: None,
             })
         }
-        PqDutyPayload::ValidatorRegistration { epoch, validator_registration: vr } => {
-            if bls_pubkey.is_some_and(|bpk| !bool::from(vr.pubkey.ct_eq(bpk))) { return Err(TaError::PolicyViolation); }
+        PqDutyPayload::ValidatorRegistration { validator_registration: vr } => {
+            let bpk = bls_pubkey.ok_or(TaError::PolicyViolation)?;
+            if !bool::from(vr.pubkey.ct_eq(bpk)) { return Err(TaError::PolicyViolation); }
             check_fee_and_gas(policy, &vr.fee_recipient, vr.gas_limit)?;
+            let gt = policy.genesis_time.ok_or(TaError::PolicyViolation)?;
+            let elapsed = vr.timestamp.checked_sub(gt).ok_or(TaError::LeaseViolation)?;
+            let slot = elapsed / ctx.preset.seconds_per_slot();
+            let epoch = slot / spe;
             let domain = compute_domain(DOMAIN_APPLICATION_BUILDER, ctx.genesis_fork_version, ZERO_ROOT);
             let obj_root = hash_tree_root_validator_registration(vr).map_err(|_| TaError::InvalidFrame)?;
             Ok(PqDutyMapping {
                 signing_root: compute_signing_root(obj_root, domain),
                 region: LeafRegionId::General,
                 leaf_index: general_non_pop_leaf(bounds[2], gen_next)?,
-                epoch: *epoch,
-                slot: epoch.saturating_mul(spe),
+                epoch,
+                slot,
                 ffg_attestation: None,
+                block_slot: None,
             })
         }
         PqDutyPayload::VoluntaryExit { fork_info, voluntary_exit } => {
@@ -247,6 +351,7 @@ pub fn map_pq_duty(
                 epoch,
                 slot: epoch.saturating_mul(spe),
                 ffg_attestation: None,
+                block_slot: None,
             })
         }
     }
@@ -261,35 +366,4 @@ fn slot_duty_leaf(b: LeafRegionBounds, slot: u64, stride: u64, sub: u64) -> Resu
 pub fn general_non_pop_leaf(b: LeafRegionBounds, gen_next: u32) -> Result<u32, TaError> {
     let leaf = gen_next.max(b.start.checked_add(1).ok_or(TaError::LeafReuseViolation)?);
     if leaf >= b.end { Err(TaError::LeafReuseViolation) } else { Ok(leaf) }
-}
-
-#[derive(Debug, Default, Clone)]
-pub struct IntraBootBurstGuard {
-    per_slot: BTreeMap<ValidatorSlotId, (u64, u64, u64)>, // (anchor_slot, highest_slot, anchor_ms)
-}
-
-pub const MS_PER_ADVANCED_SLOT: u64 = 10_000;
-pub const BOOT_SLOT_ALLOWANCE: u64 = 4;
-
-impl IntraBootBurstGuard {
-    pub fn new() -> Self { Self::default() }
-
-    pub fn check(&self, slot_id: ValidatorSlotId, slot: u64, now_ms: u64) -> Result<(), TaError> {
-        let Some(&(anchor_slot, highest_slot, anchor_ms)) = self.per_slot.get(&slot_id) else {
-            return Ok(());
-        };
-        if slot <= highest_slot { return Ok(()); }
-        let max_adv = BOOT_SLOT_ALLOWANCE.saturating_add(now_ms.saturating_sub(anchor_ms) / MS_PER_ADVANCED_SLOT);
-        if slot.saturating_sub(anchor_slot) > max_adv { Err(TaError::BurstRateExceeded) } else { Ok(()) }
-    }
-
-    pub fn commit(&mut self, slot_id: ValidatorSlotId, slot: u64, now_ms: u64) {
-        self.per_slot
-            .entry(slot_id)
-            .and_modify(|(_, highest, _)| { if slot > *highest { *highest = slot; } })
-            .or_insert((slot, slot, now_ms));
-    }
-
-    pub fn reset_slot(&mut self, slot_id: ValidatorSlotId) { self.per_slot.remove(&slot_id); }
-    pub fn clear_all(&mut self) { self.per_slot.clear(); }
 }

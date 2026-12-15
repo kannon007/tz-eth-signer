@@ -1,6 +1,7 @@
 //! Shared Invariant I5 `leanXMSS` Witness Verification + Signing Helpers and
 //! Admin-Authorized Ceremonial Signing (`SignEip8483Pop`, `SignPreSignedExit`).
 
+use alloc::collections::BTreeMap;
 use subtle::ConstantTimeEq;
 use tz_signer_wire::{
     AdminResponse, Bytes32, ForkInfo, LeafRegionId, TaError, ValidatorSlotId, VoluntaryExit,
@@ -15,7 +16,7 @@ use crate::fork::ssz_root::{
     compute_domain, compute_fork_version, compute_signing_root, hash_tree_root_voluntary_exit,
     DOMAIN_VOLUNTARY_EXIT,
 };
-use crate::ledger::storage::{SecureStorage, StorageSlot};
+use crate::ledger::storage::SecureStorage;
 use crate::ledger::xmss_region::{HotLedger, SlotLedgerRecord};
 use crate::vault::VaultState;
 
@@ -62,8 +63,14 @@ pub(crate) fn verify_xmss_witness_and_resolve(
     }
 
     // 4. Resolve and validate randomizer codeword (only reached after valid top_sig + bottom_path).
-    xmss::resolve_layer0_randomizer(&pp, xmss_seed, leaf_index, signing_root, c_offset)
-        .map_err(|_| (TaError::InvalidWitness, false))
+    // C3: Failed codeword after bottom_path has already touched `xmss_seed` MUST trip a persistent DPA strike!
+    match xmss::resolve_layer0_randomizer(&pp, xmss_seed, leaf_index, signing_root, c_offset) {
+        Ok(ok) => Ok(ok),
+        Err(_) => {
+            rec.record_witness_failure();
+            Err((TaError::InvalidWitness, true))
+        }
+    }
 }
 
 /// Computes WOTS+C chains, assembles full 2,404B `leanXMSS` signature, and self-verifies before release.
@@ -90,6 +97,7 @@ pub(crate) fn sign_and_self_verify_xmss(
 pub(crate) fn exec_sign_eip8483_pop<S: SecureStorage>(
     vault: &mut VaultState,
     ledger: &mut HotLedger,
+    r0_counts: &mut BTreeMap<(ValidatorSlotId, u32), u8>,
     storage: &mut S,
     staged_vault: VaultState,
     mut staged_ledger: HotLedger,
@@ -122,10 +130,11 @@ pub(crate) fn exec_sign_eip8483_pop<S: SecureStorage>(
         Ok(ok) => ok,
         Err((e, strike)) => {
             if strike {
-                let updated = *rec;
-                let swm = staged_ledger.encode();
-                storage.commit_slot(StorageSlot::SlashingWatermarks, &swm).map_err(|_| TaError::StorageError)?;
-                ledger.records[idx] = updated;
+                // M13: Commit BOTH DPA strike AND consumed admin_nonce/admin_xmss_last_leaves
+                // so a single bad admin envelope cannot be replayed 3x!
+                commit_staged(&staged_vault, &staged_ledger, storage, false, true)?;
+                *vault = staged_vault;
+                *ledger = staged_ledger;
             }
             return Err(e);
         }
@@ -136,6 +145,7 @@ pub(crate) fn exec_sign_eip8483_pop<S: SecureStorage>(
     commit_staged(&staged_vault, &staged_ledger, storage, false, true)?;
     *vault = staged_vault;
     *ledger = staged_ledger;
+    r0_counts.remove(&(slot_id, leaf_index));
 
     let slot_ref = vault.slot(slot_id).unwrap();
     let full_xmss = sign_and_self_verify_xmss(
@@ -158,6 +168,7 @@ pub(crate) fn exec_sign_eip8483_pop<S: SecureStorage>(
 pub(crate) fn exec_sign_presigned_exit<S: SecureStorage>(
     vault: &mut VaultState,
     ledger: &mut HotLedger,
+    r0_counts: &mut BTreeMap<(ValidatorSlotId, u32), u8>,
     storage: &mut S,
     staged_vault: VaultState,
     mut staged_ledger: HotLedger,
@@ -195,10 +206,10 @@ pub(crate) fn exec_sign_presigned_exit<S: SecureStorage>(
             Ok(ok) => ok,
             Err((e, strike)) => {
                 if strike {
-                    let updated = *rec;
-                    let swm = staged_ledger.encode();
-                    storage.commit_slot(StorageSlot::SlashingWatermarks, &swm).map_err(|_| TaError::StorageError)?;
-                    ledger.records[idx] = updated;
+                    // M13: Persist BOTH DPA strike AND consumed admin_nonce/admin_xmss_last_leaves.
+                    commit_staged(&staged_vault, &staged_ledger, storage, false, true)?;
+                    *vault = staged_vault;
+                    *ledger = staged_ledger;
                 }
                 return Err(e);
             }
@@ -212,6 +223,9 @@ pub(crate) fn exec_sign_presigned_exit<S: SecureStorage>(
     commit_staged(&staged_vault, &staged_ledger, storage, false, dirty_swm)?;
     *vault = staged_vault;
     if dirty_swm { *ledger = staged_ledger; }
+    if let Some((_, leaf_index, _, _, _)) = &xmss_plan {
+        r0_counts.remove(&(slot_id, *leaf_index));
+    }
 
     let slot_ref = vault.slot(slot_id).unwrap();
     let bls_signature = match &slot_ref.bls_sk {

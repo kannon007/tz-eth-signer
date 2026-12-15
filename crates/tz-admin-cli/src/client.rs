@@ -1,9 +1,10 @@
-//! `ureq` + `rustls` mTLS HTTP client transport, optional direct `/dev/tee0` OP-TEE transport,
-//! safe secret input loading (`env:`, `file:`, `@`, stdin — NEVER raw CLI argv), and atomic 0600 writes.
+//! `ureq` + `rustls` mTLS HTTP client transport (zero redirects), optional direct `/dev/tee0`
+//! OP-TEE transport, safe in-place-zeroized secret loading, and `O_EXCL` + parent-dir `fsync` atomic 0600 writes.
 
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{BufReader, Cursor, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,6 +16,8 @@ use tz_signer_wire::{
     CMD_EXPORT_PUBLIC_LEAVES, CMD_FINALIZE_TREE, CMD_GET_PUBKEYS, CMD_GET_STATUS, CMD_INIT,
 };
 use zeroize::Zeroizing;
+
+static PRIVATE_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Default)]
 pub struct TlsClientPaths {
@@ -33,6 +36,7 @@ impl UreqAdminTransport {
     pub fn new(base_url: &str, tls: &TlsClientPaths) -> Result<Self, String> {
         let base_url = base_url.trim().trim_end_matches('/').to_string();
         let mut builder = ureq::AgentBuilder::new()
+            .redirects(0)
             .timeout_connect(Duration::from_secs(15))
             .timeout(Duration::from_secs(120));
         if base_url.starts_with("https://") {
@@ -136,10 +140,17 @@ pub fn build_rustls_client_config(tls: &TlsClientPaths) -> Result<Arc<ClientConf
     Ok(Arc::new(cfg))
 }
 
+/// Extracts the file path if a secret source spec uses `file:<PATH>` or `@<PATH>`.
+pub fn secret_source_file_path(spec: &str) -> Option<PathBuf> {
+    spec.strip_prefix("file:")
+        .or_else(|| spec.strip_prefix('@'))
+        .map(PathBuf::from)
+}
+
 /// Reads secret text ONLY from `env:<VAR>`, `file:<PATH>`, `@<PATH>`, or `-`/`stdin`
-/// (refuses raw secrets passed directly on argv so `ps` / shell history never capture keys).
+/// and trims trailing newlines in-place inside `Zeroizing<String>` (zero unzeroized heap copies).
 pub fn load_secret_string(spec: &str, label: &str) -> Result<Zeroizing<String>, String> {
-    let raw = if let Some(var) = spec.strip_prefix("env:") {
+    let mut raw = Zeroizing::new(if let Some(var) = spec.strip_prefix("env:") {
         std::env::var(var).map_err(|_| format!("{label}: env var '{var}' not set"))?
     } else if let Some(path) = spec.strip_prefix("file:").or_else(|| spec.strip_prefix('@')) {
         fs::read_to_string(path).map_err(|e| format!("{label}: read '{path}': {e}"))?
@@ -151,8 +162,11 @@ pub fn load_secret_string(spec: &str, label: &str) -> Result<Zeroizing<String>, 
         return Err(format!(
             "{label}: raw secrets on CLI argv are forbidden; use env:<VAR>, file:<PATH>, @<PATH>, or -"
         ));
-    };
-    Ok(Zeroizing::new(raw.trim_end_matches(&['\r', '\n'][..]).to_string()))
+    });
+    while raw.ends_with(['\r', '\n']) {
+        raw.pop();
+    }
+    Ok(raw)
 }
 
 pub fn load_secret_hex32(spec: &str, label: &str) -> Result<Zeroizing<[u8; 32]>, String> {
@@ -166,45 +180,77 @@ pub fn load_secret_hex32(spec: &str, label: &str) -> Result<Zeroizing<[u8; 32]>,
     Ok(out)
 }
 
-/// Atomically writes sensitive files with `0600` permissions on Unix.
+struct TempFileGuard {
+    path: Option<PathBuf>,
+}
+impl TempFileGuard {
+    fn new(path: PathBuf) -> Self { Self { path: Some(path) } }
+    fn disarm(&mut self) { self.path = None; }
+}
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if let Some(p) = self.path.take() {
+            let _ = fs::remove_file(p);
+        }
+    }
+}
+
+#[cfg(unix)]
+fn fsync_parent_dir(path: &Path) -> std::io::Result<()> {
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    fs::File::open(parent)?.sync_all()
+}
+
+#[cfg(not(unix))]
+fn fsync_parent_dir(_path: &Path) -> std::io::Result<()> { Ok(()) }
+
+fn atomic_replace(tmp: &Path, dst: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        for attempt in 0..5u8 {
+            match fs::rename(tmp, dst) {
+                Ok(()) => return Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && attempt < 4 => {
+                    std::thread::sleep(Duration::from_millis(10 * u64::from(attempt + 1)));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    fs::rename(tmp, dst)?;
+    fsync_parent_dir(dst)
+}
+
+/// Atomically writes sensitive files with `O_EXCL` + random temp suffix + mode `0600` on Unix +
+/// RAII temp cleanup + parent-dir `fsync` (and non-destructive atomic replace on Windows).
 pub fn write_private_file_atomic(path: &Path, data: &[u8]) -> Result<(), String> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent).map_err(|e| format!("mkdir '{}': {e}", parent.display()))?;
     }
-    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
+    let mut rnd = [0u8; 8];
+    getrandom::getrandom(&mut rnd).map_err(|e| format!("CSPRNG failed: {e}"))?;
+    let seq = PRIVATE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let base = path.file_name().and_then(|n| n.to_str()).unwrap_or("secret");
+    let tmp = path.with_file_name(format!("{base}.tmp.{}.{seq}.{}", std::process::id(), hex::encode(rnd)));
+    let mut guard = TempFileGuard::new(tmp.clone());
     {
-        let mut f = create_private_file(&tmp)?;
+        let mut f = create_private_file_excl(&tmp)?;
         f.write_all(data).map_err(|e| format!("write '{}': {e}", tmp.display()))?;
         f.sync_all().map_err(|e| format!("fsync '{}': {e}", tmp.display()))?;
     }
-    if let Err(e) = fs::rename(&tmp, path) {
-        #[cfg(windows)]
-        {
-            let _ = fs::remove_file(path);
-            if fs::rename(&tmp, path).is_ok() {
-                return Ok(());
-            }
-        }
-        let _ = fs::remove_file(&tmp);
-        return Err(format!("rename '{}' -> '{}': {e}", tmp.display(), path.display()));
-    }
+    atomic_replace(&tmp, path)
+        .map_err(|e| format!("rename '{}' -> '{}': {e}", tmp.display(), path.display()))?;
+    guard.disarm();
     Ok(())
 }
 
-fn create_private_file(path: &Path) -> Result<File, String> {
+fn create_private_file_excl(path: &Path) -> Result<File, String> {
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(path)
-            .map_err(|e| format!("create '{}': {e}", path.display()))
+        opts.mode(0o600);
     }
-    #[cfg(not(unix))]
-    {
-        File::create(path).map_err(|e| format!("create '{}': {e}", path.display()))
-    }
+    opts.open(path).map_err(|e| format!("create '{}': {e}", path.display()))
 }

@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use clap::{Args, Parser, Subcommand};
+use clap::{ArgAction, Args, Parser, Subcommand};
 use tz_signer_http::transport::DEFAULT_TA_UUID;
 
 #[derive(Debug, Parser)]
@@ -60,16 +60,45 @@ pub enum Command {
         #[arg(long, default_value_t = 60_000_000)] max_gas_limit: u64,
         #[arg(long)] capella_fork_version: Option<String>,
         #[arg(long)] pq_psk: Option<String>,
+        /// Unsafe test-only override allowing `--pq-psk` without `--tee` (NEVER use in production).
+        #[arg(long, default_value_t = false)] allow_unsafe_remote_psk_for_tests: bool,
         #[command(flatten)] transport: TransportArgs,
     },
     /// Generate a validator key inside Secure World + optional chunked witness pre-warming & finalization.
     Keygen {
         #[arg(long, default_value = "dual")] scheme: String,
-        #[arg(long, default_value_t = true)] with_vrf: bool,
+        #[arg(
+            long,
+            default_value_t = true,
+            default_missing_value = "true",
+            num_args = 0..=1,
+            action = ArgAction::Set
+        )]
+        with_vrf: bool,
         #[arg(long, default_value_t = false)] inline_finalize_top: bool,
         #[arg(long)] warm_cache_dir: Option<PathBuf>,
         #[arg(long = "warm-bottom-tree")] warm_bottom_trees: Vec<u16>,
         #[arg(long = "warm-vrf-chunk")] warm_vrf_chunks: Vec<u64>,
+        #[command(flatten)] auth: AdminAuthArgs,
+        #[command(flatten)] transport: TransportArgs,
+    },
+    /// Pre-warm and verify authenticated `.tzwt`/`.tzvr` witness trees for an existing validator slot.
+    Warm {
+        #[arg(long)] slot_id: u16,
+        #[arg(long)] cache_dir: PathBuf,
+        #[arg(long = "bottom-tree")] bottom_trees: Vec<u16>,
+        #[arg(long = "vrf-chunk")] vrf_chunks: Vec<u64>,
+        #[command(flatten)] transport: TransportArgs,
+    },
+    /// Permanently tombstone (disable) a validator slot in RPMB.
+    DisableKey {
+        #[arg(long)] slot_id: u16,
+        #[command(flatten)] auth: AdminAuthArgs,
+        #[command(flatten)] transport: TransportArgs,
+    },
+    /// Reset a validator slot's sticky 3-strike DPA witness-failure lockout.
+    ResetDpaLockout {
+        #[arg(long)] slot_id: u16,
         #[command(flatten)] auth: AdminAuthArgs,
         #[command(flatten)] transport: TransportArgs,
     },
@@ -81,7 +110,7 @@ pub enum Command {
         #[command(flatten)] auth: AdminAuthArgs,
         #[command(flatten)] transport: TransportArgs,
     },
-    /// Import ERC-2335 BLS keystore or pq_psk-wrapped PQ/Dual AEAD key bundle.
+    /// Import ERC-2335 BLS keystore, pq_psk-wrapped PQ/Dual key bundle, or restore encrypted vault `--backup`.
     Import {
         #[arg(long)] keystore: Option<PathBuf>,
         #[arg(long)] password: Option<String>,
@@ -89,6 +118,9 @@ pub enum Command {
         #[arg(long)] xmss_seed: Option<String>,
         #[arg(long)] vrf_seed: Option<String>,
         #[arg(long, default_value_t = 0)] vrf_chunk_idx: u64,
+        #[arg(long)] backup: Option<PathBuf>,
+        #[arg(long)] backup_x25519_sk: Option<String>,
+        #[arg(long)] backup_pq_psk: Option<String>,
         #[arg(long)] pq_psk: String,
         #[command(flatten)] auth: AdminAuthArgs,
         #[command(flatten)] transport: TransportArgs,
@@ -126,8 +158,8 @@ pub enum Command {
         #[arg(long)] slot_id: u16,
         #[arg(long)] epoch: u64,
         #[arg(long)] validator_index: u64,
-        #[arg(long, default_value = "0x00000000")] prev_fork_version: String,
-        #[arg(long, default_value = "0x00000000")] curr_fork_version: String,
+        #[arg(long)] prev_fork_version: Option<String>,
+        #[arg(long)] curr_fork_version: Option<String>,
         #[arg(long, default_value_t = 0)] fork_epoch: u64,
         #[arg(long)] cache_dir: Option<PathBuf>,
         #[arg(long)] out: Option<PathBuf>,

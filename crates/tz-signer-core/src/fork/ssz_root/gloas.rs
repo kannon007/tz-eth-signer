@@ -49,7 +49,7 @@ pub fn hash_tree_root_withdrawal(w: &Withdrawal) -> Result<Root, SszError> {
 pub fn hash_tree_root_execution_payload_gloas(p: &ExecutionPayloadGloas) -> Result<Root, SszError> {
     let tx_root = hash_tree_root_progressive_list_composite(
         &p.transactions,
-        Some(MAX_TRANSACTIONS_PER_PAYLOAD),
+        Some(MAX_WIRE_TRANSACTIONS_PER_PAYLOAD),
         |tx| hash_tree_root_progressive_byte_list(tx.as_slice()),
     )?;
     let withdrawals_root = hash_tree_root_progressive_list_composite(
@@ -136,7 +136,7 @@ pub fn hash_tree_root_builder_exit_request(r: &BuilderExitRequest) -> Result<Roo
 #[inline(never)]
 pub fn hash_tree_root_execution_requests_gloas(req: &ExecutionRequestsGloas) -> Result<Root, SszError> {
     let fields = [
-        hash_tree_root_progressive_list_composite(&req.deposits, None, hash_tree_root_deposit_request)?,
+        hash_tree_root_progressive_list_composite(&req.deposits, Some(MAX_DEPOSIT_REQUESTS_PER_PAYLOAD), hash_tree_root_deposit_request)?,
         hash_tree_root_progressive_list_composite(&req.withdrawals, Some(MAX_WITHDRAWAL_REQUESTS_PER_PAYLOAD), hash_tree_root_withdrawal_request)?,
         hash_tree_root_progressive_list_composite(&req.consolidations, Some(MAX_CONSOLIDATION_REQUESTS_PER_PAYLOAD), hash_tree_root_consolidation_request)?,
         hash_tree_root_progressive_list_composite(&req.builder_deposits, Some(MAX_BUILDER_DEPOSIT_REQUESTS_PER_PAYLOAD), hash_tree_root_builder_deposit_request)?,

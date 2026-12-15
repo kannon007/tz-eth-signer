@@ -301,7 +301,7 @@ fn hybrid_ed25519_xmss_admin_auth_and_pq_psk_aead() {
     let ed_sig = ed_sk.sign(&digest).to_bytes();
     let xmss_sig = lean_xmss::sign(&xmss_sk, &digest, nonce as u32).to_bytes().to_vec();
 
-    // Valid hybrid Ed25519 + leanXMSS(leaf=nonce) succeeds.
+    // Valid hybrid Ed25519 + leanXMSS (decoupled monotonic leaf=1 > None) succeeds.
     let valid_sig = AdminSignature {
         signer_index: 0,
         ed25519_sig: ed_sig,
@@ -314,11 +314,12 @@ fn hybrid_ed25519_xmss_admin_auth_and_pq_psk_aead() {
             chain_id,
             NetworkClass::Mainnet,
             0,
+            &[None],
             nonce,
             raw_action,
             &[valid_sig.clone()],
         ),
-        Ok(1)
+        Ok((1, vec![Some(1)]))
     );
 
     // Missing XMSS signature when signer has xmss_pk MUST fail!
@@ -328,25 +329,33 @@ fn hybrid_ed25519_xmss_admin_auth_and_pq_psk_aead() {
         xmss_sig: None,
     };
     assert!(admin_auth::verify_admin_signatures(
-        &policy, &gvr, chain_id, NetworkClass::Mainnet, 0, nonce, raw_action, &[no_xmss]
+        &policy, &gvr, chain_id, NetworkClass::Mainnet, 0, &[None], nonce, raw_action, &[no_xmss]
     )
     .is_err());
 
-    // Wrong leaf_index (leaf != admin_nonce) MUST fail!
-    let wrong_leaf_sig = lean_xmss::sign(&xmss_sk, &digest, 2).to_bytes().to_vec();
-    let bad_leaf = AdminSignature {
+    // Decoupled higher leaf_index (e.g. leaf=2 after prior failed attempt at leaf=1, still nonce=1) SUCCEEDS!
+    let higher_leaf_sig = lean_xmss::sign(&xmss_sk, &digest, 2).to_bytes().to_vec();
+    let ok_higher = AdminSignature {
         signer_index: 0,
         ed25519_sig: ed_sig,
-        xmss_sig: Some(wrong_leaf_sig),
+        xmss_sig: Some(higher_leaf_sig),
     };
+    assert_eq!(
+        admin_auth::verify_admin_signatures(
+            &policy, &gvr, chain_id, NetworkClass::Mainnet, 0, &[None], nonce, raw_action, &[ok_higher]
+        ),
+        Ok((1, vec![Some(2)]))
+    );
+
+    // Reusing or regressing leaf_index (leaf <= last_leaf=1) MUST fail!
     assert!(admin_auth::verify_admin_signatures(
-        &policy, &gvr, chain_id, NetworkClass::Mainnet, 0, nonce, raw_action, &[bad_leaf]
+        &policy, &gvr, chain_id, NetworkClass::Mainnet, 0, &[Some(1)], nonce, raw_action, &[valid_sig.clone()]
     )
     .is_err());
 
     // Cross-network (Testnet vs Mainnet) MUST fail!
     assert!(admin_auth::verify_admin_signatures(
-        &policy, &gvr, chain_id, NetworkClass::Testnet, 0, nonce, raw_action, &[valid_sig]
+        &policy, &gvr, chain_id, NetworkClass::Testnet, 0, &[None], nonce, raw_action, &[valid_sig]
     )
     .is_err());
 

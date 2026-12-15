@@ -115,18 +115,19 @@ pub fn chain(
     i: usize,
     start: usize,
     steps: usize,
-    mut current: Digest,
+    current: Digest,
 ) -> Digest {
     debug_assert!(start + steps < CHAIN_LEN);
     let hi = layer_hi(layer, 0);
     let idx_bytes = (i as u128).to_le_bytes();
-    let mut payload = [0u8; 32];
+    let mut payload = Zeroizing::new([0u8; 32]);
+    let mut cur = Zeroizing::new(current);
     payload[16..32].copy_from_slice(&idx_bytes);
     for from in start..(start + steps) {
-        payload[..16].copy_from_slice(&current);
-        current = th(pp, TWEAK_CHAIN, from as u8, hi, e, &payload);
+        payload[..16].copy_from_slice(cur.as_slice());
+        *cur = th(pp, TWEAK_CHAIN, from as u8, hi, e, payload.as_slice());
     }
-    current
+    *cur
 }
 
 /// Computes the Merkle leaf digest of a one-time key from its `V = 58` chain endpoints (0 heap alloc).

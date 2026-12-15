@@ -2,7 +2,13 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 use serde::{Deserialize, Serialize};
 
-use crate::types::{Bytes20, Bytes32, Bytes48, Bytes96, Root, Version, DEPOSIT_PROOF_LEN};
+use crate::types::{
+    Bytes20, Bytes32, Bytes48, Bytes96, Root, Version, DEPOSIT_PROOF_LEN,
+    MAX_AGG_BITS_BYTES_ELECTRA, MAX_AGG_BITS_BYTES_PHASE0, MAX_ATTESTATIONS_PHASE0,
+    MAX_ATTESTER_SLASHINGS_PHASE0, MAX_COMMITTEE_BITS_BYTES, MAX_DEPOSITS_PHASE0,
+    MAX_PROPOSER_SLASHINGS, MAX_SYNC_COMMITTEE_BITS_BYTES, MAX_SYNC_SUBCOMMITTEE_BITS_BYTES,
+    MAX_VALIDATORS_PER_COMMITTEE, MAX_VOLUNTARY_EXITS,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Checkpoint {
@@ -21,6 +27,7 @@ pub struct AttestationData {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttestationPhase0 {
+    #[serde(deserialize_with = "crate::bounded::deserialize_vec::<_, _, MAX_AGG_BITS_BYTES_PHASE0>")]
     pub aggregation_bits: Vec<u8>,
     pub data: AttestationData,
     #[serde(with = "crate::codec::fixed_array")]
@@ -29,10 +36,12 @@ pub struct AttestationPhase0 {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttestationElectra {
+    #[serde(deserialize_with = "crate::bounded::deserialize_vec::<_, _, MAX_AGG_BITS_BYTES_ELECTRA>")]
     pub aggregation_bits: Vec<u8>,
     pub data: AttestationData,
     #[serde(with = "crate::codec::fixed_array")]
     pub signature: Bytes96,
+    #[serde(deserialize_with = "crate::bounded::deserialize_vec::<_, _, MAX_COMMITTEE_BITS_BYTES>")]
     pub committee_bits: Vec<u8>,
 }
 
@@ -89,6 +98,7 @@ pub struct ProposerSlashing {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IndexedAttestationPhase0 {
+    #[serde(deserialize_with = "crate::bounded::deserialize_vec::<_, _, MAX_VALIDATORS_PER_COMMITTEE>")]
     pub attesting_indices: Vec<u64>,
     pub data: AttestationData,
     #[serde(with = "crate::codec::fixed_array")]
@@ -137,10 +147,15 @@ pub struct BeaconBlockBodyPhase0 {
     pub randao_reveal: Bytes96,
     pub eth1_data: Eth1Data,
     pub graffiti: Bytes32,
+    #[serde(deserialize_with = "crate::bounded::deserialize_vec::<_, _, MAX_PROPOSER_SLASHINGS>")]
     pub proposer_slashings: Vec<ProposerSlashing>,
+    #[serde(deserialize_with = "crate::bounded::deserialize_vec::<_, _, MAX_ATTESTER_SLASHINGS_PHASE0>")]
     pub attester_slashings: Vec<AttesterSlashingPhase0>,
+    #[serde(deserialize_with = "crate::bounded::deserialize_vec::<_, _, MAX_ATTESTATIONS_PHASE0>")]
     pub attestations: Vec<AttestationPhase0>,
+    #[serde(deserialize_with = "crate::bounded::deserialize_vec::<_, _, MAX_DEPOSITS_PHASE0>")]
     pub deposits: Vec<Deposit>,
+    #[serde(deserialize_with = "crate::bounded::deserialize_vec::<_, _, MAX_VOLUNTARY_EXITS>")]
     pub voluntary_exits: Vec<SignedVoluntaryExit>,
 }
 
@@ -155,6 +170,7 @@ pub struct BeaconBlockPhase0 {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncAggregate {
+    #[serde(deserialize_with = "crate::bounded::deserialize_vec::<_, _, MAX_SYNC_COMMITTEE_BITS_BYTES>")]
     pub sync_committee_bits: Vec<u8>,
     #[serde(with = "crate::codec::fixed_array")]
     pub sync_committee_signature: Bytes96,
@@ -218,6 +234,7 @@ pub struct SyncCommitteeContribution {
     pub slot: u64,
     pub beacon_block_root: Root,
     pub subcommittee_index: u64,
+    #[serde(deserialize_with = "crate::bounded::deserialize_vec::<_, _, MAX_SYNC_SUBCOMMITTEE_BITS_BYTES>")]
     pub aggregation_bits: Vec<u8>,
     #[serde(with = "crate::codec::fixed_array")]
     pub signature: Bytes96,

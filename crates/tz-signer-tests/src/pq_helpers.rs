@@ -1,13 +1,13 @@
 //! Flat binary-heap `leanXMSS` & VRF witness helpers + upstream `keccak256` SIMD grinders.
 
-use std::fs;
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::Arc;
 
-/// Thread-safe `MonotonicClock` for parallel fixture setup in benchmarks.
-pub struct AtomicClock(AtomicU64);
+/// Thread-safe, cloneable `MonotonicClock` for concurrent scheduler & parallel benchmark fixtures.
+#[derive(Clone)]
+pub struct AtomicClock(Arc<AtomicU64>);
 impl AtomicClock {
-    pub fn new(v: u64) -> Self { Self(AtomicU64::new(v)) }
+    pub fn new(v: u64) -> Self { Self(Arc::new(AtomicU64::new(v))) }
     pub fn advance_ms(&self, d: u64) { self.0.fetch_add(d, Ordering::Relaxed); }
 }
 impl MonotonicClock for AtomicClock {
@@ -76,9 +76,6 @@ use tz_signer_wire::{
     XMSS_CHUNKS_PER_TREE, XMSS_LAYER_HEIGHT, XMSS_LEAVES_PER_CHUNK,
 };
 
-/// Exact byte length of one flat height-16 binary-heap XMSS witness file (`2,098,360` B).
-pub const FLAT_XMSS_FILE_LEN: usize = 4 + 4 + 1200 + (131_072 * 16);
-
 pub struct FlatXmssTree {
     pub tree_idx: u16,
     pub top_sig: Option<XmssLayerSig>,
@@ -113,36 +110,6 @@ impl FlatXmssTree {
             *slot = self.nodes[sib];
         }
         path
-    }
-
-    pub fn save_atomic(&self, path: &Path) -> std::io::Result<()> {
-        let mut buf = Vec::with_capacity(FLAT_XMSS_FILE_LEN);
-        buf.extend_from_slice(b"TZWT");
-        buf.extend_from_slice(&u32::from(self.tree_idx).to_le_bytes());
-        buf.extend_from_slice(&self.top_sig.as_ref().map(|s| s.to_bytes()).unwrap_or([0u8; 1200]));
-        for n in &self.nodes {
-            buf.extend_from_slice(n);
-        }
-        assert_eq!(buf.len(), FLAT_XMSS_FILE_LEN);
-        let tmp = path.with_extension("tmp");
-        fs::write(&tmp, &buf)?;
-        if path.exists() {
-            fs::remove_file(path)?;
-        }
-        fs::rename(&tmp, path)
-    }
-
-    pub fn load_disk(path: &Path) -> std::io::Result<Self> {
-        let buf = fs::read(path)?;
-        assert_eq!(buf.len(), FLAT_XMSS_FILE_LEN);
-        assert_eq!(&buf[0..4], b"TZWT");
-        let tree_idx = u32::from_le_bytes(buf[4..8].try_into().unwrap()) as u16;
-        let top_sig = XmssLayerSig::from_bytes(buf[8..1208].try_into().unwrap());
-        let mut nodes = vec![[0u8; 16]; 1 << (XMSS_LAYER_HEIGHT + 1)];
-        for (i, chunk) in buf[1208..].chunks_exact(16).enumerate() {
-            nodes[i].copy_from_slice(chunk);
-        }
-        Ok(Self { tree_idx, top_sig: Some(top_sig), nodes })
     }
 
     pub fn witness_for(&self, local_k: usize) -> XmssWitness {

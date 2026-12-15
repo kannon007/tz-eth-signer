@@ -43,6 +43,14 @@ pub const VRF_TREE_HEIGHT: usize = 16;
 pub const VRF_SLOTS_PER_CHUNK: u64 = 1 << VRF_TREE_HEIGHT;
 /// Maximum leaves returned in one `CMD_EXPORT_PUBLIC_LEAVES` call (`<= 1,024`).
 pub const MAX_EXPORT_LEAVES: u32 = 1024;
+/// Maximum byte length of `ExportLeavesResponse.leaves_bytes` (`1,024 * 32 B = 32 KiB`).
+pub const MAX_EXPORT_LEAVES_BYTES: usize = (MAX_EXPORT_LEAVES as usize) * 32;
+/// Maximum byte length of `ExportLeavesResponse.chunk_root` (`16 B` XMSS or `32 B` VRF).
+pub const MAX_CHUNK_ROOT_LEN: usize = 32;
+/// Maximum encrypted key bundles in one `AdminAction::ImportEncryptedKeys` command.
+pub const MAX_IMPORT_BUNDLES: usize = 64;
+/// Maximum ciphertext length of one `EncryptedKeyBundle` (`KeyImportSecret` + AEAD tag).
+pub const MAX_ENCRYPTED_KEY_BUNDLE_LEN: usize = 4096;
 /// Maximum items per `CMD_DERIVE_R0` or `CMD_SIGN_BATCH` group commit.
 pub const MAX_BATCH_SIZE: usize = 64;
 /// Variable signature buffer cap (`<= 8 KiB`) for future PQ parameter sets.
@@ -264,7 +272,6 @@ pub enum PqDutyPayload {
         data: Box<ExecutionPayloadBidGloas>,
     },
     ValidatorRegistration {
-        epoch: u64,
         validator_registration: ValidatorRegistration,
     },
     VoluntaryExit {

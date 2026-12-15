@@ -3,6 +3,8 @@
 
 extern crate alloc;
 
+pub mod batch_wire;
+pub mod bounded;
 pub mod codec;
 pub mod commands;
 pub mod pq;
@@ -40,6 +42,8 @@ mod tests {
                 max_gas_limit: 36_000_000,
                 allow_voluntary_exit: false,
                 allow_deposit: false,
+                allow_builder_request_auth: false,
+                genesis_time: None,
                 pq_mode: PqConsensusMode::PqGasper8530,
             },
             epoch_lease: EpochLease { min_epoch: 0, max_epoch: 10_000 },
@@ -87,6 +91,94 @@ mod tests {
         let frame = encode_frame(&witness).unwrap();
         assert!(frame.len() < 1600);
         assert_eq!(decode_frame::<XmssWitness>(&frame).unwrap(), witness);
+    }
+
+    #[test]
+    fn bounded_wire_rejects_oom_amplifiers_and_boxes_xmss() {
+        // Boxing SignBatchItem::Xmss keeps enum size well under 1 KiB (was ~1.66 KiB).
+        assert!(core::mem::size_of::<SignBatchItem>() < 1024);
+
+        // 65-item SignBatchRequest exceeds MAX_BATCH_SIZE=64 at decode time.
+        let mut raw_batch = alloc::vec![b'T', b'Z', b'V', b'4', WIRE_VERSION];
+        raw_batch.push(65u8);
+        assert_eq!(decode_frame::<SignBatchRequest>(&raw_batch), Err(WireError::CodecError));
+
+        // 8-signer AdminPolicy exceeds MAX_ADMIN_SIGNERS=7 at decode time.
+        let mut raw_admin = alloc::vec![b'T', b'Z', b'V', b'4', WIRE_VERSION, 1u8, 8u8];
+        raw_admin.extend_from_slice(&[0u8; 32]);
+        assert_eq!(decode_frame::<AdminPolicy>(&raw_admin), Err(WireError::CodecError));
+
+        // 65-bundle ImportEncryptedKeys exceeds MAX_IMPORT_BUNDLES=64 at decode time.
+        let bad_imp = AdminAction::ImportEncryptedKeys {
+            bundles: (0..65)
+                .map(|_| EncryptedKeyBundle {
+                    ephemeral_x25519_pk: [1u8; 32],
+                    scheme_id: SCHEME_BLS,
+                    ciphertext: alloc::vec![0u8; 16],
+                })
+                .collect(),
+        };
+        let encoded_imp = encode_frame(&bad_imp).unwrap();
+        assert_eq!(decode_frame::<AdminAction>(&encoded_imp), Err(WireError::CodecError));
+
+        // 65-entry fee_recipient_allowlist exceeds MAX_FEE_RECIPIENT_ALLOWLIST=64.
+        let bad_pol = PolicyConfig {
+            preset: NetworkPreset::Mainnet,
+            capella_fork_version: None,
+            allow_any_fee_recipient: false,
+            fee_recipient_allowlist: alloc::vec![[0u8; 20]; MAX_FEE_RECIPIENT_ALLOWLIST + 1],
+            max_gas_limit: 30_000_000,
+            allow_voluntary_exit: false,
+            allow_deposit: false,
+            allow_builder_request_auth: false,
+            genesis_time: None,
+            pq_mode: PqConsensusMode::PqGasper8530,
+        };
+        let encoded_pol = encode_frame(&bad_pol).unwrap();
+        assert_eq!(decode_frame::<PolicyConfig>(&encoded_pol), Err(WireError::CodecError));
+
+        // > MAX_WIRE_TRANSACTIONS_PER_PAYLOAD empty transactions in ExecutionPayloadGloas rejected!
+        let bad_payload = ExecutionPayloadGloas {
+            parent_hash: [0; 32],
+            fee_recipient: [0; 20],
+            state_root: [0; 32],
+            receipts_root: [0; 32],
+            logs_bloom: [0; 256],
+            prev_randao: [0; 32],
+            block_number: 1,
+            gas_limit: 1,
+            gas_used: 0,
+            timestamp: 1,
+            extra_data: alloc::vec![],
+            base_fee_per_gas: [0; 32],
+            block_hash: [0; 32],
+            transactions: alloc::vec![alloc::vec![]; MAX_WIRE_TRANSACTIONS_PER_PAYLOAD + 1],
+            withdrawals: alloc::vec![],
+            blob_gas_used: 0,
+            excess_blob_gas: 0,
+            block_access_list: alloc::vec![],
+            slot_number: 1,
+        };
+        let encoded_pl = encode_frame(&bad_payload).unwrap();
+        assert_eq!(decode_frame::<ExecutionPayloadGloas>(&encoded_pl), Err(WireError::CodecError));
+
+        // Cumulative > MAX_TOTAL_INTERCHANGE_ENTRIES across validators rejected at decode time!
+        let bad_ic = InterchangeData {
+            format_version: 5,
+            genesis_validators_root: [0; 32],
+            data: (0..9)
+                .map(|i| InterchangeValidatorData {
+                    pubkey: [i as u8; 48],
+                    signed_blocks: alloc::vec![
+                        InterchangeSignedBlock { slot: 1, signing_root: None };
+                        MAX_INTERCHANGE_ENTRIES_PER_VALIDATOR
+                    ],
+                    signed_attestations: alloc::vec![],
+                })
+                .collect(),
+        };
+        let encoded_ic = encode_frame(&bad_ic).unwrap();
+        assert_eq!(decode_frame::<InterchangeData>(&encoded_ic), Err(WireError::CodecError));
     }
 }
 

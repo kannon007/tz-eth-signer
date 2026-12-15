@@ -72,17 +72,25 @@ impl TeeClient {
         Self { session }
     }
 
-    pub fn invoke_raw(&mut self, cmd_id: u32, input: &[u8], out_cap: usize) -> Vec<u8> {
+    pub fn invoke_raw_checked(
+        &mut self,
+        cmd_id: u32,
+        input: &[u8],
+        out_cap: usize,
+    ) -> Result<Vec<u8>, optee_teec::ErrorKind> {
         let mut out_buf = vec![0u8; out_cap];
         let p0 = ParamTmpRef::new_input(input);
         let p1 = ParamTmpRef::new_output(&mut out_buf);
         let mut op = Operation::new(0, p0, p1, ParamNone, ParamNone);
-        self.session
-            .invoke_command(cmd_id, &mut op)
-            .unwrap_or_else(|e| panic!("TEEC_InvokeCommand(0x{cmd_id:04x}) failed: {e}"));
+        self.session.invoke_command(cmd_id, &mut op).map_err(|e| e.kind())?;
         let n = op.parameters().1.updated_size();
         out_buf.truncate(n);
-        out_buf
+        Ok(out_buf)
+    }
+
+    pub fn invoke_raw(&mut self, cmd_id: u32, input: &[u8], out_cap: usize) -> Vec<u8> {
+        self.invoke_raw_checked(cmd_id, input, out_cap)
+            .unwrap_or_else(|e| panic!("TEEC_InvokeCommand(0x{cmd_id:04x}) failed: {e:?}"))
     }
 
     pub fn call<Req: Serialize, Resp: DeserializeOwned>(

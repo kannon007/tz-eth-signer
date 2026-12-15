@@ -12,7 +12,21 @@ use tz_signer_wire::{
 use crate::crypto::{vrf, xmss};
 use crate::ledger::storage::{SecureStorage, StorageSlot};
 use crate::ledger::xmss_region::HotLedger;
-use crate::vault::VaultState;
+use crate::vault::{vrf_chunk_intersects_lease, VaultState};
+
+fn record_dpa_strike_and_commit<S: SecureStorage>(
+    l: &mut HotLedger,
+    idx: usize,
+    storage: &mut S,
+) -> Result<(), TaError> {
+    let mut staged_l = l.clone();
+    staged_l.records[idx].record_witness_failure();
+    storage
+        .commit_slot(StorageSlot::SlashingWatermarks, &staged_l.encode())
+        .map_err(|_| TaError::StorageError)?;
+    *l = staged_l;
+    Ok(())
+}
 
 fn verify_64_macs<const N: usize>(
     seed: &Bytes32,
@@ -83,6 +97,9 @@ pub(crate) fn execute_export_public_leaves(
             })
         }
         LeafExportKind::Vrf { chunk_idx: vrf_chunk } => {
+            // C3: Bound VRF public leaf export strictly to active EpochLease before touching `vrf_seed`.
+            let spe = v.policy.preset.slots_per_epoch();
+            vrf_chunk_intersects_lease(vrf_chunk, &v.epoch_lease, spe)?;
             let vrf_seed = slot.vrf_seed.as_ref().ok_or(TaError::InvalidScheme)?;
             let first = vrf_chunk.checked_mul(VRF_SLOTS_PER_CHUNK).ok_or(TaError::InvalidFrame)? + u64::from(req.start);
             let mut leaves_bytes = Vec::with_capacity((req.count as usize) * 32);
@@ -127,10 +144,17 @@ pub(crate) fn execute_finalize_tree<S: SecureStorage>(
             }
             let seed = slot.xmss_seed.as_ref().ok_or(TaError::InvalidScheme)?;
             let pp = slot.xmss_public_param.ok_or(TaError::InvalidScheme)?;
-            verify_64_macs(seed, &gvr, req.slot_id.0, xmss::CHUNK_KIND_TOP, 0, &chunk_roots.0, &chunk_macs.0)?;
+            if verify_64_macs(seed, &gvr, req.slot_id.0, xmss::CHUNK_KIND_TOP, 0, &chunk_roots.0, &chunk_macs.0).is_err() {
+                record_dpa_strike_and_commit(l, idx, storage)?;
+                return Err(TaError::InvalidWitness);
+            }
             let top_root = xmss::fold_xmss_subtree(&pp, 1, 10, 6, 0, |c| chunk_roots.0[c]);
             let xmss_pk = xmss::encode_pubkey(&top_root, &pp);
             let mut staged = v.clone();
+            // C1: Never seal duplicate xmss_pk into two slots!
+            if staged.xmss_index.contains_key(&xmss_pk) {
+                return Err(TaError::PolicyViolation);
+            }
             staged.slots[idx].xmss_pk = Some(xmss_pk);
             staged.xmss_index.insert(xmss_pk, req.slot_id);
             storage.commit_slot(StorageSlot::SlashingDir, &staged.encode_sdir()?).map_err(|_| TaError::StorageError)?;
@@ -143,13 +167,13 @@ pub(crate) fn execute_finalize_tree<S: SecureStorage>(
             let xmss_pk = slot.xmss_pk.ok_or(TaError::ValidatorPendingRoot)?;
             let seed = slot.xmss_seed.as_ref().ok_or(TaError::InvalidScheme)?;
             let (merkle_root, pp) = xmss::split_pubkey(&xmss_pk);
-            verify_64_macs(seed, &gvr, req.slot_id.0, xmss::CHUNK_KIND_BOTTOM, u64::from(*tree_idx), &chunk_roots.0, &chunk_macs.0)?;
+            if verify_64_macs(seed, &gvr, req.slot_id.0, xmss::CHUNK_KIND_BOTTOM, u64::from(*tree_idx), &chunk_roots.0, &chunk_macs.0).is_err() {
+                record_dpa_strike_and_commit(l, idx, storage)?;
+                return Err(TaError::InvalidWitness);
+            }
             let top_leaf = xmss::wots_public_leaf(&pp, seed, 1, u32::from(*tree_idx));
             if !bool::from(xmss::verify_merkle_path(&pp, 1, u32::from(*tree_idx), top_leaf, top_path).ct_eq(&merkle_root)) {
-                let mut staged_l = l.clone();
-                staged_l.records[idx].record_witness_failure();
-                storage.commit_slot(StorageSlot::SlashingWatermarks, &staged_l.encode()).map_err(|_| TaError::StorageError)?;
-                *l = staged_l;
+                record_dpa_strike_and_commit(l, idx, storage)?;
                 return Err(TaError::InvalidWitness);
             }
             let bottom_root = xmss::fold_xmss_subtree(&pp, 0, 10, 6, u32::from(*tree_idx) << 6, |c| chunk_roots.0[c]);
@@ -165,12 +189,18 @@ pub(crate) fn execute_finalize_tree<S: SecureStorage>(
         FinalizeTreeKind::Vrf { chunk_idx, chunk_roots, chunk_macs } => {
             let slot = v.slot(req.slot_id).ok_or(TaError::UnknownValidator)?;
             let vrf_seed = slot.vrf_seed.as_ref().ok_or(TaError::InvalidScheme)?;
-            verify_64_macs(vrf_seed, &gvr, req.slot_id.0, xmss::CHUNK_KIND_VRF, *chunk_idx, &chunk_roots.0, &chunk_macs.0)?;
+            let spe = v.policy.preset.slots_per_epoch();
+            let lease = v.epoch_lease;
+            // Reject out-of-lease chunks BEFORE touching `vrf_seed` (0 secrets, 0 strikes).
+            vrf_chunk_intersects_lease(*chunk_idx, &lease, spe)?;
+            if verify_64_macs(vrf_seed, &gvr, req.slot_id.0, xmss::CHUNK_KIND_VRF, *chunk_idx, &chunk_roots.0, &chunk_macs.0).is_err() {
+                record_dpa_strike_and_commit(l, idx, storage)?;
+                return Err(TaError::InvalidWitness);
+            }
             let vrf_root = vrf::fold_vrf_subtree(10, 6, *chunk_idx << 6, |c| chunk_roots.0[c]);
+            let vrf_high_slot = (!l.records[idx].vrf.is_empty()).then_some(l.records[idx].vrf.high_slot);
             let mut staged = v.clone();
-            let spe = staged.policy.preset.slots_per_epoch();
-            let lease = staged.epoch_lease;
-            if staged.slots[idx].try_seal_vrf_root(*chunk_idx, vrf_root, &lease, spe)? {
+            if staged.slots[idx].try_seal_vrf_root(*chunk_idx, vrf_root, &lease, spe, vrf_high_slot)? {
                 storage.commit_slot(StorageSlot::SlashingDir, &staged.encode_sdir()?).map_err(|_| TaError::StorageError)?;
                 storage.commit_slot(StorageSlot::Vault, staged.encode_vault()?.as_slice()).map_err(|_| TaError::StorageError)?;
                 *v = staged;

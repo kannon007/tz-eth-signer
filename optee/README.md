@@ -26,13 +26,13 @@ Reproducible QEMU ARMv8 (`vexpress-qemu_armv8a`, GICv3, expanded 47 MiB TZDRAM) 
 2. Enforce strict JEDEC eMMC RPMB semantics (HMAC-SHA256 verification, strict `write_counter` equality, overflow-safe transfer bounds, durable `pwrite` + `fdatasync` persistence with rollback on failure).
 3. Fail closed at guest boot: `S29rpmb_mount` and `S30optee` refuse volatile initramfs fallback if `/mnt/rpmb_hw` is unmounted.
 
-### V4 3-Object Crash-Atomic RPMB Split (`tz-signer-ta`)
+### V4 3-Slot Crash-Atomic A/B Ping-Pong RPMB Split (`tz-signer-ta`)
 
-Inside `TEE_STORAGE_PRIVATE_RPMB` (`ObjectStorageConstants::PrivateRpmb` exclusively — zero REE fallback), `tz-signer-ta` persists 3 crash-consistent objects using single-sector atomic in-place overwrites (`open + seek(0) + write()` + best-effort `truncate()`, avoiding OP-TEE `DataFlag::OVERWRITE`'s two-write delete-then-rename window) and bounded 16 KiB chunked reads:
+Inside `TEE_STORAGE_PRIVATE_RPMB` (`ObjectStorageConstants::PrivateRpmb` exclusively — zero REE fallback), `tz-signer-ta` persists 3 logical slots across 6 A/B ping-pong RPMB objects (`*_a` / `*_b`), wrapping every write in an authenticated envelope (`[MAGIC("TZAB") | gen: u64 LE | payload_len: u32 LE | payload | SHA-256(header || payload)]`, `48 B` overhead) with bounded 16 KiB chunked I/O and `MAX_RPMB_OBJECT_BYTES = 1.5 MiB`. Every `commit_slot` writes `gen + 1` exclusively to the **inactive** side, propagates `truncate()` errors strictly, and flips the active side only after write + truncate succeed — leaving the previous generation 100% intact across any mid-write or pre-truncate power cut:
 
-- `tz_signer_vault_v4` (cold, self-delimiting + SHA-256): immutable `(genesis_validators_root, chain_id, NetworkClass)`, M-of-N Hybrid Ed25519+`leanXMSS` admin policy, `import_x25519_sk`, `pq_psk`, `EpochLease`, 4 disjoint `LeafRegionBounds`, 2-slot sealed VRF roots, and validator secrets (`bls_sk`, `xmss_seed`, `vrf_seed`). Written ONLY on `CMD_INIT` / `CMD_ADMIN` / `CMD_FINALIZE_TREE(Top | Vrf)` — **0 vault writes during `CMD_SIGN_BATCH`**.
-- `tz_signer_sdir_v4` (append-only): dual-key public directory (`ValidatorSlotId` -> BLS / `leanXMSS` / VRF).
-- `tz_signer_swm_v4` (hot): fixed **`84 B` per validator slot** (24 B BLS/PQ FFG watermarks + 4 disjoint `leanXMSS` `LeafRegion` states + 16 B VRF window + flags & 3-strike DPA lockout counter) — **the ONLY object written during `CMD_SIGN_BATCH`**. Measured in live QEMU ARMv8 OP-TEE 4.11.0: **`18` RPMB frames/commit** for a 48-validator Group Commit (`4,109 B` = 17×256 B sectors + 1 FAT sector).
+- `tz_signer_vault_v4_{a,b}` (cold, self-delimiting + SHA-256): immutable `(genesis_validators_root, chain_id, NetworkClass)`, M-of-N Hybrid Ed25519+`leanXMSS` admin policy, `import_x25519_sk`, `pq_psk`, `EpochLease`, 4 disjoint `LeafRegionBounds`, 2-slot sealed VRF roots, and validator secrets (`bls_sk`, `xmss_seed`, `vrf_seed`). Written ONLY on `CMD_INIT` / `CMD_ADMIN` / `CMD_FINALIZE_TREE(Top | Vrf)` — **0 vault writes during `CMD_SIGN_BATCH`**.
+- `tz_signer_sdir_v4_{a,b}` (append-only): dual-key public directory (`ValidatorSlotId` -> BLS / `leanXMSS` / VRF).
+- `tz_signer_swm_v4_{a,b}` (hot): fixed **`84 B` per validator slot** (24 B BLS/PQ FFG watermarks + 4 disjoint `leanXMSS` `LeafRegion` states + 16 B VRF window + flags & 3-strike DPA lockout counter) — **the ONLY object written during `CMD_SIGN_BATCH`**. Exact encoded size for 48 validators: `4,105 B` inner (`HotLedger`) + `48 B` A/B envelope = `4,153 B` (measured in live QEMU ARMv8 OP-TEE 4.11.0: **`18` RPMB frames/commit** for both the 48-val BLS Group Commit and the 4-val `leanXMSS` Group Commit across 48 Dual `swm_v4` slots).
 
 Secure World monotonic timing uses `TEE_GetSystemTime` (`tee_time_arm_cntpct.o` reading hardware `CNTPCT_EL0`, protection level 1000, isolated from Linux REE wall-clock tampering) to enforce the intra-boot slot-advancement burst guard.
 
@@ -61,7 +61,7 @@ TA_SIGN_KEY=/path/to/offline_ta_key.pem TA_VERSION=1 bash optee/scripts/run_buil
 
 Notes:
 - `build_ta_and_http.sh` sets `BLST_TEST_NO_STD=1` (keeps `blst 0.3.17` strictly `#![no_std]` with `45 KiB` stack cap on `aarch64-unknown-linux-gnu`), `--remap-path-prefix`, and `SOURCE_DATE_EPOCH=1700000000` for deterministic stripped TA ELF builds.
-- Secure World `tz-signer-ta` (`589 KiB`, `TA_FLAG_SINGLE_INSTANCE | TA_FLAG_MULTI_SESSION`, `256 KiB` stack, `12 MiB` heap) links pure `#![no_std]` `keccak` + `blst` (zero `std`/`tokio`/`axum`/`serde_json`).
+- Secure World `tz-signer-ta` (`621 KiB` signed `.ta` / `635,128 B` stripped deterministic ELF, `sha256: 57ccb4c0c200e928ea5bdbbab2f49553c5885959c1a4d67bc58517de27403040`, `TA_FLAG_SINGLE_INSTANCE | TA_FLAG_MULTI_SESSION | TA_FLAG_INSTANCE_KEEP_ALIVE`, `256 KiB` stack, `12 MiB` heap) links pure `#![no_std]` `keccak` + `blst` (zero `std`/`tokio`/`axum`/`serde_json`).
 - Normal World AArch64 binaries (`tz-signer-http`, `tz-admin-cli`, `tz-qemu-harness`) link upstream `leanEthereum/leanVM` `keccak256` (2-lane baseline ARMv8.0 NEON SIMD) + `lean_xmss`.
 
 ### 3. Run Live QEMU ARMv8 OP-TEE Verification (BLS + `leanXMSS` + VRF + Cold Reboot)
@@ -77,8 +77,8 @@ python3 -B optee/scripts/v4_mtls_qemu_smoke.py
 Proves end-to-end inside real QEMU ARMv8 + OP-TEE 4.11.0 (`CFG_RPMB_FS=y`, `CFG_REE_FS=n`):
 1. `CMD_INIT` (2-of-3 Mainnet + local `/dev/tee0` `pq_psk`), 48 Dual validators, 64-chunk `CMD_EXPORT_PUBLIC_LEAVES`, and `CMD_FINALIZE_TREE(Top | Bottom | Vrf)`.
 2. EIP-8483 PoP (General leaf 0) & mixed BLS+`leanXMSS`+VRF Group Commit verified by real upstream `lean_xmss::verify()` + `blst` + `vrf::verify_vrf_branch()`.
-3. 48-validator single crash-atomic Group Commit (`18` RPMB frames on `swm_v4`, `0` vault writes).
-4. Sticky 3-strike anti-DPA `bottom_path` lockout surviving cold reboot & unlocking via 2-of-3 `ResetDpaLockout` without leaf burn.
+3. Both a 48-validator BLS Group Commit (`group48_bls_on_dual_swm_v4`, 1 BlockV2 + 47 attestations, `18` RPMB frames, `3.57 s` TCG) AND a real 4-validator `leanXMSS` Group Commit (`group4_xmss_on_dual_swm_v4`, `18` RPMB frames, `343.0 ms` TA TCG, 4/4 upstream verified) across 48 Dual `swm_v4` slots (`0` vault writes).
+4. `TA_FLAG_INSTANCE_KEEP_ALIVE` intra-boot burst-guard persistence across separate `/dev/tee0` sessions, sticky 3-strike anti-DPA `bottom_path` lockout surviving cold reboot & unlocking via 2-of-3 `ResetDpaLockout`, A/B `vault_v4` shrinking-object `truncate()` durability, `CursorMismatch` 0-strike check, and M11 undersized `p1_out` (`512 B`) `ShortBuffer` pre-check with 0 leaf burn.
 5. Full QEMU container destruction (wiping guest RAM + `/var/lib/tee` & `/data/tee`) preserving ONLY isolated host `rpmb_state.bin`: post-reboot BLS double-vote & surround-vote, PQ Gasper FFG surround-vote, `leanXMSS` leaf reuse, and VRF re-reveal are ALL rejected, while advancing `leanXMSS` + VRF succeed and monotonically increment RPMB `write_counter`.
 
 ### 4. Start / Cold-Reboot / Exec-Guest / Stop QEMU Signer

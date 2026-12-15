@@ -4,6 +4,7 @@ use subtle::ConstantTimeEq;
 use tz_signer_wire::{
     Bytes32, XmssLayerSig, XMSS_LAYER_SIG_LEN, XMSS_N, XMSS_SIG_LEN, XMSS_V,
 };
+use zeroize::Zeroizing;
 
 use crate::crypto::keccak_sponge::Keccak256;
 use crate::crypto::xmss::{
@@ -11,6 +12,7 @@ use crate::crypto::xmss::{
     Digest, PublicParam, CHAIN_LEN,
 };
 
+const CHUNK_MAC_KEY_DOMAIN: &[u8] = b"TZ-CHUNK-MAC-KEY-V4";
 const CHUNK_MAC_DOMAIN: &[u8] = b"TZ-CHUNK-MAC-V4";
 
 pub const CHUNK_KIND_TOP: u8 = 0;
@@ -70,7 +72,25 @@ pub fn verify_signature(pk: &Bytes32, message: &Bytes32, sig_bytes: &[u8; XMSS_S
     bool::from(top_root.ct_eq(&merkle_root))
 }
 
-/// Full 32-byte TA chunk authentication MAC binding
+/// Derives a dedicated domain-separated `chunk_mac` subkey from `key_seed` so attacker-chosen
+/// chunk metadata (`tree_idx`, `chunk_idx`, `chunk_root`) NEVER shares a Keccak permutation
+/// with raw `xmss_seed` / `vrf_seed` (C3 DPA hardening).
+fn derive_chunk_mac_key(
+    key_seed: &Bytes32,
+    gvr: &Bytes32,
+    slot_id: u16,
+    kind_tag: u8,
+) -> Zeroizing<Bytes32> {
+    let mut h = Keccak256::new();
+    h.update(CHUNK_MAC_KEY_DOMAIN)
+        .update(key_seed)
+        .update(gvr)
+        .update(&slot_id.to_le_bytes())
+        .update(&[kind_tag]);
+    Zeroizing::new(h.finalize())
+}
+
+/// Full 32-byte TA chunk authentication MAC keyed on the derived `chunk_mac` subkey and binding
 /// `(gvr, slot_id, kind_tag, tree_idx, chunk_idx, chunk_root.len(), chunk_root)`.
 pub fn compute_chunk_mac(
     key_seed: &Bytes32,
@@ -81,9 +101,10 @@ pub fn compute_chunk_mac(
     chunk_idx: u32,
     chunk_root: &[u8],
 ) -> Bytes32 {
+    let mac_key = derive_chunk_mac_key(key_seed, gvr, slot_id, kind_tag);
     let mut h = Keccak256::new();
     h.update(CHUNK_MAC_DOMAIN)
-        .update(key_seed)
+        .update(mac_key.as_slice())
         .update(gvr)
         .update(&slot_id.to_le_bytes())
         .update(&[kind_tag])

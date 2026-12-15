@@ -89,6 +89,11 @@ macro_rules! impl_leaf_window {
                 if self.bitmap == 0 || floor > self.high_leaf {
                     self.high_leaf = floor;
                     self.bitmap = <$bits>::MAX;
+                } else {
+                    let diff = self.high_leaf - floor;
+                    if diff < $width {
+                        self.bitmap |= <$bits>::MAX << diff;
+                    }
                 }
             }
         }
@@ -132,6 +137,11 @@ impl VrfWindow64 {
         if self.bitmap == 0 || floor > self.high_slot {
             self.high_slot = floor;
             self.bitmap = u64::MAX;
+        } else {
+            let diff = self.high_slot - floor;
+            if diff < 64 {
+                self.bitmap |= u64::MAX << diff;
+            }
         }
     }
 }
@@ -185,6 +195,37 @@ impl SlotLedgerRecord {
             && self.witness_fail_strikes == 0
             && self.region_2_gen_next == bounds[LeafRegionId::General as usize].start
             && self.region_3_bid_next == bounds[LeafRegionId::BuilderBid as usize].start
+    }
+
+    /// Returns `true` iff this record is a tombstoned BLS-only interchange placeholder created during
+    /// `AdminAction::ImportSlashingInterchange` (zero PQ/VRF leaves, zero strikes, inactive PQ/VRF).
+    pub fn is_interchange_placeholder(&self, bounds: &[LeafRegionBounds; 4]) -> bool {
+        self.tombstone
+            && self.active_bls
+            && !self.active_xmss
+            && !self.active_vrf
+            && self.region_0_att.is_empty()
+            && self.region_1_slot.is_empty()
+            && self.vrf.is_empty()
+            && self.witness_fail_strikes == 0
+            && self.region_2_gen_next == bounds[LeafRegionId::General as usize].start
+            && self.region_3_bid_next == bounds[LeafRegionId::BuilderBid as usize].start
+    }
+
+    /// Computes the highest persisted consensus slot watermark across BLS, PQ Att/SlotDuty, and VRF.
+    pub fn persisted_high_slot(&self, bounds: &[LeafRegionBounds; 4], spe: u64) -> Option<u64> {
+        let mut hi: Option<u64> = None;
+        let mut bump = |v: u64| { hi = Some(hi.map_or(v, |p| p.max(v))); };
+        if let Some(s) = self.bls.highest_block_slot { bump(s); }
+        if let Some(tgt) = self.bls.highest_target_epoch { bump(tgt.saturating_mul(spe)); }
+        if !self.region_0_att.is_empty() && self.region_0_att.high_leaf >= bounds[0].start {
+            bump(u64::from(self.region_0_att.high_leaf - bounds[0].start).saturating_mul(spe));
+        }
+        if !self.region_1_slot.is_empty() && self.region_1_slot.high_leaf >= bounds[1].start {
+            bump(u64::from(self.region_1_slot.high_leaf - bounds[1].start) / 4);
+        }
+        if !self.vrf.is_empty() { bump(self.vrf.high_slot); }
+        hi
     }
 
     pub fn is_leaf_used_or_closed(&self, leaf: u32, bounds: &[LeafRegionBounds; 4]) -> bool {

@@ -39,11 +39,14 @@ pub const MAX_BLOB_COMMITMENTS_PER_BLOCK: usize = 4096;
 pub const MAX_WITHDRAWALS_PER_PAYLOAD: usize = 16;
 pub const MAX_TRANSACTIONS_PER_PAYLOAD: usize = 1_048_576;
 pub const MAX_WIRE_TRANSACTIONS_PER_PAYLOAD: usize = 32_768;
+pub const MAX_DEPOSIT_REQUESTS_PER_PAYLOAD: usize = 8_192;
 pub const MAX_WITHDRAWAL_REQUESTS_PER_PAYLOAD: usize = 16;
 pub const MAX_CONSOLIDATION_REQUESTS_PER_PAYLOAD: usize = 2;
 pub const MAX_BUILDER_DEPOSIT_REQUESTS_PER_PAYLOAD: usize = 64;
 pub const MAX_BUILDER_EXIT_REQUESTS_PER_PAYLOAD: usize = 16;
 pub const MAX_BUILDER_AUTH_DATA_SIZE: usize = 4096;
+/// Cumulative cap on `signed_blocks + signed_attestations` across one `InterchangeData` frame.
+pub const MAX_TOTAL_INTERCHANGE_ENTRIES: usize = 32_768;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[repr(u8)]
@@ -57,6 +60,13 @@ impl NetworkPreset {
         match self {
             NetworkPreset::Mainnet => 32,
             NetworkPreset::Minimal => 8,
+        }
+    }
+
+    pub const fn seconds_per_slot(self) -> u64 {
+        match self {
+            NetworkPreset::Mainnet => 12,
+            NetworkPreset::Minimal => 6,
         }
     }
 
@@ -133,7 +143,9 @@ pub struct InterchangeSignedAttestation {
 pub struct InterchangeValidatorData {
     #[serde(with = "crate::codec::fixed_array")]
     pub pubkey: Bytes48,
+    #[serde(deserialize_with = "crate::bounded::deserialize_vec::<_, _, { crate::pq::MAX_INTERCHANGE_ENTRIES_PER_VALIDATOR }>")]
     pub signed_blocks: Vec<InterchangeSignedBlock>,
+    #[serde(deserialize_with = "crate::bounded::deserialize_vec::<_, _, { crate::pq::MAX_INTERCHANGE_ENTRIES_PER_VALIDATOR }>")]
     pub signed_attestations: Vec<InterchangeSignedAttestation>,
 }
 
@@ -141,6 +153,7 @@ pub struct InterchangeValidatorData {
 pub struct InterchangeData {
     pub format_version: u32,
     pub genesis_validators_root: Root,
+    #[serde(deserialize_with = "crate::bounded::deserialize_interchange_validators")]
     pub data: Vec<InterchangeValidatorData>,
 }
 

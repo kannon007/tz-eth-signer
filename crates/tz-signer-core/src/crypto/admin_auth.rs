@@ -273,10 +273,13 @@ pub fn compute_admin_signing_digest(
 }
 
 /// Verifies an M-of-N `CMD_ADMIN` envelope BEFORE decoding `raw_action`:
-/// - Strict monotonic `nonce == stored_nonce + 1`
+/// - Strict monotonic `nonce == stored_nonce + 1` (bound inside the signed envelope digest)
 /// - Distinct valid `signer_index` values (`threshold <= count <= N`)
 /// - Strict Ed25519 verification for every signer
-/// - Mandatory `leanXMSS` verification with `leaf_index == admin_nonce` whenever `signer.xmss_pk.is_some()`
+/// - Mandatory `leanXMSS` verification with decoupled strictly monotonic
+///   `leaf_index > last_xmss_leaves[signer_idx]` whenever `signer.xmss_pk.is_some()` (C5)
+///
+/// Returns `(next_nonce, updated_xmss_last_leaves)` on success.
 #[allow(clippy::too_many_arguments)]
 pub fn verify_admin_signatures(
     policy: &AdminPolicy,
@@ -284,22 +287,27 @@ pub fn verify_admin_signatures(
     chain_id: u64,
     network_class: NetworkClass,
     stored_nonce: u64,
+    last_xmss_leaves: &[Option<u32>],
     nonce: u64,
     raw_action: &[u8],
     signatures: &[AdminSignature],
-) -> Result<u64, CryptoError> {
+) -> Result<(u64, Vec<Option<u32>>), CryptoError> {
     let next_nonce = stored_nonce.checked_add(1).ok_or(CryptoError::NonceOverflow)?;
     if nonce != next_nonce {
         return Err(CryptoError::InvalidAdminNonce);
     }
     let threshold = policy.threshold as usize;
     let signer_count = policy.signers.len();
+    if last_xmss_leaves.len() != signer_count {
+        return Err(CryptoError::InvalidPolicyConfig);
+    }
     if signatures.len() < threshold || signatures.len() > signer_count {
         return Err(CryptoError::UnauthorizedAdmin);
     }
 
     let digest = compute_admin_signing_digest(gvr, chain_id, network_class, nonce, raw_action);
     let mut seen_mask: u8 = 0;
+    let mut updated_leaves = last_xmss_leaves.to_vec();
 
     for sig in signatures {
         let idx = sig.signer_index as usize;
@@ -319,8 +327,6 @@ pub fn verify_admin_signatures(
             .map_err(|_| CryptoError::UnauthorizedAdmin)?;
 
         if let Some(xmss_pk) = &admin_key.xmss_pk {
-            let expected_leaf =
-                u32::try_from(nonce).map_err(|_| CryptoError::UnauthorizedAdmin)?;
             let raw_xmss = sig.xmss_sig.as_deref().ok_or(CryptoError::UnauthorizedAdmin)?;
             if raw_xmss.len() != XMSS_SIG_LEN {
                 return Err(CryptoError::UnauthorizedAdmin);
@@ -328,13 +334,19 @@ pub fn verify_admin_signatures(
             let mut fixed = [0u8; XMSS_SIG_LEN];
             fixed.copy_from_slice(raw_xmss);
             let sig_leaf = u32::from_le_bytes([fixed[0], fixed[1], fixed[2], fixed[3]]);
-            if sig_leaf != expected_leaf || !xmss::verify_signature(xmss_pk, &digest, &fixed) {
+            if let Some(prev_leaf) = last_xmss_leaves[idx] {
+                if sig_leaf <= prev_leaf {
+                    return Err(CryptoError::UnauthorizedAdmin);
+                }
+            }
+            if !xmss::verify_signature(xmss_pk, &digest, &fixed) {
                 return Err(CryptoError::UnauthorizedAdmin);
             }
+            updated_leaves[idx] = Some(sig_leaf);
         } else if sig.xmss_sig.is_some() {
             return Err(CryptoError::UnauthorizedAdmin);
         }
     }
 
-    Ok(next_nonce)
+    Ok((next_nonce, updated_leaves))
 }

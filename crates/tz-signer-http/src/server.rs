@@ -1,30 +1,23 @@
 //! Axum + `tokio-rustls` mTLS server supporting HTTP/1.1 & HTTP/2, Web3Signer v1.4.0 BLS
 //! endpoints, Post-Quantum `leanXMSS`/VRF/EIP-8483 PoP endpoints, `/metrics`, and opt-in admin proxy.
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
 
-use axum::body::{Body, Bytes};
+use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use hyper::service::service_fn;
-use hyper_util::rt::{TokioExecutor, TokioIo};
-use hyper_util::server::conn::auto::Builder as AutoConnBuilder;
 use rustls::ServerConfig;
 use serde::Deserialize;
-use tokio::net::TcpListener;
-use tokio::sync::{watch, Semaphore};
-use tokio_rustls::TlsAcceptor;
-use tower::ServiceExt;
 use tz_signer_wire::{
     decode_frame, encode_frame, AdminAction, AdminCommandEnvelope, AdminResponse, TaError,
     ValidatorSlotId, CMD_ADMIN, CMD_DERIVE_R0, CMD_EXPORT_PUBLIC_LEAVES, CMD_FINALIZE_TREE,
     CMD_GET_PUBKEYS, CMD_GET_STATUS, CMD_INIT,
 };
+use zeroize::Zeroizing;
 
 use crate::api_types::{
     encode_eip8483_calldata, encode_hex_0x, parse_bls_pubkey, parse_bls_sign_request, parse_hex_vec,
@@ -32,12 +25,12 @@ use crate::api_types::{
     ta_error_http_status, BlsSignResponseDto, ErrorBodyDto, PqPopRequestDto, PqPopResponseDto,
     PqPublicKeyEntryDto, PqSignResponseDto, PqVrfRequestDto, PqVrfResponseDto, VrfChunkSummaryDto,
 };
+pub use crate::listener::{serve_listener, serve_listener_with_limits, ServerLimits};
 use crate::scheduler::{GroupCommitScheduler, ScheduleError, SignOutcome};
 use crate::transport::decode_ta_result;
 
 const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
-const MAX_CONNS: usize = 256;
-const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+pub const MAX_WARM_TARGETS_PER_REQ: usize = 16;
 
 #[derive(Clone)]
 pub struct HttpServerConfig {
@@ -55,14 +48,12 @@ impl Default for HttpServerConfig {
 #[derive(Clone)]
 struct AppState {
     scheduler: Arc<GroupCommitScheduler>,
-    enable_admin_http: bool,
     enable_metrics: bool,
 }
 
 pub fn build_router(scheduler: Arc<GroupCommitScheduler>, cfg: &HttpServerConfig) -> Router {
     let state = AppState {
         scheduler,
-        enable_admin_http: cfg.enable_admin_http,
         enable_metrics: cfg.enable_metrics,
     };
     let mut router = Router::new()
@@ -91,48 +82,10 @@ pub fn build_router(scheduler: Arc<GroupCommitScheduler>, cfg: &HttpServerConfig
     router.layer(DefaultBodyLimit::max(MAX_BODY_BYTES)).with_state(state)
 }
 
-/// Serves `router` over `listener` supporting both HTTP/1.1 and HTTP/2 over optional `tokio-rustls` mTLS.
-pub async fn serve_listener(
-    listener: TcpListener,
-    router: Router,
-    tls_config: Option<Arc<ServerConfig>>,
-    mut shutdown: watch::Receiver<bool>,
-) -> std::io::Result<()> {
-    let acceptor = tls_config.map(TlsAcceptor::from);
-    let sem = Arc::new(Semaphore::new(MAX_CONNS));
-
-    loop {
-        let (stream, _) = tokio::select! {
-            res = listener.accept() => res?,
-            _ = shutdown.changed() => {
-                if *shutdown.borrow() { break; }
-                continue;
-            }
-        };
-        let _ = stream.set_nodelay(true);
-        let Ok(permit) = Arc::clone(&sem).try_acquire_owned() else { continue; };
-        let (app, tls) = (router.clone(), acceptor.clone());
-
-        tokio::spawn(async move {
-            let _permit = permit;
-            let svc = service_fn(move |req: hyper::Request<hyper::body::Incoming>| {
-                let app = app.clone();
-                async move { app.oneshot(req.map(Body::new)).await }
-            });
-            let builder = AutoConnBuilder::new(TokioExecutor::new());
-            if let Some(acceptor) = tls {
-                if let Ok(Ok(tls_stream)) = tokio::time::timeout(TLS_HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await {
-                    let _ = builder.serve_connection(TokioIo::new(tls_stream), svc).await;
-                }
-            } else {
-                let _ = builder.serve_connection(TokioIo::new(stream), svc).await;
-            }
-        });
+async fn handle_upcheck(State(st): State<AppState>, headers: HeaderMap) -> Response {
+    if st.scheduler.is_closed() {
+        return json_err(StatusCode::SERVICE_UNAVAILABLE, "scheduler unavailable".into());
     }
-    Ok(())
-}
-
-async fn handle_upcheck(headers: HeaderMap) -> Response {
     let accept = headers.get(header::ACCEPT).and_then(|v| v.to_str().ok());
     if prefers_explicit_json(accept) {
         (StatusCode::OK, Json(serde_json::json!({ "status": "OK" }))).into_response()
@@ -258,8 +211,6 @@ async fn handle_pq_pop(State(st): State<AppState>, Json(req): Json<PqPopRequestD
         Ok(f) => f,
         Err(e) => return json_err(StatusCode::BAD_REQUEST, e.0),
     };
-    // Strictly decode and restrict action to SignEip8483Pop BEFORE touching CMD_ADMIN so
-    // `/api/v1/pq/pop` can never bypass `--enable-admin-http=false` for other admin actions.
     let Ok(env) = decode_frame::<AdminCommandEnvelope>(&frame) else {
         return json_err(StatusCode::BAD_REQUEST, "invalid AdminCommandEnvelope frame".into());
     };
@@ -295,7 +246,7 @@ async fn handle_pq_pop(State(st): State<AppState>, Json(req): Json<PqPopRequestD
 }
 
 async fn handle_metrics(State(st): State<AppState>) -> Response {
-    if !st.enable_metrics && !st.enable_admin_http {
+    if !st.enable_metrics {
         return StatusCode::NOT_FOUND.into_response();
     }
     let (m, w) = (st.scheduler.metrics(), st.scheduler.witness_cache());
@@ -323,7 +274,8 @@ async fn handle_metrics(State(st): State<AppState>) -> Response {
 }
 
 async fn proxy_cmd(st: &AppState, cmd_id: u32, body: Bytes) -> Response {
-    match st.scheduler.invoke_raw(cmd_id, body.to_vec()).await {
+    let frame = Zeroizing::new(body.to_vec());
+    match st.scheduler.invoke_raw_zeroized(cmd_id, frame).await {
         Ok(raw) => (StatusCode::OK, [(header::CONTENT_TYPE, "application/octet-stream")], raw).into_response(),
         Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.0),
     }
@@ -335,15 +287,30 @@ struct WarmReq {
     #[serde(default)] vrf_chunks: Vec<u64>,
 }
 
+struct CancelOnDrop(Arc<AtomicBool>);
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
 async fn handle_tz_warm(State(st): State<AppState>, Path(slot_id): Path<u16>, Json(req): Json<WarmReq>) -> Response {
-    match st.scheduler.warm_validator_trees(ValidatorSlotId(slot_id), &req.bottom_trees, &req.vrf_chunks).await {
+    if req.bottom_trees.len() > MAX_WARM_TARGETS_PER_REQ || req.vrf_chunks.len() > MAX_WARM_TARGETS_PER_REQ {
+        return json_err(
+            StatusCode::BAD_REQUEST,
+            format!("warm request exceeds max {MAX_WARM_TARGETS_PER_REQ} trees/chunks per call"),
+        );
+    }
+    let cancel = Arc::new(AtomicBool::new(false));
+    let _guard = CancelOnDrop(Arc::clone(&cancel));
+    match st.scheduler.warm_validator_trees_cancellable(ValidatorSlotId(slot_id), &req.bottom_trees, &req.vrf_chunks, Some(cancel)).await {
         Ok(()) => (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response(),
         Err(e) => schedule_err_response(e),
     }
 }
 
 async fn handle_tz_witness(State(st): State<AppState>, Path((slot_id, leaf_index)): Path<(u16, u32)>) -> Response {
-    match st.scheduler.witness_cache().get_xmss_witness(ValidatorSlotId(slot_id), leaf_index) {
+    match st.scheduler.get_verified_xmss_witness(ValidatorSlotId(slot_id), leaf_index).await {
         Ok(w) => match encode_frame(&w) {
             Ok(bytes) => (StatusCode::OK, [(header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response(),
             Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),

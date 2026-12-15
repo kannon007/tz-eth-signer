@@ -1,6 +1,8 @@
 //! Pure safe `#![no_std]` Ethereum Keccak-256 sponge over RustCrypto `keccak::f1600`.
 //! Zero heap allocation, zero `unsafe`, byte-for-byte identical to `leanVM/crates/keccak256`.
 
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+
 /// Sponge rate in bytes (`1600 - 2 * 256` bits).
 pub const RATE: usize = 136;
 /// Sponge rate in 64-bit lanes.
@@ -41,8 +43,8 @@ pub fn digest_of(state: &[u64; STATE_LANES]) -> [u8; 32] {
     out
 }
 
-/// Zero-allocation streaming Keccak-256 hasher.
-#[derive(Clone)]
+/// Zero-allocation streaming Keccak-256 hasher (scrubs absorbed key/seed material on drop).
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
 pub struct Keccak256 {
     state: [u64; STATE_LANES],
     buf: [u8; RATE],
@@ -76,9 +78,21 @@ impl Keccak256 {
 
     #[inline]
     pub fn finalize(&self) -> [u8; 32] {
-        let mut state = self.state;
-        let final_blk = pad_final_block(&self.buf[..self.buf_len]);
-        absorb_bytes(&mut state, &final_blk);
+        let mut state = Zeroizing::new(self.state);
+        let tail = &self.buf[..self.buf_len];
+        let full_words = tail.len() / 8;
+        for i in 0..full_words {
+            let mut word = [0u8; 8];
+            word.copy_from_slice(&tail[8 * i..8 * i + 8]);
+            state[i] ^= u64::from_le_bytes(word);
+        }
+        let rem = &tail[full_words * 8..];
+        let mut last = [0u8; 8];
+        last[..rem.len()].copy_from_slice(rem);
+        last[rem.len()] ^= PAD_FIRST;
+        state[full_words] ^= u64::from_le_bytes(last);
+        state[RATE_LANES - 1] ^= u64::from(PAD_LAST) << 56;
+        keccak::f1600(&mut state);
         digest_of(&state)
     }
 }
