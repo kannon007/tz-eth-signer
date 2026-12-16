@@ -109,6 +109,7 @@ pub(crate) fn exec_sign_eip8483_pop<S: SecureStorage>(
     let slot = staged_vault.slot(slot_id).ok_or(TaError::UnknownValidator)?;
     let rec = staged_ledger.records.get_mut(idx).ok_or(TaError::UnknownValidator)?;
     if rec.tombstone { return Err(TaError::ValidatorDisabled); }
+    if rec.pq_recovery_locked { return Err(TaError::PolicyViolation); }
     if rec.is_dpa_locked() { return Err(TaError::ValidatorLockedDpa); }
     let xmss_pk = slot.xmss_pk.ok_or(TaError::ValidatorPendingRoot)?;
     let xmss_seed = slot.xmss_seed.as_ref().ok_or(TaError::InvalidScheme)?;
@@ -196,6 +197,7 @@ pub(crate) fn exec_sign_presigned_exit<S: SecureStorage>(
     let mut xmss_plan = None;
     let mut dirty_swm = false;
     if let Some((witness, c_offset)) = xmss_witness {
+        if rec.pq_recovery_locked { return Err(TaError::PolicyViolation); }
         if rec.is_dpa_locked() { return Err(TaError::ValidatorLockedDpa); }
         let xmss_pk = slot.xmss_pk.ok_or(TaError::ValidatorPendingRoot)?;
         let xmss_seed = slot.xmss_seed.as_ref().ok_or(TaError::InvalidScheme)?;

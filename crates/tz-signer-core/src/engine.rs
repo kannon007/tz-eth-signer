@@ -43,7 +43,7 @@ pub(crate) fn is_r0_leaf_eligible(
 ) -> bool {
     let Some(slot) = v.slot(slot_id) else { return false; };
     let Some(rec) = l.records.get(usize::from(slot_id.0)) else { return false; };
-    if rec.tombstone || slot.xmss_pk.is_none() || slot.xmss_seed.is_none() {
+    if rec.tombstone || rec.pq_recovery_locked || slot.xmss_pk.is_none() || slot.xmss_seed.is_none() {
         return false;
     }
     let b = &v.region_bounds;
@@ -288,6 +288,7 @@ impl<S: SecureStorage, E: EntropySource, C: MonotonicClock> SignerEngine<S, E, C
                 let slot = v.slot(item.slot_id).ok_or(TaError::UnknownValidator)?;
                 let rec = l.records.get(usize::from(item.slot_id.0)).ok_or(TaError::UnknownValidator)?;
                 if rec.tombstone { return Err(TaError::ValidatorDisabled); }
+                if rec.pq_recovery_locked { return Err(TaError::PolicyViolation); }
                 if rec.is_dpa_locked() { return Err(TaError::ValidatorLockedDpa); }
                 if slot.xmss_pk.is_none() { return Err(TaError::ValidatorPendingRoot); }
                 if rec.is_leaf_used_or_closed(item.leaf_index, b) {

@@ -159,6 +159,8 @@ pub struct SlotLedgerRecord {
     pub active_bls: bool,
     pub active_xmss: bool,
     pub active_vrf: bool,
+    /// Set on imported stateful PQ/VRF keys until `SkipAheadRecover` commits explicit unreachable leaf floors.
+    pub pq_recovery_locked: bool,
     pub witness_fail_strikes: u8,
 }
 
@@ -175,6 +177,7 @@ impl SlotLedgerRecord {
             active_bls,
             active_xmss,
             active_vrf,
+            pq_recovery_locked: false,
             witness_fail_strikes: 0,
         }
     }
@@ -207,6 +210,7 @@ impl SlotLedgerRecord {
             && self.region_0_att.is_empty()
             && self.region_1_slot.is_empty()
             && self.vrf.is_empty()
+            && !self.pq_recovery_locked
             && self.witness_fail_strikes == 0
             && self.region_2_gen_next == bounds[LeafRegionId::General as usize].start
             && self.region_3_bid_next == bounds[LeafRegionId::BuilderBid as usize].start

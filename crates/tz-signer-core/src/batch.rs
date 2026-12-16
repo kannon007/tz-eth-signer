@@ -190,6 +190,7 @@ fn stage_bls_item(
         .and_then(|r| r.persisted_high_slot(&v.region_bounds, spe));
     let rec = staged_ledger.records.get_mut(idx).ok_or(TaError::UnknownValidator)?;
     if rec.tombstone { return Err(TaError::ValidatorDisabled); }
+    if rec.pq_recovery_locked { return Err(TaError::PolicyViolation); }
     check_payload_policy(&v.genesis_validators_root, &v.genesis_fork_version, &v.policy, pubkey, payload)?;
     // H2 & H6 & M12: Enforce EpochLease + IntraBootBurstGuard on slot/epoch-bearing BLS duties
     // so a compromised REE cannot jump `highest_block_slot`/`highest_target_epoch` to `lease_max_slot` at t=0.
@@ -244,6 +245,7 @@ fn stage_xmss_item(
     let slot = v.slot(slot_id).ok_or((TaError::UnknownValidator, false))?;
     let rec = staged_ledger.records.get_mut(idx).ok_or((TaError::UnknownValidator, false))?;
     if rec.tombstone { return Err((TaError::ValidatorDisabled, false)); }
+    if rec.pq_recovery_locked { return Err((TaError::PolicyViolation, false)); }
     if rec.is_dpa_locked() { return Err((TaError::ValidatorLockedDpa, false)); }
     let xmss_pk = slot.xmss_pk.ok_or((TaError::ValidatorPendingRoot, false))?;
     let xmss_seed = slot.xmss_seed.as_ref().ok_or((TaError::InvalidScheme, false))?;
@@ -308,6 +310,7 @@ fn stage_vrf_item(
     let slot = v.slot(slot_id).ok_or((TaError::UnknownValidator, false))?;
     let rec = staged_ledger.records.get_mut(idx).ok_or((TaError::UnknownValidator, false))?;
     if rec.tombstone { return Err((TaError::ValidatorDisabled, false)); }
+    if rec.pq_recovery_locked { return Err((TaError::PolicyViolation, false)); }
     if rec.is_dpa_locked() { return Err((TaError::ValidatorLockedDpa, false)); }
     let vrf_seed = slot.vrf_seed.as_ref().ok_or((TaError::InvalidScheme, false))?;
     let sealed_root = slot.vrf_root_for_chunk(witness.chunk_idx).ok_or((TaError::ValidatorPendingRoot, false))?;

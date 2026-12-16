@@ -259,3 +259,192 @@ fn h5_interchange_import_powercut_recovers_tombstoned_bls_placeholders() {
         Some(TaError::StorageError)
     );
 }
+
+#[test]
+fn pq_import_recovery_lock_enforces_unreachable_floors_and_survives_powercut() {
+    use tz_signer_core::crypto::xmss;
+    let ed_sk = SigningKey::from_bytes(&[0x68; 32]);
+    let mut eng = init_engine(&ed_sk, NetworkClass::Mainnet, EpochLease { min_epoch: 0, max_epoch: 500 });
+    let status = eng.handle_get_status().unwrap();
+    let bounds = status.region_bounds;
+    let bls_sk = bls::BlsSecretKey::key_gen(&[0x55; 32]).unwrap();
+    let bls_pk = bls_sk.public_key().unwrap();
+    let secret = KeyImportSecret {
+        bls_sk: Some(*bls_sk.as_secret_bytes()),
+        xmss_seed: Some([0x7a; 32]),
+        xmss_pk: None,
+        vrf_seed: Some([0x8b; 32]),
+        vrf_root: None,
+        vrf_chunk_idx: 0,
+    };
+    let pt = postcard::to_allocvec(&secret).unwrap();
+
+    // 1. Power-cut between swm_v4 and vault commit during ImportEncryptedKeys recovers cleanly!
+    let (eph_cut, ct_cut) = admin_auth::encrypt_pq_envelope(
+        IMPORT_KEY_DOMAIN_PREFIX, &[0x31; 32], &status.import_x25519_pk, &PQ_PSK,
+        &pt, &GVR, CHAIN_ID, NetworkClass::Mainnet, 1,
+    ).unwrap();
+    eng.storage_mut().fail_next_slot = Some(StorageSlot::Vault);
+    assert_eq!(
+        eng.handle_admin(&make_admin_env(&ed_sk, 1, NetworkClass::Mainnet, &AdminAction::ImportEncryptedKeys {
+            bundles: vec![EncryptedKeyBundle { ephemeral_x25519_pk: eph_cut, scheme_id: SCHEME_DUAL_BLS_XMSS, ciphertext: ct_cut }],
+        })),
+        Err(TaError::StorageError)
+    );
+    let mut eng = SignerEngine::open(eng.storage().clone(), DeterministicTestRng::new([4; 32]), TestMonotonicClock::new(0)).unwrap();
+    assert_eq!(eng.handle_get_pubkeys().unwrap().validators.len(), 0);
+
+    // 2. Clean import sets persistent FLAG_PQ_RECOVERY_LOCKED inside the 84-byte swm_v4 record.
+    let (eph_ok, ct_ok) = admin_auth::encrypt_pq_envelope(
+        IMPORT_KEY_DOMAIN_PREFIX, &[0x32; 32], &status.import_x25519_pk, &PQ_PSK,
+        &pt, &GVR, CHAIN_ID, NetworkClass::Mainnet, 1,
+    ).unwrap();
+    let slot_id = match eng.handle_admin(&make_admin_env(&ed_sk, 1, NetworkClass::Mainnet, &AdminAction::ImportEncryptedKeys {
+        bundles: vec![EncryptedKeyBundle { ephemeral_x25519_pk: eph_ok, scheme_id: SCHEME_DUAL_BLS_XMSS, ciphertext: ct_ok }],
+    })).unwrap() {
+        AdminResponse::KeysImported(v) => v[0].slot_id,
+        other => panic!("{other:?}"),
+    };
+    let mut eng = SignerEngine::open(eng.storage().clone(), DeterministicTestRng::new([5; 32]), TestMonotonicClock::new(0)).unwrap();
+
+    // 3. Pre-warming (ExportPublicLeaves + FinalizeTree) STILL works while signing-locked!
+    let pp = xmss::public_param(&xmss::scheme_seed(&[0x7a; 32]));
+    let (top_heap, top_roots, top_macs) = export_xmss_tree(&eng, slot_id, LeafExportKind::Top, &pp);
+    let xmss_pk = match eng.handle_finalize_tree(&FinalizeTreeRequest {
+        slot_id, kind: FinalizeTreeKind::Top { chunk_roots: Box::new(top_roots), chunk_macs: Box::new(top_macs) },
+    }).unwrap() {
+        FinalizeTreeResponse::TopFinalized { xmss_pk } => xmss_pk,
+        other => panic!("{other:?}"),
+    };
+    let (bot1_heap, bot1_roots, bot1_macs) = export_xmss_tree(&eng, slot_id, LeafExportKind::Bottom { tree_idx: 1 }, &pp);
+    let (bot1_root, top_sig1) = match eng.handle_finalize_tree(&FinalizeTreeRequest {
+        slot_id,
+        kind: FinalizeTreeKind::Bottom {
+            tree_idx: 1, chunk_roots: Box::new(bot1_roots), chunk_macs: Box::new(bot1_macs), top_path: heap_path_16(&top_heap, 1),
+        },
+    }).unwrap() {
+        FinalizeTreeResponse::BottomSigned { bottom_root, top_signature, .. } => (bottom_root, top_signature),
+        other => panic!("{other:?}"),
+    };
+
+    // 4. While recovery-locked, ALL signing/oracle paths reject with PolicyViolation (0 DPA strikes)!
+    assert_eq!(
+        eng.handle_derive_r0(&DeriveR0Request { items: vec![DeriveR0Item { slot_id, leaf_index: bounds[0].start + 10, message: [0x11; 32] }] })
+            .unwrap().results[0],
+        TaResult::Err(TaError::PolicyViolation)
+    );
+    let att_10 = PqDutyPayload::Attestation {
+        fork_info: make_fork_info(GVR),
+        attestation: AttestationData {
+            slot: 320, index: 0, beacon_block_root: [0x22; 32],
+            source: Checkpoint { epoch: 9, root: [0x33; 32] },
+            target: Checkpoint { epoch: 10, root: [0x44; 32] },
+        },
+    };
+    let w_10 = XmssWitness { bottom_path: heap_path_16(&bot1_heap, 10), bottom_root: bot1_root, top_signature: top_sig1.clone() };
+    let locked_batch = eng.handle_sign_batch(&SignBatchRequest {
+        items: vec![
+            xmss_batch_item(slot_id, att_10.clone(), w_10.clone(), C_OFFSET_TA_FALLBACK, None),
+            SignBatchItem::Bls {
+                pubkey: bls_pk,
+                payload: SigningPayload::Attestation {
+                    fork_info: make_fork_info(GVR),
+                    attestation: AttestationData {
+                        slot: 320, index: 0, beacon_block_root: [0x22; 32],
+                        source: Checkpoint { epoch: 9, root: [0x33; 32] },
+                        target: Checkpoint { epoch: 10, root: [0x44; 32] },
+                    },
+                },
+            },
+        ],
+    }).unwrap();
+    assert_eq!(locked_batch.results[0], SignBatchItemResult::Error(TaError::PolicyViolation));
+    assert_eq!(locked_batch.results[1], SignBatchItemResult::Error(TaError::PolicyViolation));
+    assert_eq!(eng.handle_get_status().unwrap().locked_dpa_count, 0);
+
+    // 5. Hollow SkipAheadRecover (missing Region 2/3 or below new_lease.min_epoch) MUST FAIL and stay locked!
+    let mut nonce = 2u64;
+    assert_eq!(
+        eng.handle_admin(&make_admin_env(&ed_sk, nonce, NetworkClass::Mainnet, &AdminAction::SkipAheadRecover {
+            slot_id, new_lease: EpochLease { min_epoch: 100, max_epoch: 1000 },
+            min_att_leaf: Some(bounds[0].start + 100), min_slot_leaf: Some(bounds[1].start + 100 * 32 * 4),
+            min_gen_leaf: None, min_bid_leaf: Some(bounds[3].start + 1000), min_vrf_slot: Some(3200),
+            reset_dpa_strikes: false,
+        })),
+        Err(TaError::PolicyViolation)
+    );
+    assert_eq!(
+        eng.handle_admin(&make_admin_env(&ed_sk, nonce, NetworkClass::Mainnet, &AdminAction::SkipAheadRecover {
+            slot_id, new_lease: EpochLease { min_epoch: 100, max_epoch: 1000 },
+            min_att_leaf: Some(bounds[0].start + 50), min_slot_leaf: Some(bounds[1].start + 100 * 32 * 4),
+            min_gen_leaf: Some(bounds[2].start + 65_536), min_bid_leaf: Some(bounds[3].start + 65_536), min_vrf_slot: Some(3200),
+            reset_dpa_strikes: false,
+        })),
+        Err(TaError::PolicyViolation)
+    );
+
+    // 6. Full SkipAheadRecover across all 4 regions + VRF unlocks cleanly and seals BLS floors too!
+    eng.handle_admin(&make_admin_env(&ed_sk, nonce, NetworkClass::Mainnet, &AdminAction::SkipAheadRecover {
+        slot_id, new_lease: EpochLease { min_epoch: 100, max_epoch: 1000 },
+        min_att_leaf: Some(bounds[0].start + 100),
+        min_slot_leaf: Some(bounds[1].start + 100 * 32 * 4),
+        min_gen_leaf: Some(bounds[2].start + 65_536),
+        min_bid_leaf: Some(bounds[3].start + 65_536),
+        min_vrf_slot: Some(3200),
+        reset_dpa_strikes: false,
+    })).unwrap();
+    // Leaf 10 (< floor 100) is permanently closed; leaf 100 signs and verifies cleanly!
+    let att_100 = PqDutyPayload::Attestation {
+        fork_info: make_fork_info(GVR),
+        attestation: AttestationData {
+            slot: 3200, index: 0, beacon_block_root: [0x55; 32],
+            source: Checkpoint { epoch: 99, root: [0x66; 32] },
+            target: Checkpoint { epoch: 100, root: [0x77; 32] },
+        },
+    };
+    let w_100 = XmssWitness { bottom_path: heap_path_16(&bot1_heap, 100), bottom_root: bot1_root, top_signature: top_sig1 };
+    let unlocked = eng.handle_sign_batch(&SignBatchRequest {
+        items: vec![xmss_batch_item(slot_id, att_100, w_100, C_OFFSET_TA_FALLBACK, None)],
+    }).unwrap();
+    match &unlocked.results[0] {
+        SignBatchItemResult::XmssSignature { leaf_index, signature, signing_root } => {
+            assert_eq!(*leaf_index, bounds[0].start + 100);
+            let sig_arr: &[u8; XMSS_SIG_LEN] = signature.as_slice().try_into().unwrap();
+            assert!(xmss::verify_signature(&xmss_pk, signing_root, sig_arr));
+        }
+        other => panic!("expected XmssSignature, got {other:?}"),
+    }
+    // Lowering EpochLease afterwards STILL cannot sign BLS epoch 99 (sealed by SkipAheadRecover)!
+    nonce += 1;
+    eng.handle_admin(&make_admin_env(&ed_sk, nonce, NetworkClass::Mainnet, &AdminAction::UpdateEpochLease {
+        lease: EpochLease { min_epoch: 0, max_epoch: 1000 },
+    })).unwrap();
+    let old_bls = eng.handle_sign_batch(&SignBatchRequest {
+        items: vec![SignBatchItem::Bls {
+            pubkey: bls_pk,
+            payload: SigningPayload::Attestation {
+                fork_info: make_fork_info(GVR),
+                attestation: AttestationData {
+                    slot: 3199, index: 0, beacon_block_root: [1; 32],
+                    source: Checkpoint { epoch: 98, root: [2; 32] },
+                    target: Checkpoint { epoch: 99, root: [3; 32] },
+                },
+            },
+        }],
+    }).unwrap();
+    assert_eq!(old_bls.results[0], SignBatchItemResult::Error(TaError::SlashingViolation));
+
+    // 7. DisableKey tombstones permanently — SkipAheadRecover MUST reject tombstoned slots!
+    nonce += 1;
+    eng.handle_admin(&make_admin_env(&ed_sk, nonce, NetworkClass::Mainnet, &AdminAction::DisableKey { slot_id })).unwrap();
+    nonce += 1;
+    assert_eq!(
+        eng.handle_admin(&make_admin_env(&ed_sk, nonce, NetworkClass::Mainnet, &AdminAction::SkipAheadRecover {
+            slot_id, new_lease: EpochLease { min_epoch: 200, max_epoch: 1000 },
+            min_att_leaf: Some(bounds[0].start + 200), min_slot_leaf: Some(bounds[1].start + 200 * 32 * 4),
+            min_gen_leaf: Some(bounds[2].start + 131_072), min_bid_leaf: Some(bounds[3].start + 131_072),
+            min_vrf_slot: Some(6400), reset_dpa_strikes: false,
+        })),
+        Err(TaError::ValidatorDisabled)
+    );
+}

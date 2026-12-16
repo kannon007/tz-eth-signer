@@ -142,14 +142,44 @@ pub fn execute_admin<S: SecureStorage, E: EntropySource>(
         AdminAction::SkipAheadRecover {
             slot_id, new_lease, min_att_leaf, min_slot_leaf, min_gen_leaf, min_bid_leaf, min_vrf_slot, reset_dpa_strikes,
         } => {
-            validate_epoch_lease(&new_lease, staged_vault.policy.preset.slots_per_epoch())?;
+            let spe = staged_vault.policy.preset.slots_per_epoch();
+            validate_epoch_lease(&new_lease, spe)?;
             let rec = staged_ledger.records.get_mut(usize::from(slot_id.0)).ok_or(TaError::UnknownValidator)?;
+            if rec.tombstone { return Err(TaError::ValidatorDisabled); }
             let b = staged_vault.region_bounds;
+            if rec.pq_recovery_locked {
+                // Safe-by-construction unlock: every active stateful PQ/VRF domain MUST explicitly advance past
+                // its initial start (and cover `new_lease.min_epoch`) so a restored board cannot reuse dead-board leaves.
+                let min_lease_slot = new_lease.min_epoch.saturating_mul(spe);
+                if rec.active_xmss {
+                    let req_att = u32::try_from(u64::from(b[0].start).saturating_add(new_lease.min_epoch))
+                        .unwrap_or(b[0].end).min(b[0].end);
+                    let req_slot = u32::try_from(u64::from(b[1].start).saturating_add(min_lease_slot.saturating_mul(4)))
+                        .unwrap_or(b[1].end).min(b[1].end);
+                    let ok_att = min_att_leaf.is_some_and(|m| m > b[0].start && m <= b[0].end && m >= req_att);
+                    let ok_slot = min_slot_leaf.is_some_and(|m| m > b[1].start && m <= b[1].end && m >= req_slot);
+                    let ok_gen = min_gen_leaf.is_some_and(|m| m > b[2].start && m <= b[2].end);
+                    let ok_bid = min_bid_leaf.is_some_and(|m| m > b[3].start && m <= b[3].end);
+                    if !(ok_att && ok_slot && ok_gen && ok_bid) {
+                        return Err(TaError::PolicyViolation);
+                    }
+                }
+                if rec.active_vrf && !min_vrf_slot.is_some_and(|s| s > 0 && s >= min_lease_slot) {
+                    return Err(TaError::PolicyViolation);
+                }
+            }
             if let Some(m) = min_att_leaf { rec.region_0_att.skip_ahead_min(m, b[0]); }
             if let Some(m) = min_slot_leaf { rec.region_1_slot.skip_ahead_min(m, b[1]); }
             if let Some(m) = min_gen_leaf { rec.region_2_gen_next = rec.region_2_gen_next.max(m.min(b[2].end)); }
             if let Some(m) = min_bid_leaf { rec.region_3_bid_next = rec.region_3_bid_next.max(m.min(b[3].end)); }
             if let Some(m) = min_vrf_slot { rec.vrf.skip_ahead_min(m); }
+            if rec.active_bls && new_lease.min_epoch > 0 {
+                let min_blk_floor = new_lease.min_epoch.saturating_mul(spe).saturating_sub(1);
+                let min_tgt_floor = new_lease.min_epoch.saturating_sub(1);
+                let min_src_floor = new_lease.min_epoch.saturating_sub(2);
+                rec.bls.merge_monotonic(Some(min_blk_floor), Some(min_src_floor), Some(min_tgt_floor));
+            }
+            rec.pq_recovery_locked = false;
             if reset_dpa_strikes { rec.reset_dpa_strikes(); }
             staged_vault.epoch_lease = new_lease;
             commit_staged(&staged_vault, &staged_ledger, storage, false, true)?;

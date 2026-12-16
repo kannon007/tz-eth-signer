@@ -139,6 +139,8 @@ pub(crate) fn stage_import_key(
             rec.active_bls = want_bls;
             rec.active_xmss = want_xmss;
             rec.active_vrf = ex.vrf_seed.is_some();
+            // Imported stateful PQ/VRF secrets start signing-locked until SkipAheadRecover commits unreachable floors.
+            rec.pq_recovery_locked = want_xmss || ex.vrf_seed.is_some();
             return Ok(ex.to_pubkey_info(rec));
         }
     }
@@ -149,7 +151,9 @@ pub(crate) fn stage_import_key(
         slot_id, scheme_id, bls_sk, bls_pk, xmss_seed, xmss_public_param, xmss_pk: None,
         vrf_seed, vrf_roots: [None, None],
     };
-    let rec = SlotLedgerRecord::new(&vault.region_bounds, want_bls, want_xmss, slot.vrf_seed.is_some());
+    let mut rec = SlotLedgerRecord::new(&vault.region_bounds, want_bls, want_xmss, slot.vrf_seed.is_some());
+    // Imported stateful PQ/VRF secrets start signing-locked until SkipAheadRecover commits unreachable floors.
+    rec.pq_recovery_locked = want_xmss || slot.vrf_seed.is_some();
     let info = slot.to_pubkey_info(&rec);
     if let Some(bpk) = slot.bls_pk { vault.bls_index.insert(bpk, slot_id); }
     vault.slots.push(slot);

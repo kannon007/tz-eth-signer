@@ -22,12 +22,14 @@ const FLAG_TOMBSTONE: u16 = 1 << 2;
 const FLAG_ACTIVE_BLS: u16 = 1 << 3;
 const FLAG_ACTIVE_XMSS: u16 = 1 << 4;
 const FLAG_ACTIVE_VRF: u16 = 1 << 5;
+const FLAG_PQ_RECOVERY_LOCKED: u16 = 1 << 6;
 const ALL_VALID_FLAGS: u16 = FLAG_HAS_BLS_BLOCK
     | FLAG_HAS_BLS_ATT
     | FLAG_TOMBSTONE
     | FLAG_ACTIVE_BLS
     | FLAG_ACTIVE_XMSS
-    | FLAG_ACTIVE_VRF;
+    | FLAG_ACTIVE_VRF
+    | FLAG_PQ_RECOVERY_LOCKED;
 
 /// Seals `magic(4) || ver(1) || payload || SHA-256(header || payload)` for RPMB objects.
 pub(crate) fn seal_tagged_object(magic: [u8; 4], ver: u8, payload: &[u8]) -> Vec<u8> {
@@ -76,6 +78,7 @@ impl SlotLedgerRecord {
         if self.active_bls { flags |= FLAG_ACTIVE_BLS; }
         if self.active_xmss { flags |= FLAG_ACTIVE_XMSS; }
         if self.active_vrf { flags |= FLAG_ACTIVE_VRF; }
+        if self.pq_recovery_locked { flags |= FLAG_PQ_RECOVERY_LOCKED; }
         out[80..82].copy_from_slice(&flags.to_le_bytes());
         out[82] = self.witness_fail_strikes;
         out
@@ -121,6 +124,7 @@ impl SlotLedgerRecord {
             active_bls: (flags & FLAG_ACTIVE_BLS) != 0,
             active_xmss: (flags & FLAG_ACTIVE_XMSS) != 0,
             active_vrf: (flags & FLAG_ACTIVE_VRF) != 0,
+            pq_recovery_locked: (flags & FLAG_PQ_RECOVERY_LOCKED) != 0,
             witness_fail_strikes: b[82],
         })
     }
@@ -172,6 +176,7 @@ impl HotLedger {
                 || !r.region_1_slot.is_empty()
                 || !r.vrf.is_empty()
                 || r.tombstone
+                || r.pq_recovery_locked
                 || r.witness_fail_strikes > 0
                 || r.region_2_gen_next > 0
                 || r.region_3_bid_next > 0
