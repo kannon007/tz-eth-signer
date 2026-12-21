@@ -9,6 +9,8 @@ members = [
 ]
 exclude = [
     "crates/tz-signer-ta",
+    "crates/lean_xmss_v25",
+    "crates/keccak256_v25",
 ]
 
 [workspace.package]
