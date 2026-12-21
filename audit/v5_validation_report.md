@@ -128,7 +128,7 @@ python3 -c 'import hashlib,pathlib,struct,sys,uuid; d=pathlib.Path(sys.argv[1]).
 
 ## 6. External Regex Secret Scanner False-Positive Waiver Table
 
-The repository's built-in portable CI scanner (`.github/workflows/v5-ci.yml`) reports **`0` hits** across all tracked files. Generic external regex secret scanners match the following `4` untouched ERC-2335 baseline lines; all `4` are verified non-secret false positives and formally waived:
+The repository's fail-closed CI and audit gates (`.github/workflows/v5-ci.yml` and `scripts/v5_audit.ps1`) enforce these 4 hash-pinned ERC-2335 false-positive waivers and the immutable upstream ERC-2335 Markdown link exclusion against [`audit/scanner_waivers.json`](scanner_waivers.json) (any unwaived hit, hash drift, or stale waiver fails closed with exit `1`):
 
 | # | Repository Path & Exact Line | Match Cause & Non-Secret Verification | Immutability / Retention Rationale | CI Verification & Waiver Status |
 |---|---|---|---|---|

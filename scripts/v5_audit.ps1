@@ -106,12 +106,23 @@ function Assert-ThreadpoolOnlyUnderBlstNoThreads {
     }
 }
 
-Write-Host '=== [1/5] Toolchain & workspace check ==='
+function Get-Sha256HexBytes {
+    param([byte[]]$Data)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $bytes = $sha.ComputeHash($Data)
+        return ([System.BitConverter]::ToString($bytes) -replace '-', '').ToLowerInvariant()
+    } finally {
+        $sha.Dispose()
+    }
+}
+
+Write-Host '=== [1/7] Toolchain & workspace check ==='
 $rust = & rustc +1.96.0 --version
 Set-Content -Path (Join-Path $out 'rustc-version.txt') -Value $rust
 [void](Invoke-CargoCapture 'workspace-check.txt' @('check', '--workspace', '--locked'))
 
-Write-Host '=== [2/5] G1 dependency-tree isolation across all manifests ==='
+Write-Host '=== [2/7] G1 dependency-tree isolation across all manifests ==='
 $defaultForbidden = @('\btz-v5\b', '\blean_xmss_v25\b', '\bkeccak256_v25\b', '\btest-utils\b')
 $taHostForbidden = @('\btokio\b', '\bserde_json\b', '\baxum\b', '\brayon\b', '\btest-utils\b', 'feature "std"')
 $expRequired = @('\btz-v5\b', '\blean_xmss_v25\b', '\bkeccak256_v25\b')
@@ -149,7 +160,7 @@ Assert-TreeAbsent 'ta-tree-dev' $taDevTree $taHostForbidden
 $qemuDefaultTree = Invoke-CargoCapture 'qemu-tree-default.txt' @('tree', '--manifest-path', 'optee/qemu-harness/Cargo.toml', '-e', 'normal', '--locked')
 Assert-TreeAbsent 'qemu-tree-default' $qemuDefaultTree @('\btz-v5\b', '\blean_xmss_v25\b', '\bkeccak256_v25\b')
 
-Write-Host '=== [3/5] Production PQ fail-closed gate & build default ==='
+Write-Host '=== [3/7] Production PQ fail-closed gate & build default ==='
 $tzV5Lib = Get-Content -LiteralPath (Join-Path $repoRoot 'crates\tz-v5\src\lib.rs') -Raw
 if ($tzV5Lib -notmatch 'pub const fn production_pq_enabled\(\) -> bool \{\s*false\s*\}') {
     throw 'tz_v5::production_pq_enabled() must return false'
@@ -164,7 +175,7 @@ if ($buildSh -notmatch 'HARNESS_FEATURES="\$\{HARNESS_FEATURES:-\}"') {
     throw 'optee/scripts/build_ta_and_http.sh must default HARNESS_FEATURES="${HARNESS_FEATURES:-}"'
 }
 
-Write-Host '=== [4/5] Prototype removal, dead-symbol & panic-free invariants ==='
+Write-Host '=== [4/7] Prototype removal, dead-symbol & panic-free invariants ==='
 foreach ($removedDir in @('offline-v5', 'tools')) {
     if (Test-Path -LiteralPath (Join-Path $repoRoot $removedDir)) {
         throw "Removed prototype directory still exists: $removedDir"
@@ -213,9 +224,9 @@ if ($cliRsRaw -match $forbiddenSecretFields -or $cliRsRaw -match $forbiddenSecre
     throw "Forbidden plaintext secret CLI flag detected in crates/tz-admin-cli/src/cli.rs ($($Matches[0]))"
 }
 
-Write-Host '=== [5/5] Test vector MANIFEST integrity & audit checksums ==='
+Write-Host '=== [5/7] Test vector MANIFEST integrity ==='
 $manifestPath = Join-Path $repoRoot 'test-vectors\MANIFEST.json'
-$manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+$manifest = [System.IO.File]::ReadAllText($manifestPath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
 $xmssVec = $manifest.sources.lean_xmss
 $vecDir = Join-Path $repoRoot ($xmssVec.local_dir -replace '/', '\')
 $vecCount = 0
@@ -235,6 +246,204 @@ foreach ($prop in $xmssVec.files.PSObject.Properties) {
     $vecCount++
 }
 
+Write-Host '=== [6/7] Repository Markdown relative link audit (hash-pinned upstream exclusions) ==='
+$waiverPath = Join-Path $repoRoot 'audit\scanner_waivers.json'
+if (-not (Test-Path -LiteralPath $waiverPath)) {
+    throw "Missing auditable waiver manifest: $waiverPath"
+}
+$waiverDoc = [System.IO.File]::ReadAllText($waiverPath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+$utf8 = [System.Text.Encoding]::UTF8
+
+$mdExclusions = @{}
+foreach ($ex in $waiverDoc.immutable_markdown_link_exclusions) {
+    $exRel = $ex.path
+    $exFull = Join-Path $repoRoot ($exRel -replace '/', '\')
+    if (-not (Test-Path -LiteralPath $exFull -PathType Leaf)) {
+        throw "Missing immutable Markdown exclusion file: $exRel"
+    }
+    $diskSha = Get-Sha256Hex -FilePath $exFull
+    if ($diskSha -ne $ex.file_sha256.ToLowerInvariant()) {
+        throw "Hash drift on excluded spec ${exRel}: disk=$diskSha != waiver=$($ex.file_sha256)"
+    }
+    $manifestSha = $manifest.sources.($ex.manifest_source_key).sha256.ToLowerInvariant()
+    if ($diskSha -ne $manifestSha) {
+        throw "MANIFEST mismatch on excluded spec ${exRel}: disk=$diskSha != manifest=$manifestSha"
+    }
+    $mdExclusions[$exRel] = @($ex.expected_upstream_links | ForEach-Object { "$($_.line):$($_.target)" })
+}
+
+Push-Location $repoRoot
+try {
+    $mdFiles = @(& git ls-files '*.md')
+    if ($LASTEXITCODE -ne 0) { throw 'git ls-files *.md failed' }
+    $trackedAll = @(& git ls-files)
+    if ($LASTEXITCODE -ne 0) { throw 'git ls-files failed' }
+} finally {
+    Pop-Location
+}
+
+$linkRx = [regex]'!?\[[^\]]*\]\(([^)]+)\)'
+$inlineCodeRx = [regex]'`[^`]*`'
+$repoDocCount = 0
+$repoLinkCount = 0
+$excludedLinkCount = 0
+$brokenLinks = New-Object System.Collections.Generic.List[string]
+
+foreach ($rel in $mdFiles) {
+    $full = Join-Path $repoRoot ($rel -replace '/', '\')
+    $text = [System.IO.File]::ReadAllText($full, $utf8) -replace "`r`n", "`n"
+    $lines = $text -split "`n"
+    $inFence = $false
+    $foundLinks = New-Object System.Collections.Generic.List[string]
+    $foundParts = New-Object System.Collections.Generic.List[object]
+    for ($idx = 0; $idx -lt $lines.Length; $idx++) {
+        $line = $lines[$idx]
+        $trimmed = $line.TrimStart()
+        if ($trimmed.StartsWith('```') -or $trimmed.StartsWith('~~~')) {
+            $inFence = -not $inFence
+            continue
+        }
+        if ($inFence) { continue }
+        $cleaned = $inlineCodeRx.Replace($line, '')
+        foreach ($m in $linkRx.Matches($cleaned)) {
+            $raw = $m.Groups[1].Value.Trim()
+            if ($raw.StartsWith('<') -and $raw.EndsWith('>')) {
+                $raw = $raw.Substring(1, $raw.Length - 2).Trim()
+            }
+            $target = if ($raw.Length -gt 0) { ($raw -split '\s+')[0] } else { '' }
+            if ($target.Length -eq 0 -or $target -match '^(?:https?://|mailto:|#)') { continue }
+            $pathPart = ($target -split '#', 2)[0]
+            if ($pathPart.Length -eq 0) { continue }
+            $ln = $idx + 1
+            $foundLinks.Add("${ln}:${pathPart}")
+            $foundParts.Add([PSCustomObject]@{ Line = $ln; Path = $pathPart })
+        }
+    }
+    if ($mdExclusions.ContainsKey($rel)) {
+        $expectedStr = $mdExclusions[$rel] -join '|'
+        $foundStr = ($foundLinks.ToArray()) -join '|'
+        if ($foundStr -ne $expectedStr) {
+            throw "Upstream link drift in hash-pinned ${rel}: found=[$foundStr] != expected=[$expectedStr]"
+        }
+        $excludedLinkCount += $foundLinks.Count
+    } else {
+        $repoDocCount++
+        $parentDir = [System.IO.Path]::GetDirectoryName($full)
+        foreach ($item in $foundParts) {
+            $repoLinkCount++
+            $resolved = [System.IO.Path]::GetFullPath((Join-Path $parentDir ($item.Path -replace '/', '\')))
+            if (-not (Test-Path -LiteralPath $resolved)) {
+                $brokenLinks.Add("${rel}:$($item.Line) -> $($item.Path)")
+            }
+        }
+    }
+}
+if ($brokenLinks.Count -gt 0) {
+    throw ("Broken repository Markdown relative links:`n" + ($brokenLinks -join "`n"))
+}
+Write-Host "Markdown link audit PASSED: $repoDocCount repo docs ($repoLinkCount links, 0 broken); $($mdExclusions.Count) hash-pinned immutable upstream spec excluded ($excludedLinkCount upstream-relative links)"
+
+Write-Host '=== [7/7] Auditable zero-secret & zero-personal-path scan (hash-pinned waivers) ==='
+$secretWaivers = @{}
+foreach ($w in $waiverDoc.secret_scanner_waivers) {
+    $wRel = $w.path
+    $wLine = [int]$w.line
+    $wFull = Join-Path $repoRoot ($wRel -replace '/', '\')
+    if (-not (Test-Path -LiteralPath $wFull -PathType Leaf)) {
+        throw "Waived file missing: $wRel"
+    }
+    $lfText = [System.IO.File]::ReadAllText($wFull, $utf8) -replace "`r`n", "`n"
+    $lfSha = Get-Sha256HexBytes -Data ($utf8.GetBytes($lfText))
+    if ($lfSha -ne $w.file_sha256_lf.ToLowerInvariant()) {
+        throw "Waiver file hash drift on ${wRel}: disk=$lfSha != waiver=$($w.file_sha256_lf)"
+    }
+    $wLines = $lfText -split "`n"
+    if ($wLine -lt 1 -or $wLine -gt $wLines.Length) {
+        throw "Waiver line out of range: ${wRel}:${wLine}"
+    }
+    $lineSha = Get-Sha256HexBytes -Data ($utf8.GetBytes($wLines[$wLine - 1].Trim()))
+    if ($lineSha -ne $w.line_sha256.ToLowerInvariant()) {
+        throw "Waiver line hash drift on ${wRel}:${wLine}: disk=$lineSha != waiver=$($w.line_sha256)"
+    }
+    $wKey = "${wRel}:${wLine}"
+    if ($secretWaivers.ContainsKey($wKey)) {
+        throw "Duplicate secret waiver entry: $wKey"
+    }
+    $secretWaivers[$wKey] = $w
+}
+
+$pemRx = [regex]'-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----'
+$tokenRxs = @(
+    @('SK_KEY', [regex]'\bsk-[A-Za-z0-9_-]{20,}\b'),
+    @('GITHUB_TOKEN', [regex]'\b(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b'),
+    @('SLACK_TOKEN', [regex]'\bxox[baprs]-[A-Za-z0-9-]{10,}\b'),
+    @('TG_BOT_TOKEN', [regex]'\b\d{8,10}:[A-Za-z0-9_-]{35}\b')
+)
+$kvRx = [regex]'(?i)\b(PRIVATE_KEY|SECRET_KEY|MNEMONIC|PASSWORD|PASSWD|SSH_PASS|AUTH_TOKEN|DB_PASS)\s*([:=])\s*([''"`]?)([^\s''"`\r\n]{6,})\3'
+$uriAuthRx = [regex]'([A-Za-z][A-Za-z0-9+.-]*://[^/\s:@''"<>]*:)([^@\s/''"<>]{4,})(@[A-Za-z0-9.-]+)'
+$pathRxs = @(
+    @('WIN_USER_PATH', [regex]('[A-Za-z]:[/\\]' + 'Users' + '[/\\][A-Za-z0-9._-]+')),
+    @('WIN_WORK_PATH', [regex]('[A-Za-z]:[/\\]' + 'my_work' + '[/\\]')),
+    @('MAC_USER_PATH', [regex]('/' + 'Users' + '/[A-Za-z0-9._-]+/')),
+    @('LINUX_HOME_PATH', [regex]('/' + 'home' + '/[a-z_][a-z0-9_-]*/'))
+)
+$placeholders = @('<redacted>', 'redacted', 'example', 'changeme', 'none', 'null', '<password>', 'your_password', 'xxx', '******')
+$skipExt = @('.png', '.jpg', '.jpeg', '.gif', '.ico', '.pdf', '.bin', '.ta', '.tar', '.gz', '.zip', '.ssz')
+
+$unwaivedHits = New-Object System.Collections.Generic.List[string]
+$matchedWaivers = New-Object System.Collections.Generic.HashSet[string]
+
+foreach ($rel in $trackedAll) {
+    $full = Join-Path $repoRoot ($rel -replace '/', '\')
+    if (-not (Test-Path -LiteralPath $full -PathType Leaf)) { continue }
+    $ext = [System.IO.Path]::GetExtension($full).ToLowerInvariant()
+    if ($ext -in $skipExt) { continue }
+    $content = [System.IO.File]::ReadAllText($full, $utf8) -replace "`r`n", "`n"
+    $lines = $content -split "`n"
+    for ($idx = 0; $idx -lt $lines.Length; $idx++) {
+        $line = $lines[$idx]
+        $ln = $idx + 1
+        if ($pemRx.IsMatch($line)) {
+            $unwaivedHits.Add("${rel}:${ln}: PEM private key marker")
+        }
+        foreach ($pair in $tokenRxs) {
+            if ($pair[1].IsMatch($line)) {
+                $unwaivedHits.Add("${rel}:${ln}: $($pair[0])")
+            }
+        }
+        $mKv = $kvRx.Match($line)
+        if ($mKv.Success) {
+            $val = $mKv.Groups[4].Value.ToLowerInvariant()
+            if ($val -notin $placeholders) {
+                $wKey = "${rel}:${ln}"
+                if ($secretWaivers.ContainsKey($wKey)) {
+                    [void]$matchedWaivers.Add($wKey)
+                } else {
+                    $unwaivedHits.Add("${rel}:${ln}: Unwaived $($mKv.Groups[1].Value) assignment")
+                }
+            }
+        }
+        $mUri = $uriAuthRx.Match($line)
+        if ($mUri.Success -and ($mUri.Groups[2].Value.ToLowerInvariant() -notin $placeholders)) {
+            $unwaivedHits.Add("${rel}:${ln}: Plaintext URI password")
+        }
+        foreach ($pair in $pathRxs) {
+            if ($pair[1].IsMatch($line)) {
+                $unwaivedHits.Add("${rel}:${ln}: Personal path ($($pair[0]))")
+            }
+        }
+    }
+}
+
+$staleWaivers = @($secretWaivers.Keys | Where-Object { -not $matchedWaivers.Contains($_) } | Sort-Object)
+if ($unwaivedHits.Count -gt 0) {
+    throw ("Secret & personal-path audit FAILED (unwaived hits):`n" + ($unwaivedHits -join "`n"))
+}
+if ($staleWaivers.Count -gt 0) {
+    throw ("Secret & personal-path audit FAILED (stale/unused waivers):`n" + ($staleWaivers -join "`n"))
+}
+Write-Host "Secret & personal-path audit PASSED: $($trackedAll.Count) tracked files, 0 unwaived hits, $($matchedWaivers.Count)/$($secretWaivers.Count) hash-pinned ERC-2335 false-positive waivers verified"
+
 $hashes = Get-ChildItem -LiteralPath $out -File |
     Where-Object { $_.Name -ne 'SHA256SUMS.txt' } |
     Sort-Object -Property Name |
@@ -247,4 +456,4 @@ $hashes = Get-ChildItem -LiteralPath $out -File |
     }
 $hashes | Format-Table -AutoSize | Out-String -Width 4096 | Set-Content -Path (Join-Path $out 'SHA256SUMS.txt')
 
-Write-Host "V5 audit PASSED: G1 isolation (8 trees), PQ fail-closed gate, 0 banned/panic/fallback/plaintext-secret-flag hits, $vecCount/5 vectors verified. Scratch logs in $out"
+Write-Host "V5 audit PASSED: G1 isolation (8 trees), PQ fail-closed gate, 0 banned/panic/fallback/plaintext-secret-flag hits, $vecCount/5 vectors, $repoDocCount docs ($repoLinkCount links, 0 broken), and $($matchedWaivers.Count)/$($secretWaivers.Count) hash-pinned secret waivers verified. Scratch logs in $out"

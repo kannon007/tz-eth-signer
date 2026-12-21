@@ -69,6 +69,8 @@
 
 ### 外部正则密钥扫描器误报正式豁免表（External Regex Secret Scanner False-Positive Waiver Table）
 
+以下 4 项基线误报及上游不可变规范链接排除项均以内容哈希强绑定于机读清单 [`audit/scanner_waivers.json`](../audit/scanner_waivers.json)，由 `.github/workflows/v5-ci.yml` 与 `scripts/v5_audit.ps1` 同步执行 fail-closed 核验。
+
 | # | 仓库相对路径与精确行号 | 命中原因与非真实凭据实证 | 不可修改理由 | 本仓 CI 核验与豁免状态 |
 |---|---|---|---|---|
 | 1 | `crates/tz-admin-cli/src/eip2335.rs:25` | Rust `DecryptedKeystore` 结构体字段 `secret_key` 的类型声明（类型为 `Zeroizing<[u8; 32]>`），触发通用键值正则，不含任何明文密钥或字面量凭据。 | ERC-2335 解密结构体零清零内存类型定义，支撑官方 ERC-2335 测试向量的零 Mock 解密校验，修改字段/类型将破坏既有 API 与类型契约。 | `.github/workflows/v5-ci.yml` 便携零密钥扫描 **`0` 命中**；外部正则扫描器正式豁免。 |
