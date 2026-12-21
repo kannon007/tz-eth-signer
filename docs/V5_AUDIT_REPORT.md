@@ -1,6 +1,6 @@
 # V5 Clean-Slate 验收证据索引
 
-本文件仅记录当前 `feat/v5-clean-slate` 分支（Commits 1–11，基线 `4d4047d` 之上）已实证取得的证据与明确的物理/发布边界。G6 生产启用门控继续维持关闭（`tz_v5::production_pq_enabled() == false`）。
+本文件记录 `v0.5.0-rc.1` Pre-Release（V5 Clean-Slate 分支合入 `main`）已实证取得的证据与明确的物理/发布边界。G6 生产启用门控继续维持关闭（`tz_v5::production_pq_enabled() == false`）。
 
 ---
 
@@ -12,22 +12,22 @@
   - 默认 `tz-signer-ta`（`TA_FEATURES=""`）：`0` `tz-v5`、`0` `lean_xmss_v25`、`0` `keccak256_v25`、`0` `tokio/serde_json/axum/rayon/test-utils/std`。
   - 实验 `tz-signer-ta`（`experimental-suites` 及 `experimental-suites,v25-dev-unlocked`）：正向包含 `tz-v5`、`lean_xmss_v25`、`keccak256_v25`，且 `0` `tokio/serde_json/axum/rayon/test-utils/std`。
   - 默认 `optee/qemu-harness`：`0` `tz-v5`、`0` `lean_xmss_v25`、`0` `keccak256_v25`。
-- **隔离 4 产物默认生产 AArch64 交叉编译**（单行可复现命令，无需外部 `$HOME/.cache/arm-tz-optee/leanVM`，`.gitattributes` 保证纯 LF 可直接于 WSL 仓内运行，`/tmp/tz-v5-prod-build` 完成后已清理）：
+- **隔离 4 产物默认生产 AArch64 交叉编译（`v0.5.0-rc.1` 双次独立构建逐字节复验）**（单行可复现命令，无需外部 `leanVM` 检出，`.gitattributes` 保证纯 LF 可直接于 Linux/WSL 仓内运行，临时构建目录完成后已彻底清理）：
   ```bash
-  OUT_DIR=/tmp/tz-v5-prod-build/out TA_FEATURES="" BUILD_HARNESS=1 TA_ONLY=0 bash ./optee/scripts/run_build_in_docker.sh
+  OUT_DIR=/tmp/tz-v5-rc1-build/out BUILD_DIR=/tmp/tz-v5-rc1-build/work TA_FEATURES="" BUILD_HARNESS=1 TA_ONLY=0 bash ./optee/scripts/run_build_in_docker.sh
   ```
-  - `ta/7a519e32-1220-49f0-a831-012209abcdef.ta`（`632,216` B；`optee/scripts/build_ta_and_http.sh` 保留 OP-TEE `sign_encrypt.py` 的 `TEE_ALG_RSASSA_PKCS1_PSS_MGF1_SHA256` / `0x70414930` 每次签名 32B 随机盐，因此仅 512 字节 RSA-4096 签名字段 `[52..564)` 每次重签合法变化，其余全部 `631,704` 字节经连续两次独立构建实测 100% 逐字节可复现，`[52..564)` 之外差异字节数 = `0`）：
-    - 确定性 SHDR `digest`（`SHA-256(shdr[0..20] || shdr_bootstrap_ta[564..584] || elf[584..])`）：`3696fa5c8590a95372ea47fd760167861e086b2a1fbfa7d5a308ddc9b56ebd61`
-    - 确定性 stripped ELF 载荷（`[584..632216)`，`631,632` B）：`434bf51d085930de40c05c4298eaa4a0c91d873b1ca690ca1a5487ff0dc72bcd`（去签名全文件 `[0..52) || [564..632216)` 共 `631,704` B SHA-256：`b5d8e87890ae089c2b27df3e7afae96e59f41628ab916994cdb24929d6103e1a`）
-    - 已签 `.ta` 样本观测 SHA-256（随 RSASSA-PSS 随机盐变化）：`7f3cd6b58584dfe535b0fa0559c8ddf26df83ea9f44413e638539ef9b611aee5`
+  - `ta/7a519e32-1220-49f0-a831-012209abcdef.ta`（`632,216` B；`optee/scripts/build_ta_and_http.sh` 保留 OP-TEE `sign_encrypt.py` 的 `TEE_ALG_RSASSA_PKCS1_PSS_MGF1_SHA256` / `0x70414930` 每次签名 32B 随机盐，因此仅 512 字节 RSA-4096 签名字段 `[52..564)` 每次重签合法变化，其余全部 `631,704` 字节经连续两次独立构建实测 100% 逐字节可复现，`diff_bytes_outside_sig = 0`）：
+    - 确定性 SHDR `digest`（`SHA-256(shdr[0..20] || shdr_bootstrap_ta[564..584] || elf[584..])`）：`2ad7be7eccb8ee4db0abe74c187fb0c2e02e5d16412a874232f7b50f2e8a1714`
+    - 确定性 stripped ELF 载荷（`[584..632216)`，`631,632` B）：`6fccecaaf0e533e1034abae89dfcb8fa2958dc6b9d9356fce20b3bdaeb0cfabb`（去签名全文件 `[0..52) || [564..632216)` 共 `631,704` B SHA-256：`f53dc2a88a7f1e16c00b00bb4ce9fd671d79257e4ac9a6679bbe78fdcb36e0d1`）
+    - 已签 `.ta` 双次构建样本观测 SHA-256（随 RSASSA-PSS 随机盐合法变化）：Build 1 `b79a568a6e8d76c1d5a51b1051f01b148c9ee73a380732df5a8a52cae0f8f0ee` / Build 2 `c3642023d50d3ba233442605b8e7223d47fc4e1c3f2c2627c7414d17dd0ba646`
     - 独立单行复核命令（对任意新签 `.ta` 提取并校验确定性 SHDR `digest` 与 stripped ELF SHA-256）：
       ```bash
       python3 -c 'import hashlib,pathlib,struct,sys,uuid; d=pathlib.Path(sys.argv[1]).read_bytes(); m,t,n,a,hs,ss=struct.unpack("<IIIIHH",d[:20]); s,e=20+hs,20+hs+ss; bs,elf=d[e:e+20],d[e+20:]; dig=hashlib.sha256(d[:20]+bs+elf).digest(); ver=struct.unpack("<I",bs[16:20])[0]; assert m==0x4f545348 and t==1 and hs==32 and len(elf)==n and d[20:s]==dig; print(f"uuid={uuid.UUID(bytes=bs[:16])} ver={ver} algo=0x{a:08x} sig=[{s}..{e}) ({ss}B) shdr_digest={dig.hex()} elf_sha256={hashlib.sha256(elf).hexdigest()} elf_bytes={n} nosig_sha256={hashlib.sha256(d[:s]+d[e:]).hexdigest()} ta_bytes={len(d)}")' <path/to/7a519e32-1220-49f0-a831-012209abcdef.ta>
       ```
-  - `bin/tz-qemu-harness`: `1,250,128` B, SHA-256 `4234799a4bef179dd0c78ecbe60b21131a56d2b109b9523de04bea838f4a4111`
-  - `bin/tz-signer-http`: `5,190,032` B, SHA-256 `4eb5895ad198e7b2b8525375dfb446ece070f5565d1986b1b899e9a65c9babbe`
-  - `bin/tz-admin-cli`: `3,610,720` B, SHA-256 `38e83ef18a576b6c8d53eb08bba7a80b28253a35abb309b03a8c66a36efd0e18`
-  - 生产容器 `arm-tz-signer-qemu`、`$HOME/.cache/arm-tz-optee/out-v4` 与 `$HOME/.cache/arm-tz-optee/rpmb_hw_v4/rpmb_state.bin`（`1,048,628` B，SHA-256 `9ebab3fa5630f6c4d8d44a141027594f7929701eeba42002a619176a5231105d`）前后 100% 未变更。
+  - `bin/tz-qemu-harness`: `1,250,128` B, SHA-256 `ab531b7696d49de65755fd452ea1bc29e7ddce76e9e75241e51231eccfc6c4f2`（双次构建 100% 逐字节一致）
+  - `bin/tz-signer-http`: `5,190,032` B, SHA-256 `76ca60e102ef7bbf5dbb8a3919e880d80af1faba12f85d32d6f4c72457e66e6f`（双次构建 100% 逐字节一致）
+  - `bin/tz-admin-cli`: `3,610,720` B, SHA-256 `173d1d242d50854e5b4eaef7e0d0af70c61feb974b75ebe97c9eedacab9d748d`（双次构建 100% 逐字节一致）
+  - 所有隔离构建均在独立临时目录执行并在采集完整校验和后彻底删除，不触碰任何已有部署环境或持久化 RPMB 状态。
 
 ---
 

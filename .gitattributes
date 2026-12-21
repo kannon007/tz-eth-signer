@@ -1,3 +1,5 @@
 *.sh text eol=lf
 optee/scripts/S29rpmb_mount text eol=lf
 optee/scripts/S99tz_signer text eol=lf
+test-vectors/** text eol=lf
+crates/lean_xmss_v25/tests/lean_xmss/*.hex text eol=lf

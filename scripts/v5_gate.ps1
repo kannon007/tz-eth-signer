@@ -101,42 +101,42 @@ Write-Host '=== [3/5] Workspace --all-targets & #![no_std] checks across all 3 f
 Invoke-Cargo @('check', '--workspace', '--all-targets', '--locked')
 Invoke-Cargo @('check', '--workspace', '--all-targets', '--locked', '--features', 'experimental-suites')
 Invoke-Cargo @('check', '-p', 'tz-signer-core', '-p', 'tz-signer-http', '-p', 'tz-admin-cli', '-p', 'tz-signer-tests', '--all-targets', '--locked', '--features', 'experimental-suites,v25-dev-unlocked')
-Invoke-Cargo @('check', '--manifest-path', 'crates/keccak256_v25/Cargo.toml', '--no-default-features')
-Invoke-Cargo @('check', '--manifest-path', 'crates/lean_xmss_v25/Cargo.toml', '--no-default-features')
-Invoke-Cargo @('check', '--manifest-path', 'crates/tz-v5/Cargo.toml', '--no-default-features')
-Invoke-Cargo @('check', '--manifest-path', 'crates/tz-v5/Cargo.toml', '--no-default-features', '--features', 'experimental-suites')
-Invoke-Cargo @('check', '-p', 'tz-signer-wire', '--no-default-features')
-Invoke-Cargo @('check', '-p', 'tz-signer-wire', '--no-default-features', '--features', 'experimental-suites')
-Invoke-Cargo @('check', '-p', 'tz-signer-core', '--no-default-features')
-Invoke-Cargo @('check', '-p', 'tz-signer-core', '--no-default-features', '--features', 'experimental-suites')
-Invoke-Cargo @('check', '-p', 'tz-signer-core', '--no-default-features', '--features', 'experimental-suites,v25-dev-unlocked')
+Invoke-Cargo @('check', '--manifest-path', 'crates/keccak256_v25/Cargo.toml', '--no-default-features', '--locked')
+Invoke-Cargo @('check', '--manifest-path', 'crates/lean_xmss_v25/Cargo.toml', '--no-default-features', '--locked')
+Invoke-Cargo @('check', '--manifest-path', 'crates/tz-v5/Cargo.toml', '--no-default-features', '--locked')
+Invoke-Cargo @('check', '--manifest-path', 'crates/tz-v5/Cargo.toml', '--no-default-features', '--features', 'experimental-suites', '--locked')
+Invoke-Cargo @('check', '-p', 'tz-signer-wire', '--no-default-features', '--locked')
+Invoke-Cargo @('check', '-p', 'tz-signer-wire', '--no-default-features', '--features', 'experimental-suites', '--locked')
+Invoke-Cargo @('check', '-p', 'tz-signer-core', '--no-default-features', '--locked')
+Invoke-Cargo @('check', '-p', 'tz-signer-core', '--no-default-features', '--features', 'experimental-suites', '--locked')
+Invoke-Cargo @('check', '-p', 'tz-signer-core', '--no-default-features', '--features', 'experimental-suites,v25-dev-unlocked', '--locked')
 
 Write-Host '=== [4/5] Standalone crate tests (keccak256_v25, lean_xmss_v25, tz-v5) ==='
-Invoke-Cargo @('test', '--manifest-path', 'crates/keccak256_v25/Cargo.toml')
-Invoke-Cargo @('test', '--manifest-path', 'crates/lean_xmss_v25/Cargo.toml')
-Invoke-Cargo @('test', '--manifest-path', 'crates/tz-v5/Cargo.toml')
-Invoke-Cargo @('test', '--manifest-path', 'crates/tz-v5/Cargo.toml', '--features', 'experimental-suites')
+Invoke-Cargo @('test', '--manifest-path', 'crates/keccak256_v25/Cargo.toml', '--locked')
+Invoke-Cargo @('test', '--manifest-path', 'crates/lean_xmss_v25/Cargo.toml', '--locked')
+Invoke-Cargo @('test', '--manifest-path', 'crates/tz-v5/Cargo.toml', '--locked')
+Invoke-Cargo @('test', '--manifest-path', 'crates/tz-v5/Cargo.toml', '--features', 'experimental-suites', '--locked')
 
 Write-Host '=== [5/5] Workspace tests across default, experimental-suites, and v25-dev-unlocked ==='
 Invoke-Cargo @('test', '--workspace', '--locked')
 
-Invoke-Cargo @('test', '-p', 'tz-signer-wire', '--features', 'experimental-suites')
-Invoke-Cargo @('test', '-p', 'tz-signer-core', '--features', 'experimental-suites')
-Invoke-Cargo @('test', '-p', 'tz-signer-http', '--features', 'experimental-suites')
-Invoke-Cargo @('test', '-p', 'tz-admin-cli', '--features', 'experimental-suites')
-Invoke-Cargo @('test', '-p', 'tz-signer-tests', '--features', 'experimental-suites')
+Invoke-Cargo @('test', '-p', 'tz-signer-wire', '--features', 'experimental-suites', '--locked')
+Invoke-Cargo @('test', '-p', 'tz-signer-core', '--features', 'experimental-suites', '--locked')
+Invoke-Cargo @('test', '-p', 'tz-signer-http', '--features', 'experimental-suites', '--locked')
+Invoke-Cargo @('test', '-p', 'tz-admin-cli', '--features', 'experimental-suites', '--locked')
+Invoke-Cargo @('test', '-p', 'tz-signer-tests', '--features', 'experimental-suites', '--locked')
 
-Invoke-Cargo @('test', '-p', 'tz-signer-core', '--features', 'experimental-suites,v25-dev-unlocked')
-Invoke-Cargo @('test', '-p', 'tz-signer-http', '--features', 'experimental-suites,v25-dev-unlocked')
-Invoke-Cargo @('test', '-p', 'tz-admin-cli', '--features', 'experimental-suites,v25-dev-unlocked')
-Invoke-Cargo @('test', '-p', 'tz-signer-tests', '--features', 'experimental-suites,v25-dev-unlocked')
+Invoke-Cargo @('test', '-p', 'tz-signer-core', '--features', 'experimental-suites,v25-dev-unlocked', '--locked')
+Invoke-Cargo @('test', '-p', 'tz-signer-http', '--features', 'experimental-suites,v25-dev-unlocked', '--locked')
+Invoke-Cargo @('test', '-p', 'tz-admin-cli', '--features', 'experimental-suites,v25-dev-unlocked', '--locked')
+Invoke-Cargo @('test', '-p', 'tz-signer-tests', '--features', 'experimental-suites,v25-dev-unlocked', '--locked')
 
 if ($RunLegacyV4) {
     Write-Host 'Running legacy V4 suites explicitly. These suites require the V4 PQ production gate and are excluded from the V5 default gate.'
-    Invoke-Cargo @('test', '-p', 'tz-admin-cli', '--features', 'legacy-v4-tests')
-    Invoke-Cargo @('test', '-p', 'tz-signer-core', '--features', 'legacy-v4-tests')
-    Invoke-Cargo @('test', '-p', 'tz-signer-http', '--features', 'legacy-v4-tests')
-    Invoke-Cargo @('test', '-p', 'tz-signer-tests', '--features', 'legacy-v4-tests')
+    Invoke-Cargo @('test', '-p', 'tz-admin-cli', '--features', 'legacy-v4-tests', '--locked')
+    Invoke-Cargo @('test', '-p', 'tz-signer-core', '--features', 'legacy-v4-tests', '--locked')
+    Invoke-Cargo @('test', '-p', 'tz-signer-http', '--features', 'legacy-v4-tests', '--locked')
+    Invoke-Cargo @('test', '-p', 'tz-signer-tests', '--features', 'legacy-v4-tests', '--locked')
 }
 
 Write-Host 'V5 gate PASSED.'

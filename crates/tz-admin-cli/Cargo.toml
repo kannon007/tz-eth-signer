@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "V4 clap CLI for TrustZone Post-Quantum signer governance, /dev/tee0 pq_psk init, ERC-2335 & AEAD import, EIP-8483 PoP, backup, EpochLease, and DR"
+description = "Admin CLI for Arm TrustZone Ethereum Validator Signer (default BLS-only production; V5 Clean-Slate hybrid PQ governance, ERC-8517, EIP-8483/8559 feature-gated)"
 
 [features]
 experimental-suites = [

@@ -330,23 +330,23 @@
       "local_dir": "test-vectors/lean_xmss",
       "files": {
         "spec.hex": {
-          "sha256": "4be51e81e19ad08fc8d1105c06921418456f39d65c0918e9c073ee11908fdc61",
-          "bytes": 5142,
+          "sha256": "b8d2023337a2e944bb27ab86d2dd2da2a9374a0362d252f71fabf1e95b8cfafd",
+          "bytes": 5136,
           "provenance": "leanEthereum/leanVM@bindings-v0.26.0 (5693a0f899bf77f02e59c567e88c8ac22302555a) / ethereum/lean-xmss@3b90ffe0b12ca3686240cb4024d1c30a3e7bc345 formal/Tests/Spec.lean (b = 0, 1, 2)"
         },
         "known_answer.hex": {
-          "sha256": "e57c718dd95c1a9347ee2af0040235b2b753579e64a41ebff8371f9061298c1f",
-          "bytes": 4612,
+          "sha256": "2be15bf635dc4dc81527425f80c37c57a9b2a5c98825ed24e7d9547efceda513",
+          "bytes": 4610,
           "provenance": "leanEthereum/leanVM@bindings-v0.26.0 (5693a0f899bf77f02e59c567e88c8ac22302555a) crates/lean_xmss/tests/lean_xmss/known_answer.hex"
         },
         "known_answer_rejects.hex": {
-          "sha256": "87c4478f6e15489552b0bb8572aa318d7eeea1cc97d29babc287fd6cefd427f5",
-          "bytes": 51754,
+          "sha256": "39ed7ca931d1987ad582e712cfc0817b2e8de6a88ffd5e2a5b94359edab36839",
+          "bytes": 51743,
           "provenance": "leanEthereum/leanVM@bindings-v0.26.0 (5693a0f899bf77f02e59c567e88c8ac22302555a) crates/lean_xmss/tests/lean_xmss/known_answer_rejects.hex"
         },
         "reference.hex": {
-          "sha256": "2187b58496826a9d6e3e89cbbed3791c1dc9f34fdf67d55795e48538e10fb52d",
-          "bytes": 57948,
+          "sha256": "25caee8e221ee15dad9dbf8dce4fb4617446fc2372b079f1de8f1d16d260e334",
+          "bytes": 57914,
           "provenance": "leanEthereum/leanVM@bindings-v0.26.0 (5693a0f899bf77f02e59c567e88c8ac22302555a) / ethereum/lean-xmss@3b90ffe0b12ca3686240cb4024d1c30a3e7bc345 evm/test/LeanXmss.t.sol"
         },
         "v25_pruned_registration.txt": {

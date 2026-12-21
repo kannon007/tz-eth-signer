@@ -222,31 +222,99 @@ jobs:
         run: |
           set -euo pipefail
           for pkg in tz-signer-core tz-signer-wire tz-signer-http tz-admin-cli; do
-            tree=$(cargo +1.96.0 tree -p "$pkg" -e normal)
+            tree=$(cargo +1.96.0 tree -p "$pkg" -e normal --locked)
             if echo "$tree" | grep -Eq 'tz-v5|lean_xmss_v25|keccak256_v25|test-utils'; then
               echo "G1 violation in default $pkg tree" >&2
               exit 1
             fi
           done
 
-          ta_def=$(cargo +1.96.0 tree --manifest-path crates/tz-signer-ta/Cargo.toml -e normal,features)
-          if echo "$ta_def" | grep -Eq 'tz-v5|lean_xmss_v25|keccak256_v25|tokio|serde_json|axum|rayon|test-utils|feature "std"'; then
-            echo "G1 violation in default tz-signer-ta tree" >&2
-            exit 1
-          fi
+          python3 - <<'PY'
+          import re, subprocess, sys
 
-          for feat in "experimental-suites" "experimental-suites,v25-dev-unlocked"; do
-            ta_exp=$(cargo +1.96.0 tree --manifest-path crates/tz-signer-ta/Cargo.toml --features "$feat" -e normal,features)
-            for req in tz-v5 lean_xmss_v25 keccak256_v25; do
-              echo "$ta_exp" | grep -q "$req" || { echo "Missing $req in ta ($feat)" >&2; exit 1; }
-            done
-            if echo "$ta_exp" | grep -Eq 'tokio|serde_json|axum|rayon|test-utils|feature "std"'; then
-              echo "Forbidden host/std dep in ta ($feat)" >&2
-              exit 1
-            fi
-          done
+          TARGET = "aarch64-unknown-linux-gnu"
+          DEFAULT_FORBIDDEN = re.compile(
+              r'\b(?:tz-v5|lean_xmss_v25|keccak256_v25|tokio|serde_json|axum|rayon|test-utils)\b|feature "std"'
+          )
+          EXP_FORBIDDEN = re.compile(
+              r'\b(?:tokio|serde_json|axum|rayon|test-utils)\b|feature "std"'
+          )
+          EXP_REQUIRED = ("tz-v5", "lean_xmss_v25", "keccak256_v25")
 
-          qemu_def=$(cargo +1.96.0 tree --manifest-path optee/qemu-harness/Cargo.toml -e normal)
+          def run_tree(extra_args):
+              cmd = [
+                  "cargo", "+1.96.0", "tree",
+                  "--manifest-path", "crates/tz-signer-ta/Cargo.toml",
+                  "--target", TARGET,
+                  "--locked",
+                  "-e", "normal,features",
+              ] + extra_args
+              res = subprocess.run(cmd, capture_output=True, text=True)
+              if res.returncode != 0:
+                  sys.exit(f"Command failed ({res.returncode}): {' '.join(cmd)}\n{res.stderr}")
+              return res.stdout
+
+          def assert_threadpool_only_under_blst_no_threads(label, feat_args):
+              inv = run_tree(feat_args + ["-i", "threadpool", "--prefix", "depth"])
+              if 'blst feature "no-threads"' not in inv:
+                  sys.exit(f"G1 TA inverse check failed [{label}]: missing blst feature \"no-threads\"\n{inv}")
+              stack = []
+              direct_parents = set()
+              saw_root = False
+              for raw in inv.splitlines():
+                  line = raw.strip()
+                  if not line:
+                      continue
+                  m = re.match(r"^(\d+)(.+)$", line)
+                  if not m:
+                      sys.exit(f"G1 TA inverse check failed [{label}]: unparseable line: {line!r}")
+                  depth = int(m.group(1))
+                  node = m.group(2).strip()
+                  while stack and stack[-1][0] >= depth:
+                      stack.pop()
+                  is_tp = node.startswith("threadpool ")
+                  if depth == 0:
+                      if not is_tp:
+                          sys.exit(f"G1 TA inverse check failed [{label}]: unexpected root node: {node!r}")
+                      saw_root = True
+                      stack.append((depth, True))
+                  elif stack and stack[-1][1]:
+                      if is_tp:
+                          stack.append((depth, True))
+                      else:
+                          crate_name = node.split()[0]
+                          direct_parents.add(crate_name)
+                          stack.append((depth, False))
+                  else:
+                      stack.append((depth, False))
+              if not saw_root or direct_parents != {"blst"}:
+                  sys.exit(
+                      f"G1 TA inverse check failed [{label}]: expected unique direct parent {{'blst'}}, "
+                      f"got {sorted(direct_parents)}\n{inv}"
+                  )
+
+          for label, feat_args, is_default in (
+              ("ta-default", [], True),
+              ("ta-experimental-suites", ["--features", "experimental-suites"], False),
+              ("ta-v25-dev-unlocked", ["--features", "experimental-suites,v25-dev-unlocked"], False),
+          ):
+              assert_threadpool_only_under_blst_no_threads(label, feat_args)
+              pruned = run_tree(feat_args + ["--prune", "threadpool"])
+              if is_default:
+                  m = DEFAULT_FORBIDDEN.search(pruned)
+                  if m:
+                      sys.exit(f"G1 violation in [{label}] pruned tree: matched {m.group(0)!r}")
+              else:
+                  for req in EXP_REQUIRED:
+                      if not re.search(rf"\b{re.escape(req)}\b", pruned):
+                          sys.exit(f"Missing required crate {req!r} in [{label}] pruned tree")
+                  m = EXP_FORBIDDEN.search(pruned)
+                  if m:
+                      sys.exit(f"Forbidden host/std dep in [{label}] pruned tree: matched {m.group(0)!r}")
+          print("TA 3-profile two-stage G1 check passed on target aarch64-unknown-linux-gnu.")
+          PY
+
+          qemu_def=$(cargo +1.96.0 tree --manifest-path optee/qemu-harness/Cargo.toml -e normal --locked)
           if echo "$qemu_def" | grep -Eq 'tz-v5|lean_xmss_v25|keccak256_v25'; then
             echo "G1 violation in default qemu-harness tree" >&2
             exit 1
@@ -258,15 +326,15 @@ jobs:
           cargo +1.96.0 check --workspace --all-targets --locked
           cargo +1.96.0 check --workspace --all-targets --locked --features experimental-suites
           cargo +1.96.0 check -p tz-signer-core -p tz-signer-http -p tz-admin-cli -p tz-signer-tests --all-targets --locked --features experimental-suites,v25-dev-unlocked
-          cargo +1.96.0 check --manifest-path crates/keccak256_v25/Cargo.toml --no-default-features
-          cargo +1.96.0 check --manifest-path crates/lean_xmss_v25/Cargo.toml --no-default-features
-          cargo +1.96.0 check --manifest-path crates/tz-v5/Cargo.toml --no-default-features
-          cargo +1.96.0 check --manifest-path crates/tz-v5/Cargo.toml --no-default-features --features experimental-suites
-          cargo +1.96.0 check -p tz-signer-wire --no-default-features
-          cargo +1.96.0 check -p tz-signer-wire --no-default-features --features experimental-suites
-          cargo +1.96.0 check -p tz-signer-core --no-default-features
-          cargo +1.96.0 check -p tz-signer-core --no-default-features --features experimental-suites
-          cargo +1.96.0 check -p tz-signer-core --no-default-features --features experimental-suites,v25-dev-unlocked
+          cargo +1.96.0 check --manifest-path crates/keccak256_v25/Cargo.toml --no-default-features --locked
+          cargo +1.96.0 check --manifest-path crates/lean_xmss_v25/Cargo.toml --no-default-features --locked
+          cargo +1.96.0 check --manifest-path crates/tz-v5/Cargo.toml --no-default-features --locked
+          cargo +1.96.0 check --manifest-path crates/tz-v5/Cargo.toml --no-default-features --features experimental-suites --locked
+          cargo +1.96.0 check -p tz-signer-wire --no-default-features --locked
+          cargo +1.96.0 check -p tz-signer-wire --no-default-features --features experimental-suites --locked
+          cargo +1.96.0 check -p tz-signer-core --no-default-features --locked
+          cargo +1.96.0 check -p tz-signer-core --no-default-features --features experimental-suites --locked
+          cargo +1.96.0 check -p tz-signer-core --no-default-features --features experimental-suites,v25-dev-unlocked --locked
 
   linux-full-test-matrix:
     name: Linux Full Test Matrix (Default, Experimental, Dev-Unlocked)
@@ -283,10 +351,10 @@ jobs:
 
       - name: Test standalone V5 crypto and policy crates
         run: |
-          cargo +1.96.0 test --manifest-path crates/keccak256_v25/Cargo.toml
-          cargo +1.96.0 test --manifest-path crates/lean_xmss_v25/Cargo.toml
-          cargo +1.96.0 test --manifest-path crates/tz-v5/Cargo.toml
-          cargo +1.96.0 test --manifest-path crates/tz-v5/Cargo.toml --features experimental-suites
+          cargo +1.96.0 test --manifest-path crates/keccak256_v25/Cargo.toml --locked
+          cargo +1.96.0 test --manifest-path crates/lean_xmss_v25/Cargo.toml --locked
+          cargo +1.96.0 test --manifest-path crates/tz-v5/Cargo.toml --locked
+          cargo +1.96.0 test --manifest-path crates/tz-v5/Cargo.toml --features experimental-suites --locked
 
       - name: Test workspace crates (default profile)
         run: |
@@ -294,15 +362,15 @@ jobs:
 
       - name: Test workspace crates (experimental-suites locked profile)
         run: |
-          cargo +1.96.0 test -p tz-signer-wire --features experimental-suites
-          cargo +1.96.0 test -p tz-signer-core --features experimental-suites
-          cargo +1.96.0 test -p tz-signer-http --features experimental-suites
-          cargo +1.96.0 test -p tz-admin-cli --features experimental-suites
-          cargo +1.96.0 test -p tz-signer-tests --features experimental-suites
+          cargo +1.96.0 test -p tz-signer-wire --features experimental-suites --locked
+          cargo +1.96.0 test -p tz-signer-core --features experimental-suites --locked
+          cargo +1.96.0 test -p tz-signer-http --features experimental-suites --locked
+          cargo +1.96.0 test -p tz-admin-cli --features experimental-suites --locked
+          cargo +1.96.0 test -p tz-signer-tests --features experimental-suites --locked
 
       - name: Test workspace crates (experimental-suites,v25-dev-unlocked profile)
         run: |
-          cargo +1.96.0 test -p tz-signer-core --features experimental-suites,v25-dev-unlocked
-          cargo +1.96.0 test -p tz-signer-http --features experimental-suites,v25-dev-unlocked
-          cargo +1.96.0 test -p tz-admin-cli --features experimental-suites,v25-dev-unlocked
-          cargo +1.96.0 test -p tz-signer-tests --features experimental-suites,v25-dev-unlocked
+          cargo +1.96.0 test -p tz-signer-core --features experimental-suites,v25-dev-unlocked --locked
+          cargo +1.96.0 test -p tz-signer-http --features experimental-suites,v25-dev-unlocked --locked
+          cargo +1.96.0 test -p tz-admin-cli --features experimental-suites,v25-dev-unlocked --locked
+          cargo +1.96.0 test -p tz-signer-tests --features experimental-suites,v25-dev-unlocked --locked

@@ -11,7 +11,7 @@ use crate::transport::DEFAULT_TA_UUID;
 #[command(
     name = "tz-signer-http",
     version,
-    about = "V4 TrustZone Web3Signer + PQ leanXMSS/VRF mTLS HTTP daemon"
+    about = "TrustZone Web3Signer mTLS HTTP daemon (default BLS-only; V5 Clean-Slate PQ feature-gated)"
 )]
 pub struct HttpDaemonArgs {
     #[arg(long, default_value = "127.0.0.1:9000")]

@@ -1,9 +1,9 @@
 [package]
 name = "tz-signer-ta"
-version = "0.4.0"
+version = "0.5.0-rc.1"
 edition = "2021"
 license = "MIT OR Apache-2.0"
-description = "OP-TEE V4 Trusted Application (S-EL0, no_std) for Arm TrustZone Dual-Mode BLS+leanXMSS+VRF Validator Signer backed exclusively by TEE_STORAGE_PRIVATE_RPMB"
+description = "OP-TEE Trusted Application (S-EL0, no_std) for Arm TrustZone Ethereum Validator Signer (default BLS-only production; V5 Clean-Slate leanXMSS feature-gated) backed exclusively by TEE_STORAGE_PRIVATE_RPMB"
 
 # Standalone manifest so AArch64 OP-TEE TA builds cleanly without pulling std host crates from root workspace
 [workspace]
