@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "immutable_markdown_link_exclusions": [
+    {
+      "path": "test-vectors/eip2335/erc-2335.md",
+      "file_sha256": "c2eb0c9d06c403d73885299b33ae040fba1b71b5d8797ab3f6eac312ac216097",
+      "manifest_ref": "test-vectors/MANIFEST.json",
+      "manifest_source_key": "eip2335",
+      "expected_upstream_links": [
+        { "line": 24, "target": "./eip-2333.md" },
+        { "line": 102, "target": "./eip-2333.md" },
+        { "line": 106, "target": "./eip-2334.md" },
+        { "line": 294, "target": "../LICENSE.md" }
+      ],
+      "rationale": "Immutable upstream Ethereum ERC-2335 specification vector file hash-pinned in test-vectors/MANIFEST.json (ethereum/ercs@be307c948f28897adb8f25afcc253c2c909de35d); retains upstream repository relative links without modification."
+    }
+  ],
+  "secret_scanner_waivers": [
+    {
+      "path": "crates/tz-admin-cli/src/eip2335.rs",
+      "line": 25,
+      "file_sha256_lf": "631d3888039fe5bfe1782faf0948e5a36cb5e72e7433d922dc22d56f741a2973",
+      "line_sha256": "88b6511658fa4eb659bbe0e1b712f5e025dacf8fcd45dd1b38bf9e624a32a428",
+      "rule_category": "generic_kv_regex_rust_struct_type",
+      "rationale": "Rust DecryptedKeystore struct field declaration for secret_key with type Zeroizing<[u8; 32]>; contains no literal secret or credential and is exercised by zero-mock ERC-2335 vector verification."
+    },
+    {
+      "path": "crates/tz-admin-cli/src/eip2335.rs",
+      "line": 139,
+      "file_sha256_lf": "631d3888039fe5bfe1782faf0948e5a36cb5e72e7433d922dc22d56f741a2973",
+      "line_sha256": "a4697291130822b2c562da12d36d0530815953067c87278b78b18e3ff3627492",
+      "rule_category": "generic_kv_regex_rust_struct_binding",
+      "rationale": "Rust DecryptedKeystore struct literal binding field secret_key to runtime local variable sk_bytes (Zeroizing<[u8; 32]>); contains no hardcoded secret."
+    },
+    {
+      "path": "test-vectors/eip2335/erc-2335.md",
+      "line": 210,
+      "file_sha256_lf": "c2eb0c9d06c403d73885299b33ae040fba1b71b5d8797ab3f6eac312ac216097",
+      "line_sha256": "6c0f645f3caa5657634a1b97d929283c56d12dcb7d03aba64cff92405e11799d",
+      "rule_category": "generic_kv_regex_official_erc2335_scrypt_vector",
+      "rationale": "Public official Ethereum ERC-2335 scrypt test vector NFKD-encoded sample passphrase hex literal inside immutable upstream spec file pinned in test-vectors/MANIFEST.json."
+    },
+    {
+      "path": "test-vectors/eip2335/erc-2335.md",
+      "line": 251,
+      "file_sha256_lf": "c2eb0c9d06c403d73885299b33ae040fba1b71b5d8797ab3f6eac312ac216097",
+      "line_sha256": "6c0f645f3caa5657634a1b97d929283c56d12dcb7d03aba64cff92405e11799d",
+      "rule_category": "generic_kv_regex_official_erc2335_pbkdf2_vector",
+      "rationale": "Public official Ethereum ERC-2335 PBKDF2 test vector NFKD-encoded sample passphrase hex literal inside immutable upstream spec file pinned in test-vectors/MANIFEST.json."
+    }
+  ]
+}

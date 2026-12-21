@@ -137,10 +137,110 @@ jobs:
           print(f"Hygiene OK: {len(rs_files)} .rs files checked; max = {max_lines[0]} lines ({max_lines[1]})")
           PY
 
-      - name: Portable zero-secret and zero-personal-path scan
+      - name: Audit repository Markdown relative links (hash-pinned upstream exclusions)
         run: |
           python3 - <<'PY'
-          import pathlib, re, subprocess, sys
+          import hashlib, json, pathlib, re, subprocess, sys
+
+          waivers = json.loads(pathlib.Path("audit/scanner_waivers.json").read_text(encoding="utf-8"))
+          manifest = json.loads(pathlib.Path("test-vectors/MANIFEST.json").read_text(encoding="utf-8"))
+
+          exclusions = {}
+          for item in waivers["immutable_markdown_link_exclusions"]:
+              rel = item["path"]
+              p = pathlib.Path(rel)
+              if not p.is_file():
+                  sys.exit(f"Missing immutable Markdown exclusion file: {rel}")
+              disk_sha = hashlib.sha256(p.read_bytes()).hexdigest()
+              if disk_sha != item["file_sha256"].lower():
+                  sys.exit(f"Hash drift on excluded spec {rel}: disk={disk_sha} != waiver={item['file_sha256']}")
+              m_sha = manifest["sources"][item["manifest_source_key"]]["sha256"].lower()
+              if disk_sha != m_sha:
+                  sys.exit(f"MANIFEST mismatch on excluded spec {rel}: disk={disk_sha} != manifest={m_sha}")
+              exclusions[rel] = [(e["line"], e["target"]) for e in item["expected_upstream_links"]]
+
+          md_files = subprocess.check_output(["git", "ls-files", "*.md"], text=True).splitlines()
+          link_re = re.compile(r"!?\[[^\]]*\]\(([^)]+)\)")
+          inline_code_re = re.compile(r"`[^`]*`")
+          repo_docs = 0
+          repo_links = 0
+          excluded_links_total = 0
+          broken = []
+
+          for rel in md_files:
+              p = pathlib.Path(rel)
+              in_fence = False
+              found_rel = []
+              for lineno, line in enumerate(p.read_text(encoding="utf-8").splitlines(), start=1):
+                  s = line.lstrip()
+                  if s.startswith("```") or s.startswith("~~~"):
+                      in_fence = not in_fence
+                      continue
+                  if in_fence:
+                      continue
+                  cleaned = inline_code_re.sub("", line)
+                  for m in link_re.finditer(cleaned):
+                      raw = m.group(1).strip()
+                      if raw.startswith("<") and raw.endswith(">"):
+                          raw = raw[1:-1].strip()
+                      target = raw.split()[0] if raw else ""
+                      if not target or target.startswith(("http://", "https://", "mailto:", "#")):
+                          continue
+                      path_part = target.split("#", 1)[0]
+                      if path_part:
+                          found_rel.append((lineno, path_part))
+              if rel in exclusions:
+                  expected = exclusions[rel]
+                  if found_rel != expected:
+                      sys.exit(
+                          f"Upstream link drift in hash-pinned {rel}: found={found_rel} != expected={expected}"
+                      )
+                  excluded_links_total += len(found_rel)
+              else:
+                  repo_docs += 1
+                  for lineno, path_part in found_rel:
+                      repo_links += 1
+                      if not (p.parent / path_part).resolve().exists():
+                          broken.append(f"{rel}:{lineno} -> {path_part}")
+
+          if broken:
+              sys.exit("Broken repository Markdown relative links:\n" + "\n".join(broken))
+          print(
+              f"Markdown link audit PASSED: {repo_docs} repo docs ({repo_links} links, 0 broken); "
+              f"{len(exclusions)} hash-pinned immutable upstream spec excluded ({excluded_links_total} upstream-relative links)"
+          )
+          PY
+
+      - name: Auditable zero-secret and zero-personal-path scan (hash-pinned waivers)
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, pathlib, re, subprocess, sys
+
+          def sha256_bytes(b: bytes) -> str:
+              return hashlib.sha256(b).hexdigest()
+
+          waiver_doc = json.loads(pathlib.Path("audit/scanner_waivers.json").read_text(encoding="utf-8"))
+          waiver_map = {}
+          for w in waiver_doc["secret_scanner_waivers"]:
+              rel = w["path"]
+              lineno = int(w["line"])
+              p = pathlib.Path(rel)
+              if not p.is_file():
+                  sys.exit(f"Waived file missing: {rel}")
+              lf_bytes = p.read_bytes().replace(b"\r\n", b"\n")
+              lf_sha = sha256_bytes(lf_bytes)
+              if lf_sha != w["file_sha256_lf"].lower():
+                  sys.exit(f"Waiver file hash drift on {rel}: disk={lf_sha} != waiver={w['file_sha256_lf']}")
+              lines = lf_bytes.decode("utf-8").splitlines()
+              if lineno < 1 or lineno > len(lines):
+                  sys.exit(f"Waiver line out of range: {rel}:{lineno} (total {len(lines)})")
+              line_sha = sha256_bytes(lines[lineno - 1].strip().encode("utf-8"))
+              if line_sha != w["line_sha256"].lower():
+                  sys.exit(f"Waiver line hash drift on {rel}:{lineno}: disk={line_sha} != waiver={w['line_sha256']}")
+              key = (rel, lineno)
+              if key in waiver_map:
+                  sys.exit(f"Duplicate secret waiver entry: {rel}:{lineno}")
+              waiver_map[key] = w
 
           pem_re = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")
           token_res = [
@@ -150,7 +250,7 @@ jobs:
               ("TG_BOT_TOKEN", re.compile(r"\b\d{8,10}:[A-Za-z0-9_-]{35}\b")),
           ]
           kv_re = re.compile(
-              r"(?i)\b(PRIVATE_KEY|SECRET_KEY|MNEMONIC|PASSWORD|PASSWD|SSH_PASS|AUTH_TOKEN|DB_PASS)\s*([:=])\s*(['\"]?)([^\s'\"\r\n]{6,})\3"
+              r"(?i)\b(PRIVATE_KEY|SECRET_KEY|MNEMONIC|PASSWORD|PASSWD|SSH_PASS|AUTH_TOKEN|DB_PASS)\s*([:=])\s*(['\"`]?)([^\s'\"`\r\n]{6,})\3"
           )
           uri_auth_re = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://[^/\s:@'\"<>]*:)([^@\s/'\"<>]{4,})(@[A-Za-z0-9.-]+)")
           path_res = [
@@ -161,14 +261,13 @@ jobs:
           ]
           placeholders = {
               "<redacted>", "redacted", "example", "changeme", "none", "null",
-              "<password>", "your_password", "xxx", "******", "sk_bytes,",
+              "<password>", "your_password", "xxx", "******",
           }
           skip_ext = {".png", ".jpg", ".jpeg", ".gif", ".ico", ".pdf", ".bin", ".ta", ".tar", ".gz", ".zip", ".ssz"}
-          # Official upstream ERC-2335 specification vector file contains the RFC example password.
-          skip_kv_files = {"test-vectors/eip2335/erc-2335.md"}
 
           tracked = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
-          findings = []
+          unwaived = []
+          matched_waivers = set()
           for rel in tracked:
               p = pathlib.Path(rel)
               if not p.is_file() or p.suffix.lower() in skip_ext:
@@ -176,30 +275,33 @@ jobs:
               text = p.read_text(encoding="utf-8", errors="ignore")
               for lineno, line in enumerate(text.splitlines(), start=1):
                   if pem_re.search(line):
-                      findings.append(f"{rel}:{lineno}: PEM private key marker")
+                      unwaived.append(f"{rel}:{lineno}: PEM private key marker")
                   for name, pat in token_res:
                       if pat.search(line):
-                          findings.append(f"{rel}:{lineno}: {name}")
-                  if rel not in skip_kv_files:
-                      m = kv_re.search(line)
-                      if m:
-                          val = m.group(4)
-                          is_rust_type = p.suffix == ".rs" and m.group(2) == ":" and (
-                              val.startswith(("Zeroizing<", "Option<", "String", "&str", "[u8", "Vec<"))
-                              or re.fullmatch(r"[a-z_][a-z0-9_]*,?", val)
-                          )
-                          if not is_rust_type and val.lower() not in placeholders:
-                              findings.append(f"{rel}:{lineno}: Plaintext {m.group(1)} assignment")
+                          unwaived.append(f"{rel}:{lineno}: {name}")
+                  m = kv_re.search(line)
+                  if m and m.group(4).lower() not in placeholders:
+                      key = (rel, lineno)
+                      if key in waiver_map:
+                          matched_waivers.add(key)
+                      else:
+                          unwaived.append(f"{rel}:{lineno}: Unwaived {m.group(1)} assignment")
                   m_uri = uri_auth_re.search(line)
                   if m_uri and m_uri.group(2).lower() not in placeholders:
-                      findings.append(f"{rel}:{lineno}: Plaintext URI password")
+                      unwaived.append(f"{rel}:{lineno}: Plaintext URI password")
                   for name, pat in path_res:
                       if pat.search(line):
-                          findings.append(f"{rel}:{lineno}: Personal path ({name})")
+                          unwaived.append(f"{rel}:{lineno}: Personal path ({name})")
 
-          if findings:
-              sys.exit("Zero-secret/path scan FAILED:\n" + "\n".join(findings))
-          print(f"Zero-secret & zero-personal-path scan PASSED ({len(tracked)} tracked files checked).")
+          stale_waivers = sorted(set(waiver_map.keys()) - matched_waivers)
+          if unwaived:
+              sys.exit("Secret & personal-path audit FAILED (unwaived hits):\n" + "\n".join(unwaived))
+          if stale_waivers:
+              sys.exit("Secret & personal-path audit FAILED (stale/unused waivers):\n" + "\n".join(f"{r}:{l}" for r, l in stale_waivers))
+          print(
+              f"Secret & personal-path audit PASSED: {len(tracked)} tracked files, 0 unwaived hits, "
+              f"{len(matched_waivers)}/{len(waiver_map)} hash-pinned ERC-2335 false-positive waivers verified"
+          )
           PY
 
       - name: Run V5 ceremony supervisor shell tests
