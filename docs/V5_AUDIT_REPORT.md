@@ -1,6 +1,6 @@
 # V5 Clean-Slate 验收证据索引
 
-本文件仅记录当前 `feat/v5-clean-slate` 分支（Commits 1–10，基线 `4d4047d` 之上）已实证取得的证据与明确的物理/发布边界。G6 生产启用门控继续维持关闭（`tz_v5::production_pq_enabled() == false`）。
+本文件仅记录当前 `feat/v5-clean-slate` 分支（Commits 1–11，基线 `4d4047d` 之上）已实证取得的证据与明确的物理/发布边界。G6 生产启用门控继续维持关闭（`tz_v5::production_pq_enabled() == false`）。
 
 ---
 
@@ -16,7 +16,14 @@
   ```bash
   OUT_DIR=/tmp/tz-v5-prod-build/out TA_FEATURES="" BUILD_HARNESS=1 TA_ONLY=0 bash ./optee/scripts/run_build_in_docker.sh
   ```
-  - `ta/7a519e32-1220-49f0-a831-012209abcdef.ta`: `632,216` B, SHA-256 `7f3cd6b58584dfe535b0fa0559c8ddf26df83ea9f44413e638539ef9b611aee5`
+  - `ta/7a519e32-1220-49f0-a831-012209abcdef.ta`（`632,216` B；`optee/scripts/build_ta_and_http.sh` 保留 OP-TEE `sign_encrypt.py` 的 `TEE_ALG_RSASSA_PKCS1_PSS_MGF1_SHA256` / `0x70414930` 每次签名 32B 随机盐，因此仅 512 字节 RSA-4096 签名字段 `[52..564)` 每次重签合法变化，其余全部 `631,704` 字节经连续两次独立构建实测 100% 逐字节可复现，`[52..564)` 之外差异字节数 = `0`）：
+    - 确定性 SHDR `digest`（`SHA-256(shdr[0..20] || shdr_bootstrap_ta[564..584] || elf[584..])`）：`3696fa5c8590a95372ea47fd760167861e086b2a1fbfa7d5a308ddc9b56ebd61`
+    - 确定性 stripped ELF 载荷（`[584..632216)`，`631,632` B）：`434bf51d085930de40c05c4298eaa4a0c91d873b1ca690ca1a5487ff0dc72bcd`（去签名全文件 `[0..52) || [564..632216)` 共 `631,704` B SHA-256：`b5d8e87890ae089c2b27df3e7afae96e59f41628ab916994cdb24929d6103e1a`）
+    - 已签 `.ta` 样本观测 SHA-256（随 RSASSA-PSS 随机盐变化）：`7f3cd6b58584dfe535b0fa0559c8ddf26df83ea9f44413e638539ef9b611aee5`
+    - 独立单行复核命令（对任意新签 `.ta` 提取并校验确定性 SHDR `digest` 与 stripped ELF SHA-256）：
+      ```bash
+      python3 -c 'import hashlib,pathlib,struct,sys,uuid; d=pathlib.Path(sys.argv[1]).read_bytes(); m,t,n,a,hs,ss=struct.unpack("<IIIIHH",d[:20]); s,e=20+hs,20+hs+ss; bs,elf=d[e:e+20],d[e+20:]; dig=hashlib.sha256(d[:20]+bs+elf).digest(); ver=struct.unpack("<I",bs[16:20])[0]; assert m==0x4f545348 and t==1 and hs==32 and len(elf)==n and d[20:s]==dig; print(f"uuid={uuid.UUID(bytes=bs[:16])} ver={ver} algo=0x{a:08x} sig=[{s}..{e}) ({ss}B) shdr_digest={dig.hex()} elf_sha256={hashlib.sha256(elf).hexdigest()} elf_bytes={n} nosig_sha256={hashlib.sha256(d[:s]+d[e:]).hexdigest()} ta_bytes={len(d)}")' <path/to/7a519e32-1220-49f0-a831-012209abcdef.ta>
+      ```
   - `bin/tz-qemu-harness`: `1,250,128` B, SHA-256 `4234799a4bef179dd0c78ecbe60b21131a56d2b109b9523de04bea838f4a4111`
   - `bin/tz-signer-http`: `5,190,032` B, SHA-256 `4eb5895ad198e7b2b8525375dfb446ece070f5565d1986b1b899e9a65c9babbe`
   - `bin/tz-admin-cli`: `3,610,720` B, SHA-256 `38e83ef18a576b6c8d53eb08bba7a80b28253a35abb309b03a8c66a36efd0e18`
@@ -57,4 +64,4 @@
 ## G6 发布门控与安全卫生
 
 - **G6 保持关闭**：在目标以太坊共识网络冻结分叉表、EIP-8483 合约字节码、`leanXMSS` 参数套件及物理硬件实机/耐久复核前，`tz_v5::production_pq_enabled()` 保持 `false`，默认生产 TA 保持 `TA_FEATURES=""`（纯 BLS）。
-- **代码卫生与零明文凭据**：全部非 vendored `.rs` 文件 `<= 450` 行，`src/` 零 `allow(dead_code)`，全仓零 `#[ignore]`，`crates/tz-admin-cli/src/cli.rs` 零明文密钥 CLI 参数（全部替换为 `Zeroizing` `0600` `--*-file`/`--*-stdin`），`crates/tz-admin-cli/src/**` 零 `unwrap_or(1)` 退避，`codec.rs`/`bounded.rs` 全有界防 OOM 反序列化，`git diff --check 4d4047d..HEAD` 退出码 `0`；`secret_audit.py` 在 `4d4047d..HEAD` 全部变更文件中为 `0` 命中（全仓仅 4 条未触碰的 V4 基线正则误报：`eip2335.rs` 的 Rust 字段声明与官方 `test-vectors/eip2335/erc-2335.md` RFC 向量，零真实凭据或个人机器绝对路径）。详细逐项报告见 [`audit/v5_validation_report.md`](../audit/v5_validation_report.md) 与 [`audit/v5_gap_report.md`](../audit/v5_gap_report.md)。
+- **代码卫生与零明文凭据**：全部非 vendored `.rs` 文件 `<= 450` 行，`src/` 零 `allow(dead_code)`，全仓零 `#[ignore]`，`crates/tz-admin-cli/src/cli.rs` 零明文密钥 CLI 参数（全部替换为 `Zeroizing` `0600` `--*-file`/`--*-stdin`），`crates/tz-admin-cli/src/**` 零 `unwrap_or(1)` 退避，`codec.rs`/`bounded.rs` 全有界防 OOM 反序列化，`git diff --check 4d4047d..HEAD` 退出码 `0`；`secret_audit.py` 在 `4d4047d..HEAD` 全部变更文件中报告 **`0` 命中**；`secret_audit.py` 原始全仓扫描退出码为 `1`，其唯一原因为 `4` 条未触碰的 V4 基线正则误报（`crates/tz-admin-cli/src/eip2335.rs:25,139` 与 `test-vectors/eip2335/erc-2335.md:210,251`）；仓库自包含的便携 CI 扫描器（`.github/workflows/v5-ci.yml`）在全部已跟踪文件上报告 **`0` 命中**。详细逐项报告见 [`audit/v5_validation_report.md`](../audit/v5_validation_report.md) 与 [`audit/v5_gap_report.md`](../audit/v5_gap_report.md)。

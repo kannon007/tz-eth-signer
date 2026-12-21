@@ -264,3 +264,39 @@ if [ -n "${ADMIN_BIN}" ]; then
 fi
 echo "=== SHA-256 ARTIFACT CHECKSUMS ==="
 sha256sum "${BUILT_ARTIFACTS[@]}"
+echo "=== DETERMINISTIC TA DIGESTS (RSASSA-PSS SIGNATURE-INDEPENDENT) ==="
+python3 - "${TA_SIGNED}" "${TA_STRIPPED}" <<'PY'
+import hashlib, pathlib, struct, sys, uuid
+
+ta_path = pathlib.Path(sys.argv[1])
+elf_path = pathlib.Path(sys.argv[2])
+d = ta_path.read_bytes()
+stripped = elf_path.read_bytes()
+
+magic, img_type, img_size, algo, hash_size, sig_size = struct.unpack("<IIIIHH", d[:20])
+if magic != 0x4F545348 or img_type != 1 or hash_size != 32:
+    sys.exit(f"Unexpected OP-TEE SHDR: magic=0x{magic:08x} img_type={img_type} hash_size={hash_size}")
+if algo != 0x70414930:
+    sys.exit(f"Refusing non-RSASSA-PSS TA signature algorithm: 0x{algo:08x}")
+
+sig_start = 20 + hash_size
+sig_end = sig_start + sig_size
+bs = d[sig_end : sig_end + 20]
+elf = d[sig_end + 20 :]
+if len(elf) != img_size or elf != stripped:
+    sys.exit(f"TA payload mismatch vs stripped ELF: img_size={img_size} len(elf)={len(elf)} len(stripped)={len(stripped)}")
+
+calc_digest = hashlib.sha256(d[:20] + bs + elf).digest()
+shdr_digest = d[20:sig_start]
+if shdr_digest != calc_digest:
+    sys.exit(f"SHDR digest mismatch: header={shdr_digest.hex()} calc={calc_digest.hex()}")
+
+ta_uuid = uuid.UUID(bytes=bs[:16])
+ta_ver = struct.unpack("<I", bs[16:20])[0]
+nosig_len = len(d) - sig_size
+print(f"  ta_uuid:         {ta_uuid} (ta_version={ta_ver})")
+print(f"  ta_shdr_algo:    0x{algo:08x} (TEE_ALG_RSASSA_PKCS1_PSS_MGF1_SHA256, sig_range=[{sig_start}..{sig_end}), sig_size={sig_size} B)")
+print(f"  ta_shdr_digest:  {shdr_digest.hex()}  (SHA-256(shdr[0..20] || shdr_bootstrap_ta[{sig_end}..{sig_end + 20}] || elf[{sig_end + 20}..]))")
+print(f"  ta_elf_sha256:   {hashlib.sha256(elf).hexdigest()}  (stripped ELF payload, {img_size} B)")
+print(f"  ta_nosig_sha256: {hashlib.sha256(d[:sig_start] + d[sig_end:]).hexdigest()}  (SHA-256(ta[0..{sig_start}] || ta[{sig_end}..]), {nosig_len} B)")
+PY
