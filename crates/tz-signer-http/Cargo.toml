@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "V4 Normal World Web3Signer + Post-Quantum leanXMSS/VRF mTLS HTTP/1.1+HTTP/2 daemon with flat 2 MiB witness cache and rayon striped grinding"
+description = "Normal World Web3Signer mTLS HTTP/1.1+HTTP/2 daemon (default BLS-only production; V5 Clean-Slate leanXMSS feature-gated) with dual-tier admin mTLS and authenticated witness cache"
 
 [features]
 experimental-suites = ["tz-signer-core/experimental-suites"]

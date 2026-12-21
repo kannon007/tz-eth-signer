@@ -12,7 +12,7 @@ use crate::cli_v25::{
 };
 
 #[derive(Debug, Parser)]
-#[command(name = "tz-admin-cli", version, about = "V4 TrustZone Post-Quantum Signer Admin CLI")]
+#[command(name = "tz-admin-cli", version, about = "TrustZone Ethereum Signer Admin CLI (default BLS-only; V5 Clean-Slate PQ feature-gated)")]
 pub struct Cli {
     #[command(subcommand)]
     pub command: Command,

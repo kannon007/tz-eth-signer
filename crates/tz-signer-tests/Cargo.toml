@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Zero-mock verification & Amendment 1 benchmark suite for tz-eth-signer V4 (840/840 SSZ, 38/38 EIP-3076, 81/81 BLS, upstream leanVM leanXMSS parity, VRF, adversarial security, 4-metric benchmarks)"
+description = "Zero-mock verification suite for tz-eth-signer (default BLS-only production + feature-gated V5 Clean-Slate leanXMSS v0.25/v0.26, SSZ, EIP-3076, BLS, adversarial security)"
 
 [dependencies]
 lean_xmss = { workspace = true, optional = true }
