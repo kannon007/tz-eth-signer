@@ -1,0 +1,15 @@
+[package]
+name = "lean_xmss_v25"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[features]
+default = ["std"]
+std = ["keccak256/std"]
+
+[dependencies]
+keccak256 = { package = "keccak256_v25", path = "../keccak256_v25", default-features = false }
+
+[profile.test]
+opt-level = 2

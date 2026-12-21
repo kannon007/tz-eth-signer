@@ -1,0 +1,341 @@
+//! V5 48-slot validator provisioning (`GenerateValidator` + power-loss idempotent `PromoteProductionCeremony`)
+//! and M-of-N `AdminCommandEnvelopeV25` authentication & dispatch.
+
+use subtle::ConstantTimeEq;
+use tz_signer_wire::admin_auth_v25::{AdminActionV25, AdminCommandEnvelopeV25, AdminResponseV25};
+use tz_signer_wire::pq_v25::{
+    Erc8517Role, GenerateValidatorRequestV25, LeanXmssV25PublicKey, ValidatorPubkeyInfoV25,
+    V5_MAX_VALIDATORS_WIRE,
+};
+use tz_signer_wire::pq_v25_ext::PromoteProductionCeremonyV25;
+use tz_signer_wire::{decode_frame, TaError, ValidatorSlotId};
+use zeroize::{Zeroize, Zeroizing};
+
+use crate::crypto::admin_auth_v25::verify_admin_envelope_v25;
+use crate::crypto::{bls::BlsSecretKey, erc8517, CryptoError};
+use crate::ledger::storage::{EntropySource, SecureStorage};
+use crate::v25_state::V25ProductionCeremony;
+use crate::v5_admin_ops::{
+    execute_disable_validator_v5, execute_reset_dpa_lockout_v5, execute_rotate_policy_v5,
+};
+use crate::v5_handover::{execute_eip8559_export_v5, execute_eip8559_import_v5};
+use crate::v5_pop::{execute_register_validator_v5, execute_sign_eip8483_pop_v5};
+use crate::v5_store::V5CleanSlateStore;
+use crate::v5_types::{
+    initial_state_for_mode, mode_to_tz_v5, V5ColdSlot, V5SdirEntry, V5VaultSlot, VaultV5,
+};
+
+pub use crate::v5_admin_ops::{get_pubkeys_v4_compat_v5, get_pubkeys_v5};
+
+fn map_admin_err(e: CryptoError) -> TaError {
+    match e {
+        CryptoError::InvalidAdminNonce | CryptoError::NonceOverflow => TaError::InvalidAdminNonce,
+        CryptoError::InvalidPolicyConfig => TaError::PolicyViolation,
+        _ => TaError::UnauthorizedAdmin,
+    }
+}
+
+/// Verifies M-of-N `AdminCommandEnvelopeV25` before decoding `AdminActionV25`, returning
+/// a staged `VaultV5` with incremented `admin_nonce` and updated `admin_xmss_last_leaves`.
+pub fn verify_and_decode_admin_v5(
+    store: &V5CleanSlateStore,
+    input_frame: &[u8],
+) -> Result<(VaultV5, AdminActionV25), TaError> {
+    store.require_operational()?;
+    let env: AdminCommandEnvelopeV25 =
+        decode_frame(input_frame).map_err(|_| TaError::InvalidFrame)?;
+    let vault = store.vault.as_ref().ok_or(TaError::NotInitialized)?;
+    env.validate_shape(vault.admin_policy.signers.len(), vault.admin_policy.threshold)?;
+    let (next_nonce, next_leaves) = verify_admin_envelope_v25(
+        &vault.admin_policy.signers,
+        vault.admin_policy.threshold,
+        &vault.genesis_validators_root,
+        vault.chain_id,
+        vault.network_class,
+        vault.admin_nonce,
+        &vault.admin_xmss_last_leaves,
+        &env,
+    )
+    .map_err(map_admin_err)?;
+    let (action, rest) = postcard::take_from_bytes::<AdminActionV25>(&env.raw_action)
+        .map_err(|_| TaError::InvalidFrame)?;
+    if !rest.is_empty() {
+        return Err(TaError::InvalidFrame);
+    }
+    let mut staged_vault = vault.clone();
+    staged_vault.admin_nonce = next_nonce;
+    staged_vault.admin_xmss_last_leaves = next_leaves;
+    Ok((staged_vault, action))
+}
+
+pub fn dispatch_admin_action_v5<S: SecureStorage, E: EntropySource>(
+    store: &mut V5CleanSlateStore,
+    storage: &mut S,
+    entropy: &mut E,
+    staged_vault: VaultV5,
+    action: AdminActionV25,
+) -> Result<AdminResponseV25, TaError> {
+    match action {
+        AdminActionV25::RotatePolicy(req) => {
+            execute_rotate_policy_v5(store, storage, staged_vault, &req)
+        }
+        AdminActionV25::GenerateValidator(req) => {
+            execute_generate_validator_v5(store, storage, entropy, staged_vault, &req)
+        }
+        AdminActionV25::PromoteProductionCeremony(req) => {
+            execute_promote_ceremony_v5(store, storage, entropy, staged_vault, req)
+        }
+        AdminActionV25::RegisterValidator {
+            validator,
+            proof_of_possession,
+        } => execute_register_validator_v5(store, storage, staged_vault, validator, proof_of_possession),
+        AdminActionV25::DisableValidator(req) => {
+            execute_disable_validator_v5(store, storage, staged_vault, req)
+        }
+        AdminActionV25::ResetDpaLockout(req) => {
+            execute_reset_dpa_lockout_v5(store, storage, staged_vault, req)
+        }
+        AdminActionV25::SignEip8483Pop(req) => {
+            execute_sign_eip8483_pop_v5(store, storage, staged_vault, &req)
+        }
+        AdminActionV25::Eip8559Export(req) => {
+            let resp = execute_eip8559_export_v5(store, storage, Some(staged_vault), &req)?;
+            Ok(AdminResponseV25::Eip8559Exported(resp))
+        }
+        AdminActionV25::Eip8559Import(req) => {
+            let resp = execute_eip8559_import_v5(store, storage, Some(staged_vault), &req)?;
+            Ok(AdminResponseV25::Eip8559Imported(resp))
+        }
+    }
+}
+
+fn generate_bls_for_role<E: EntropySource>(
+    entropy: &mut E,
+    role: Erc8517Role,
+) -> Result<(Option<[u8; 32]>, Option<[u8; 48]>), TaError> {
+    if role != Erc8517Role::Validator {
+        return Ok((None, None));
+    }
+    let mut ikm = Zeroizing::new([0u8; 32]);
+    entropy
+        .fill_random(ikm.as_mut_slice())
+        .map_err(|_| TaError::CryptoError)?;
+    let sk = BlsSecretKey::key_gen(ikm.as_slice()).map_err(|_| TaError::CryptoError)?;
+    let pk = sk.public_key().map_err(|_| TaError::CryptoError)?;
+    Ok((Some(*sk.as_secret_bytes()), Some(pk)))
+}
+
+fn execute_generate_validator_v5<S: SecureStorage, E: EntropySource>(
+    store: &mut V5CleanSlateStore,
+    storage: &mut S,
+    entropy: &mut E,
+    mut staged_vault: VaultV5,
+    req: &GenerateValidatorRequestV25,
+) -> Result<AdminResponseV25, TaError> {
+    req.validate_shape()?;
+    let sdir = store.sdir.as_ref().ok_or(TaError::NotInitialized)?;
+    let swm = store.swm.as_ref().ok_or(TaError::NotInitialized)?;
+    let cold = store.cold.as_ref().ok_or(TaError::NotInitialized)?;
+
+    if sdir.entry(req.slot_id).is_some() || staged_vault.slot(req.slot_id).is_some() {
+        return Err(TaError::AlreadyInitialized);
+    }
+    if sdir.entries.len() >= V5_MAX_VALIDATORS_WIRE {
+        return Err(TaError::CapacityExceeded);
+    }
+    if let Some(acct) = req.erc8517_account {
+        if sdir.has_erc8517_collision(staged_vault.chain_id, req.role, acct) {
+            return Err(TaError::PolicyViolation);
+        }
+    }
+
+    let seed = if let Some(acct) = req.erc8517_account {
+        erc8517::derive_erc8517_xmss_seed(&staged_vault.master_seed, staged_vault.chain_id, req.role, acct)
+    } else {
+        let mut raw = Zeroizing::new([0u8; 32]);
+        entropy
+            .fill_random(raw.as_mut_slice())
+            .map_err(|_| TaError::CryptoError)?;
+        raw
+    };
+
+    if req.is_streaming_ceremony() {
+        if store.ceremony.as_ref().is_some_and(|c| !c.promoted) {
+            return Err(TaError::AlreadyInitialized);
+        }
+        let ceremony = V25ProductionCeremony::new(
+            req.slot_id,
+            req.mode,
+            req.role,
+            req.erc8517_account,
+            *seed,
+        );
+        store.save_ceremony(storage, ceremony)?;
+        store.commit_snapshot(storage, Some(staged_vault), None, None, None)?;
+        return Ok(AdminResponseV25::CeremonyInitialized { slot_id: req.slot_id });
+    }
+
+    let (pk, cache) = lean_xmss_v25::generate_from_seed_log_lifetime(&seed, req.log_lifetime)
+        .ok_or(TaError::CapacityExceeded)?;
+    let cache = Zeroizing::new(cache);
+    let pk_bytes = pk.to_bytes();
+    if sdir.has_xmss_pk(&pk_bytes) {
+        return Err(TaError::PolicyViolation);
+    }
+    let (bls_sk, bls_pk) = generate_bls_for_role(entropy, req.role)?;
+    V5CleanSlateStore::write_pcache(storage, req.slot_id, cache.as_slice())?;
+
+    let mut next_sdir = sdir.clone();
+    next_sdir.directory_gen = next_sdir.directory_gen.checked_add(1).ok_or(TaError::StorageError)?;
+    next_sdir.entries.push(V5SdirEntry {
+        slot_id: req.slot_id,
+        role: req.role,
+        mode: req.mode,
+        bls_pk,
+        xmss_pk: Some(pk_bytes),
+        xmss_finalized: true,
+        registered: false,
+        tombstoned: false,
+        erc8517_chain_id: req.erc8517_account.map(|_| staged_vault.chain_id),
+        erc8517_account: req.erc8517_account,
+        log_lifetime: req.log_lifetime,
+    });
+    staged_vault.slots.push(V5VaultSlot {
+        slot_id: req.slot_id,
+        bls_sk,
+        bls_pk,
+        xmss_seed: Some(*seed),
+        xmss_pk: Some(pk_bytes),
+        log_lifetime: req.log_lifetime,
+        role: req.role,
+        erc8517_account: req.erc8517_account,
+    });
+
+    let mut next_swm = swm.clone();
+    let tz_mode = mode_to_tz_v5(req.mode);
+    next_swm
+        .set_slot(req.slot_id, tz_mode, initial_state_for_mode(tz_mode))
+        .ok_or(TaError::StorageError)?;
+    let mut next_cold = cold.clone();
+    next_cold.slots.push(V5ColdSlot::new(req.slot_id));
+
+    store.commit_snapshot(
+        storage,
+        Some(staged_vault),
+        Some(next_sdir),
+        Some(next_swm),
+        Some(next_cold),
+    )?;
+    Ok(AdminResponseV25::ValidatorGenerated(ValidatorPubkeyInfoV25 {
+        slot_id: ValidatorSlotId(u16::from(req.slot_id)),
+        bls_pk,
+        xmss_pk: Some(LeanXmssV25PublicKey::from_bytes(pk_bytes)),
+        xmss_root_finalized: true,
+    }))
+}
+
+/// Power-loss idempotent promotion of a finalized `b = 32` ceremony with full A/B seed wipe.
+fn execute_promote_ceremony_v5<S: SecureStorage, E: EntropySource>(
+    store: &mut V5CleanSlateStore,
+    storage: &mut S,
+    entropy: &mut E,
+    mut staged_vault: VaultV5,
+    req: PromoteProductionCeremonyV25,
+) -> Result<AdminResponseV25, TaError> {
+    let ceremony = store.ceremony.as_ref().ok_or(TaError::NotInitialized)?.clone();
+    if ceremony.slot_u8() != req.slot_id || ceremony.final_root.is_none() {
+        return Err(TaError::PolicyViolation);
+    }
+    let sdir = store.sdir.as_ref().ok_or(TaError::NotInitialized)?;
+
+    if let Some(existing) = sdir.entry(req.slot_id) {
+        let existing_pk = existing.xmss_pk.ok_or(TaError::AlreadyInitialized)?;
+        let existing_bls_pk = existing.bls_pk;
+        let expected_pk = if ceremony.promoted {
+            existing_pk
+        } else {
+            ceremony
+                .public_key()
+                .ok_or(TaError::PolicyViolation)?
+                .try_to_array()
+                .map_err(|_| TaError::CryptoError)?
+        };
+        if !bool::from(existing_pk.ct_eq(&expected_pk)) {
+            return Err(TaError::AlreadyInitialized);
+        }
+        let mut wiped = ceremony;
+        wiped.seed.zeroize();
+        wiped.promoted = true;
+        store.wipe_ceremony_both_sides(storage, wiped)?;
+        store.commit_snapshot(storage, Some(staged_vault), None, None, None)?;
+        return Ok(AdminResponseV25::ValidatorGenerated(ValidatorPubkeyInfoV25 {
+            slot_id: ValidatorSlotId(u16::from(req.slot_id)),
+            bls_pk: existing_bls_pk,
+            xmss_pk: Some(LeanXmssV25PublicKey::from_bytes(existing_pk)),
+            xmss_root_finalized: true,
+        }));
+    }
+
+    if ceremony.promoted {
+        return Err(TaError::PolicyViolation);
+    }
+    let pk = ceremony.public_key().ok_or(TaError::PolicyViolation)?;
+    let pk_bytes = pk.try_to_array().map_err(|_| TaError::CryptoError)?;
+    if sdir.has_xmss_pk(&pk_bytes) {
+        return Err(TaError::PolicyViolation);
+    }
+    let (bls_sk, bls_pk) = generate_bls_for_role(entropy, ceremony.role)?;
+
+    let mut next_sdir = sdir.clone();
+    next_sdir.directory_gen = next_sdir.directory_gen.checked_add(1).ok_or(TaError::StorageError)?;
+    next_sdir.entries.push(V5SdirEntry {
+        slot_id: req.slot_id,
+        role: ceremony.role,
+        mode: ceremony.mode,
+        bls_pk,
+        xmss_pk: Some(pk_bytes),
+        xmss_finalized: true,
+        registered: false,
+        tombstoned: false,
+        erc8517_chain_id: ceremony.erc8517_account.map(|_| staged_vault.chain_id),
+        erc8517_account: ceremony.erc8517_account,
+        log_lifetime: 32,
+    });
+    staged_vault.slots.push(V5VaultSlot {
+        slot_id: req.slot_id,
+        bls_sk,
+        bls_pk,
+        xmss_seed: Some(ceremony.seed),
+        xmss_pk: Some(pk_bytes),
+        log_lifetime: 32,
+        role: ceremony.role,
+        erc8517_account: ceremony.erc8517_account,
+    });
+    let mut next_swm = store.swm.as_ref().ok_or(TaError::NotInitialized)?.clone();
+    let tz_mode = mode_to_tz_v5(ceremony.mode);
+    next_swm
+        .set_slot(req.slot_id, tz_mode, initial_state_for_mode(tz_mode))
+        .ok_or(TaError::StorageError)?;
+    let mut next_cold = store.cold.as_ref().ok_or(TaError::NotInitialized)?.clone();
+    next_cold.slots.push(V5ColdSlot::new(req.slot_id));
+
+    store.commit_snapshot(
+        storage,
+        Some(staged_vault),
+        Some(next_sdir),
+        Some(next_swm),
+        Some(next_cold),
+    )?;
+
+    let mut wiped = ceremony;
+    wiped.seed.zeroize();
+    wiped.promoted = true;
+    store.wipe_ceremony_both_sides(storage, wiped)?;
+
+    Ok(AdminResponseV25::ValidatorGenerated(ValidatorPubkeyInfoV25 {
+        slot_id: ValidatorSlotId(u16::from(req.slot_id)),
+        bls_pk,
+        xmss_pk: Some(pk),
+        xmss_root_finalized: true,
+    }))
+}

@@ -1,9 +1,15 @@
 pub mod admin_auth;
+#[cfg(feature = "experimental-suites")]
+pub mod admin_auth_v25;
 pub mod bls;
+#[cfg(feature = "experimental-suites")]
+pub mod erc8517;
 pub mod keccak_sponge;
 pub mod vrf;
 pub mod xmss;
 pub mod xmss_verify;
+#[cfg(feature = "experimental-suites")]
+pub mod xmss_v25;
 
 use core::fmt;
 

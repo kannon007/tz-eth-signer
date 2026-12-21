@@ -125,6 +125,23 @@ def main():
         print(f"[BOOT 1] 48-val BLS Group Commit PASS: {g48_frames} RPMB frames ({h_before_g48['write_counter']} -> {h_after_g48['write_counter']}), {r_g48['group48_ta_ms']:.1f} ms")
         assert 1 <= g48_frames <= 24, f"Expected single A/B swm_v4 commit (~18 frames), got {g48_frames}"
 
+        if os.environ.get("V5_BLS_ONLY") == "1":
+            print("=== [V5 BLS-ONLY COLD REBOOT] Restarting QEMU with RPMB state preserved ===")
+            reboot_env = qemu_env.copy()
+            reboot_env["RESET_RPMB"] = "0"
+            run_checked(["bash", run_qemu, "reboot"], env=reboot_env, capture=False)
+            out_b2 = run_checked(
+                ["bash", run_qemu, "exec-guest", "/mnt/host/bin/tz-qemu-harness", "boot2_bls", state_guest],
+                env=reboot_env,
+            )
+            results["boot2_bls"] = json.loads(out_b2.strip().splitlines()[-1])
+            print(f"[V5 BLS-ONLY] Cold reboot PASS: {json.dumps(results['boot2_bls'])}")
+            out_path = os.environ.get("V4_VERIFY_REPORT_JSON", os.path.join(log_dir, "v5_bls_qemu_verify_report.json"))
+            with open(out_path, "w") as f:
+                json.dump(results, f, indent=2)
+            print(f"[V5 BLS-ONLY] QEMU/RPMB verification report written to {out_path}")
+            return
+
         h_before_gxmss = read_rpmb_header(rpmb_file)
         print("=== [BOOT 1] Running 4-validator leanXMSS Group Commit on 48 Dual swm_v4 slots ===")
         out_gxmss = run_checked(

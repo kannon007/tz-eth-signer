@@ -1,0 +1,248 @@
+//! V5 `CMD_*_V25` dispatch and public handlers on `SignerEngine`.
+//!
+//! - Under `experimental-suites` (without `v25-dev-unlocked`): fail-closed front gate returning
+//!   `TaError::InvalidScheme` for every `CMD_*_V25` command.
+//! - Under `experimental-suites,v25-dev-unlocked`: full `V5CleanSlate` dispatch.
+
+use alloc::vec::Vec;
+#[cfg(feature = "v25-dev-unlocked")]
+use tz_signer_wire::admin_auth_v25::{AdminActionV25, AdminResponseV25, InitRequestV25, InitResponseV25};
+#[cfg(feature = "v25-dev-unlocked")]
+use tz_signer_wire::pq_v25::{
+    FinalizeBatchRequestV25, FinalizeBatchResponseV25, FinalizeTreeRequestV25,
+    FinalizeTreeResponseV25, GetPubkeysResponseV25, SignBatchRequestV25, SignBatchResponseV25,
+};
+#[cfg(feature = "v25-dev-unlocked")]
+use tz_signer_wire::pq_v25_ext::{
+    BootStateV25, Eip8559ExportResponseV25, Eip8559ImportResponseV25, SignV25Request,
+    SignV25Response, StatusResponseV25, StorageFaultV25,
+};
+#[cfg(feature = "v25-dev-unlocked")]
+use tz_signer_wire::{
+    decode_frame, LeafRegionBounds, StatusResponse, CMD_ADMIN_V25, CMD_EIP8559_EXPORT_V25,
+    CMD_EIP8559_IMPORT_V25, CMD_FINALIZE_BATCH_V25, CMD_FINALIZE_TREE_V25,
+    CMD_GENERATE_VALIDATOR_V25, CMD_GET_PUBKEYS_V25, CMD_INIT_V25, CMD_SIGN_BATCH_V25,
+    CMD_SIGN_V25, CMD_STATUS_V25,
+};
+use tz_signer_wire::TaError;
+
+#[cfg(feature = "v25-dev-unlocked")]
+use crate::crypto::admin_auth_v25::compute_admin_set_hash_v25;
+#[cfg(feature = "v25-dev-unlocked")]
+use crate::engine::EngineStore;
+use crate::engine::SignerEngine;
+use crate::ledger::storage::{EntropySource, MonotonicClock, SecureStorage};
+#[cfg(feature = "v25-dev-unlocked")]
+use crate::v5_ceremony::{execute_finalize_batch_v5, execute_finalize_tree_v5};
+#[cfg(feature = "v25-dev-unlocked")]
+use crate::v5_handover::{execute_eip8559_export_v5, execute_eip8559_import_v5};
+#[cfg(feature = "v25-dev-unlocked")]
+use crate::v5_init::execute_init_v25;
+#[cfg(feature = "v25-dev-unlocked")]
+use crate::v5_sign::{execute_sign_batch_v25, execute_sign_v25};
+#[cfg(feature = "v25-dev-unlocked")]
+use crate::v5_slots::{
+    dispatch_admin_action_v5, get_pubkeys_v5, verify_and_decode_admin_v5,
+};
+#[cfg(feature = "v25-dev-unlocked")]
+use crate::v5_store::V5CleanSlateStore;
+
+impl<S: SecureStorage, E: EntropySource, C: MonotonicClock> SignerEngine<S, E, C> {
+    pub fn is_v25_enabled(&self) -> bool {
+        cfg!(feature = "v25-dev-unlocked")
+    }
+
+    #[cfg(not(feature = "v25-dev-unlocked"))]
+    pub(crate) fn dispatch_v25_command(&mut self, _cmd_id: u32, _input_frame: &[u8]) -> Vec<u8> {
+        Self::wrap_res::<()>(Err(TaError::InvalidScheme))
+    }
+
+    #[cfg(feature = "v25-dev-unlocked")]
+    pub fn v5_store(&self) -> &V5CleanSlateStore {
+        let EngineStore::V5CleanSlate(ref s) = self.store;
+        s
+    }
+
+    #[cfg(feature = "v25-dev-unlocked")]
+    pub fn v5_boot_state(&self) -> BootStateV25 {
+        self.v5_store().boot_state
+    }
+
+    #[cfg(feature = "v25-dev-unlocked")]
+    pub fn v5_storage_fault(&self) -> Option<StorageFaultV25> {
+        self.v5_store().storage_fault
+    }
+
+    #[cfg(feature = "v25-dev-unlocked")]
+    pub(crate) fn handle_v4_compat_status_on_v5(&self) -> Result<StatusResponse, TaError> {
+        let s = self.v5_store();
+        s.require_operational()?;
+        let v = s.vault.as_ref().ok_or(TaError::NotInitialized)?;
+        let sdir = s.sdir.as_ref().ok_or(TaError::NotInitialized)?;
+        let cold = s.cold.as_ref().ok_or(TaError::NotInitialized)?;
+        Ok(StatusResponse {
+            initialized: true,
+            genesis_validators_root: v.genesis_validators_root,
+            genesis_fork_version: v.genesis_fork_version,
+            chain_id: v.chain_id,
+            network_class: v.network_class,
+            admin_nonce: v.admin_nonce,
+            admin_set_hash: compute_admin_set_hash_v25(&v.admin_policy),
+            admin_xmss_last_leaves: v.admin_xmss_last_leaves.clone(),
+            import_x25519_pk: [0u8; 32],
+            epoch_lease: v.epoch_lease,
+            region_bounds: LeafRegionBounds::default_regions(),
+            slot_count: sdir.entries.len() as u16,
+            active_slot_count: sdir.entries.iter().filter(|e| !e.tombstoned).count() as u16,
+            locked_dpa_count: cold.slots.iter().filter(|c| c.is_dpa_locked()).count() as u16,
+            policy: v.policy_config.clone(),
+        })
+    }
+
+    #[cfg(feature = "v25-dev-unlocked")]
+    pub(crate) fn dispatch_v25_command(&mut self, cmd_id: u32, input_frame: &[u8]) -> Vec<u8> {
+        match cmd_id {
+            CMD_INIT_V25 => Self::wrap_res(
+                decode_frame::<InitRequestV25>(input_frame)
+                    .map_err(|_| TaError::InvalidFrame)
+                    .and_then(|r| self.handle_init_v25(&r)),
+            ),
+            CMD_ADMIN_V25 => Self::wrap_res(self.handle_admin_v25(input_frame)),
+            CMD_GET_PUBKEYS_V25 => Self::wrap_res(self.handle_get_pubkeys_v25()),
+            CMD_STATUS_V25 => Self::wrap_res(self.handle_status_v25()),
+            CMD_GENERATE_VALIDATOR_V25 => {
+                Self::wrap_res(self.handle_generate_validator_v25_cmd(input_frame))
+            }
+            CMD_FINALIZE_TREE_V25 => Self::wrap_res(
+                decode_frame::<FinalizeTreeRequestV25>(input_frame)
+                    .map_err(|_| TaError::InvalidFrame)
+                    .and_then(|r| self.handle_finalize_tree_v25(&r)),
+            ),
+            CMD_FINALIZE_BATCH_V25 => Self::wrap_res(
+                decode_frame::<FinalizeBatchRequestV25>(input_frame)
+                    .map_err(|_| TaError::InvalidFrame)
+                    .and_then(|r| self.handle_finalize_batch_v25(&r)),
+            ),
+            CMD_SIGN_BATCH_V25 => Self::wrap_res(
+                decode_frame::<SignBatchRequestV25>(input_frame)
+                    .map_err(|_| TaError::InvalidFrame)
+                    .and_then(|r| self.handle_sign_batch_v25(&r)),
+            ),
+            CMD_SIGN_V25 => Self::wrap_res(
+                decode_frame::<SignV25Request>(input_frame)
+                    .map_err(|_| TaError::InvalidFrame)
+                    .and_then(|r| self.handle_sign_v25(&r)),
+            ),
+            CMD_EIP8559_EXPORT_V25 => Self::wrap_res(self.handle_eip8559_export_v25(input_frame)),
+            CMD_EIP8559_IMPORT_V25 => Self::wrap_res(self.handle_eip8559_import_v25(input_frame)),
+            _ => Self::wrap_res::<()>(Err(TaError::InvalidFrame)),
+        }
+    }
+
+    #[cfg(feature = "v25-dev-unlocked")]
+    pub fn handle_init_v25(&mut self, req: &InitRequestV25) -> Result<InitResponseV25, TaError> {
+        let EngineStore::V5CleanSlate(ref mut s) = self.store;
+        execute_init_v25(s, &mut self.storage, &mut self.entropy, req)
+    }
+
+    #[cfg(feature = "v25-dev-unlocked")]
+    pub fn handle_status_v25(&self) -> Result<StatusResponseV25, TaError> {
+        Ok(self.v5_store().status_response())
+    }
+
+    #[cfg(feature = "v25-dev-unlocked")]
+    pub fn handle_get_pubkeys_v25(&self) -> Result<GetPubkeysResponseV25, TaError> {
+        get_pubkeys_v5(self.v5_store())
+    }
+
+    #[cfg(feature = "v25-dev-unlocked")]
+    pub fn handle_admin_v25(&mut self, input_frame: &[u8]) -> Result<AdminResponseV25, TaError> {
+        let EngineStore::V5CleanSlate(ref mut s) = self.store;
+        let (staged_vault, action) = verify_and_decode_admin_v5(s, input_frame)?;
+        dispatch_admin_action_v5(s, &mut self.storage, &mut self.entropy, staged_vault, action)
+    }
+
+    #[cfg(feature = "v25-dev-unlocked")]
+    pub fn handle_generate_validator_v25_cmd(
+        &mut self,
+        input_frame: &[u8],
+    ) -> Result<AdminResponseV25, TaError> {
+        let EngineStore::V5CleanSlate(ref mut s) = self.store;
+        let (staged_vault, action) = verify_and_decode_admin_v5(s, input_frame)?;
+        match action {
+            AdminActionV25::GenerateValidator(_) => dispatch_admin_action_v5(
+                s,
+                &mut self.storage,
+                &mut self.entropy,
+                staged_vault,
+                action,
+            ),
+            _ => Err(TaError::PolicyViolation),
+        }
+    }
+
+    #[cfg(feature = "v25-dev-unlocked")]
+    pub fn handle_finalize_tree_v25(
+        &mut self,
+        req: &FinalizeTreeRequestV25,
+    ) -> Result<FinalizeTreeResponseV25, TaError> {
+        let EngineStore::V5CleanSlate(ref mut s) = self.store;
+        execute_finalize_tree_v5(s, &mut self.storage, req)
+    }
+
+    #[cfg(feature = "v25-dev-unlocked")]
+    pub fn handle_finalize_batch_v25(
+        &mut self,
+        req: &FinalizeBatchRequestV25,
+    ) -> Result<FinalizeBatchResponseV25, TaError> {
+        let EngineStore::V5CleanSlate(ref mut s) = self.store;
+        execute_finalize_batch_v5(s, &mut self.storage, req)
+    }
+
+    #[cfg(feature = "v25-dev-unlocked")]
+    pub fn handle_sign_v25(&mut self, req: &SignV25Request) -> Result<SignV25Response, TaError> {
+        let now_ms = self.clock.now_ms();
+        let EngineStore::V5CleanSlate(ref mut s) = self.store;
+        execute_sign_v25(s, &mut self.storage, req, now_ms)
+    }
+
+    #[cfg(feature = "v25-dev-unlocked")]
+    pub fn handle_sign_batch_v25(
+        &mut self,
+        req: &SignBatchRequestV25,
+    ) -> Result<SignBatchResponseV25, TaError> {
+        let now_ms = self.clock.now_ms();
+        let EngineStore::V5CleanSlate(ref mut s) = self.store;
+        execute_sign_batch_v25(s, &mut self.storage, req, now_ms)
+    }
+
+    #[cfg(feature = "v25-dev-unlocked")]
+    pub fn handle_eip8559_export_v25(
+        &mut self,
+        input_frame: &[u8],
+    ) -> Result<Eip8559ExportResponseV25, TaError> {
+        let EngineStore::V5CleanSlate(ref mut s) = self.store;
+        let (staged_vault, action) = verify_and_decode_admin_v5(s, input_frame)?;
+        match action {
+            AdminActionV25::Eip8559Export(req) => {
+                execute_eip8559_export_v5(s, &mut self.storage, Some(staged_vault), &req)
+            }
+            _ => Err(TaError::PolicyViolation),
+        }
+    }
+
+    #[cfg(feature = "v25-dev-unlocked")]
+    pub fn handle_eip8559_import_v25(
+        &mut self,
+        input_frame: &[u8],
+    ) -> Result<Eip8559ImportResponseV25, TaError> {
+        let EngineStore::V5CleanSlate(ref mut s) = self.store;
+        let (staged_vault, action) = verify_and_decode_admin_v5(s, input_frame)?;
+        match action {
+            AdminActionV25::Eip8559Import(req) => {
+                execute_eip8559_import_v5(s, &mut self.storage, Some(staged_vault), &req)
+            }
+            _ => Err(TaError::PolicyViolation),
+        }
+    }
+}

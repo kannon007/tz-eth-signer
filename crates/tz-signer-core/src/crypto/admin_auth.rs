@@ -18,6 +18,12 @@ use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret as X25519StaticSec
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::crypto::{xmss, CryptoError};
+#[cfg(feature = "experimental-suites")]
+pub use crate::crypto::admin_auth_v25::{
+    compute_admin_set_hash_v25, compute_admin_signing_digest_v5, compute_init_id_v5_for_request,
+    init_v25_xmss_message, validate_admin_policy_v25, verify_admin_envelope_v25,
+    verify_admin_signatures_v25, verify_init_v25_self_signatures,
+};
 
 /// Zeroizing TA-resident X25519 static secret paired with post-quantum `pq_psk` (Invariant I2).
 #[derive(Clone, Zeroize, ZeroizeOnDrop)]

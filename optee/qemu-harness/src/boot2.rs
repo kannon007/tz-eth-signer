@@ -18,10 +18,11 @@ pub fn run_boot2(state_path: &str) {
     let slot0 = ValidatorSlotId(0);
     let bls_pk0: Bytes48 = st.bls_pks[0].as_slice().try_into().unwrap();
     let top_sig_1 = XmssLayerSig::from_bytes(st.top_sig_1.as_slice().try_into().unwrap());
-    let upstream_pk = lean_xmss::LeanXmssPublicKey::from_bytes(&st.xmss_pk);
 
     // 1. Verify status + 48 validators + sticky DPA lockout + A/B shrunk policy survived cold reboot!
-    let status: StatusResponse = tee.call_empty(CMD_GET_STATUS, 8192).expect("CMD_GET_STATUS");
+    let status: StatusResponse = tee
+        .call_empty(CMD_GET_STATUS, 8192)
+        .expect("CMD_GET_STATUS");
     assert!(status.initialized);
     assert_eq!(status.slot_count, 48);
     assert_eq!(status.locked_dpa_count, 1);
@@ -55,12 +56,20 @@ pub fn run_boot2(state_path: &str) {
             16 * 1024,
         )
         .expect("post-reboot locked check");
-    assert_eq!(locked_resp.results[0], SignBatchItemResult::Error(TaError::ValidatorLockedDpa));
+    assert_eq!(
+        locked_resp.results[0],
+        SignBatchItemResult::Error(TaError::ValidatorLockedDpa)
+    );
 
     // 2. M-of-N ResetDpaLockout unlocks slot 0 WITHOUT burning leaf 65536+3!
-    let reset_env =
-        make_admin_env(&quorum, st.admin_nonce + 1, &AdminAction::ResetDpaLockout { slot_id: slot0 });
-    let _: AdminResponse = tee.call(CMD_ADMIN, &reset_env, 4096).expect("ResetDpaLockout");
+    let reset_env = make_admin_env(
+        &quorum,
+        st.admin_nonce + 1,
+        &AdminAction::ResetDpaLockout { slot_id: slot0 },
+    );
+    let _: AdminResponse = tee
+        .call(CMD_ADMIN, &reset_env, 4096)
+        .expect("ResetDpaLockout");
 
     // 3. Post-reboot replay, slashing & C6 CursorMismatch rejections (0 DPA strikes on skew!).
     let replay_resp: SignBatchResponse = tee
@@ -119,7 +128,10 @@ pub fn run_boot2(state_path: &str) {
                         slot_id: slot0,
                         fork_info: make_fork_info(),
                         slot: 32,
-                        witness: VrfWitness { chunk_idx: 0, path: st.vrf_path_32 },
+                        witness: VrfWitness {
+                            chunk_idx: 0,
+                            path: st.vrf_path_32,
+                        },
                     },
                     // C6 cursor skew check: wrong expected_leaf_index -> CursorMismatch (0 DPA strikes!)
                     SignBatchItem::Xmss(Box::new(SignBatchXmssItem {
@@ -138,33 +150,64 @@ pub fn run_boot2(state_path: &str) {
             32 * 1024,
         )
         .expect("post-reboot replay batch");
-    assert_eq!(replay_resp.results[0], SignBatchItemResult::Error(TaError::SlashingViolation));
-    assert_eq!(replay_resp.results[1], SignBatchItemResult::Error(TaError::SlashingViolation));
-    assert_eq!(replay_resp.results[2], SignBatchItemResult::Error(TaError::LeafReuseViolation));
-    assert_eq!(replay_resp.results[3], SignBatchItemResult::Error(TaError::SlashingViolation));
-    assert_eq!(replay_resp.results[4], SignBatchItemResult::Error(TaError::VrfReplayViolation));
-    assert_eq!(replay_resp.results[5], SignBatchItemResult::Error(TaError::CursorMismatch));
+    assert_eq!(
+        replay_resp.results[0],
+        SignBatchItemResult::Error(TaError::SlashingViolation)
+    );
+    assert_eq!(
+        replay_resp.results[1],
+        SignBatchItemResult::Error(TaError::SlashingViolation)
+    );
+    assert_eq!(
+        replay_resp.results[2],
+        SignBatchItemResult::Error(TaError::LeafReuseViolation)
+    );
+    assert_eq!(
+        replay_resp.results[3],
+        SignBatchItemResult::Error(TaError::SlashingViolation)
+    );
+    assert_eq!(
+        replay_resp.results[4],
+        SignBatchItemResult::Error(TaError::VrfReplayViolation)
+    );
+    assert_eq!(
+        replay_resp.results[5],
+        SignBatchItemResult::Error(TaError::CursorMismatch)
+    );
 
     let status_after_skew: StatusResponse = tee.call_empty(CMD_GET_STATUS, 8192).expect("status");
-    assert_eq!(status_after_skew.locked_dpa_count, 0, "CursorMismatch must incur 0 DPA strikes");
+    assert_eq!(
+        status_after_skew.locked_dpa_count, 0,
+        "CursorMismatch must incur 0 DPA strikes"
+    );
 
     // Verify burned General leaf 0 (EIP-8483 PoP) stays rejected in CMD_DERIVE_R0!
     let r0_burned: DeriveR0Response = tee
         .call(
             CMD_DERIVE_R0,
             &DeriveR0Request {
-                items: vec![DeriveR0Item { slot_id: slot0, leaf_index: 0, message: [0xaa; 32] }],
+                items: vec![DeriveR0Item {
+                    slot_id: slot0,
+                    leaf_index: 0,
+                    message: [0xaa; 32],
+                }],
             },
             4096,
         )
         .expect("CMD_DERIVE_R0 burned leaf 0");
-    assert_eq!(r0_burned.results[0], TaResult::Err(TaError::LeafReuseViolation));
+    assert_eq!(
+        r0_burned.results[0],
+        TaResult::Err(TaError::LeafReuseViolation)
+    );
 
     // 4. M11 pre-check: undersized p1_out (512 B) on XMSS CMD_SIGN_BATCH MUST fail with
     //    ShortBuffer BEFORE mutating RPMB (leaving leaf 65536+3 unburned)!
     let att3 = att_data(96, 2, 3, 0xee);
     let att3_root = tz_signer_core::fork::compute_payload_signing_root(
-        &SigningPayload::Attestation { fork_info: make_fork_info(), attestation: att3 },
+        &SigningPayload::Attestation {
+            fork_info: make_fork_info(),
+            attestation: att3,
+        },
         &signing_ctx(),
     )
     .unwrap();
@@ -173,7 +216,11 @@ pub fn run_boot2(state_path: &str) {
         .call(
             CMD_DERIVE_R0,
             &DeriveR0Request {
-                items: vec![DeriveR0Item { slot_id: slot0, leaf_index: att3_leaf, message: att3_root }],
+                items: vec![DeriveR0Item {
+                    slot_id: slot0,
+                    leaf_index: att3_leaf,
+                    message: att3_root,
+                }],
             },
             4096,
         )
@@ -201,7 +248,10 @@ pub fn run_boot2(state_path: &str) {
                 slot_id: slot0,
                 fork_info: make_fork_info(),
                 slot: 33,
-                witness: VrfWitness { chunk_idx: 0, path: st.vrf_path_33 },
+                witness: VrfWitness {
+                    chunk_idx: 0,
+                    path: st.vrf_path_33,
+                },
             },
         ],
     };
@@ -216,22 +266,36 @@ pub fn run_boot2(state_path: &str) {
         .call(CMD_SIGN_BATCH, &adv_req, 32 * 1024)
         .expect("post-reboot advancing sign after ShortBuffer pre-check");
     match &adv_resp.results[0] {
-        SignBatchItemResult::XmssSignature { leaf_index, signature, .. } => {
+        SignBatchItemResult::XmssSignature {
+            leaf_index,
+            signature,
+            ..
+        } => {
             assert_eq!(*leaf_index, att3_leaf);
             let arr: [u8; XMSS_SIG_LEN] = signature.as_slice().try_into().unwrap();
-            assert!(lean_xmss::verify(
-                &upstream_pk,
+            assert!(tz_signer_core::crypto::xmss::verify_signature(
+                &st.xmss_pk,
                 &att3_root,
-                &lean_xmss::LeanXmssSignature::from_bytes(&arr)
+                &arr
             ));
         }
         other => panic!("expected post-reboot XmssSignature, got {other:?}"),
     }
     match adv_resp.results[1] {
-        SignBatchItemResult::VrfReveal { slot, secret, output } => {
+        SignBatchItemResult::VrfReveal {
+            slot,
+            secret,
+            output,
+        } => {
             assert_eq!(slot, 33);
             let leaf = vrf::vrf_leaf(33, &secret);
-            assert!(vrf::verify_vrf_branch(0, 33, leaf, &st.vrf_path_33, &st.vrf_root));
+            assert!(vrf::verify_vrf_branch(
+                0,
+                33,
+                leaf,
+                &st.vrf_path_33,
+                &st.vrf_root
+            ));
             assert_eq!(output, vrf::vrf_output(&GVR, 33, &secret));
         }
         ref other => panic!("expected post-reboot VrfReveal, got {other:?}"),
@@ -254,4 +318,60 @@ pub fn run_boot2(state_path: &str) {
             "advancing_vrf_verified": true
         })
     );
+}
+
+/// v5 production mode cold-reboot check. PQ is disabled, so verify the BLS
+/// ledger survives a fresh QEMU instance and rejects a previously signed vote.
+pub fn run_boot2_bls(state_path: &str) {
+    let mut tee = TeeClient::open();
+    let st: PersistedPublicState =
+        serde_json::from_slice(&fs::read(state_path).expect("read state")).unwrap();
+    let status: StatusResponse = tee
+        .call_empty(CMD_GET_STATUS, 8192)
+        .expect("CMD_GET_STATUS");
+    assert!(status.initialized);
+    assert_eq!(status.slot_count, 48);
+    let admins = admin_keys();
+    let quorum = [(0u8, &admins[0]), (2u8, &admins[2])];
+    let pq_attempt = make_admin_env(
+        &quorum,
+        st.admin_nonce + 1,
+        &AdminAction::GenerateKey {
+            scheme_id: SCHEME_DUAL_BLS_XMSS,
+            with_vrf: false,
+            inline_finalize_top: false,
+        },
+    );
+    assert_eq!(
+        tee.call::<_, AdminResponse>(CMD_ADMIN, &pq_attempt, 8192),
+        Err(TaError::InvalidScheme)
+    );
+    let pk: Bytes48 = st.bls_pks[0].as_slice().try_into().unwrap();
+    let replay: SignBatchResponse = tee
+        .call(
+            CMD_SIGN_BATCH,
+            &SignBatchRequest {
+                items: vec![SignBatchItem::Bls {
+                    pubkey: pk,
+                    payload: SigningPayload::BlockV2 {
+                        fork_info: make_fork_info(),
+                        version: ForkName::Electra,
+                        block: BlockV2Data::Header(BeaconBlockHeader {
+                            slot: 65,
+                            proposer_index: 0,
+                            parent_root: [0x11; 32],
+                            state_root: [0x22; 32],
+                            body_root: [0xcc; 32],
+                        }),
+                    },
+                }],
+            },
+            16 * 1024,
+        )
+        .expect("BLS replay call");
+    assert_eq!(
+        replay.results[0],
+        SignBatchItemResult::Error(TaError::SlashingViolation)
+    );
+    println!("{{\"phase\":\"v5_bls_cold_reboot\",\"slot_count\":48,\"replay_rejected\":true,\"pq_policy_rejected\":true}}");
 }

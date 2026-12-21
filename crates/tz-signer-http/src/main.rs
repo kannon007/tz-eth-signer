@@ -7,10 +7,13 @@ use std::time::Duration;
 use clap::Parser;
 use tokio::net::TcpListener;
 use tokio::sync::watch;
+use tz_signer_http::admin_tls::{validate_and_build_admin_listener, AdminTlsPolicyInput};
 use tz_signer_http::cli::HttpDaemonArgs;
 use tz_signer_http::pq_witness::WitnessCache;
 use tz_signer_http::scheduler::GroupCommitScheduler;
-use tz_signer_http::server::{build_router, serve_listener, HttpServerConfig};
+use tz_signer_http::server::{
+    build_admin_router, build_router, serve_listener, HttpServerConfig,
+};
 use tz_signer_http::tls::{
     build_server_config_from_files, validate_bind_policy, TlsServerPaths,
 };
@@ -30,10 +33,10 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         let _ = rayon::ThreadPoolBuilder::new().num_threads(n).build_global();
     }
 
-    let tls_cfg = match (args.tls_cert, args.tls_key) {
+    let tls_cfg = match (&args.tls_cert, &args.tls_key) {
         (Some(cert_path), Some(key_path)) => Some(build_server_config_from_files(&TlsServerPaths {
-            cert_path,
-            key_path,
+            cert_path: cert_path.clone(),
+            key_path: key_path.clone(),
             client_ca_path: args.tls_client_ca.clone(),
         })?),
         (None, None) => {
@@ -45,7 +48,23 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         _ => return Err("--tls-cert and --tls-key must be specified together".into()),
     };
     let mtls_enabled = tls_cfg.is_some() && args.tls_client_ca.is_some();
-    let bind_addrs = validate_bind_policy(&args.bind, mtls_enabled, args.allow_insecure_remote_http)?;
+    let bind_addrs =
+        validate_bind_policy(&args.bind, mtls_enabled, args.allow_insecure_remote_http)?;
+
+    let admin_validated = if args.enable_admin_http {
+        Some(validate_and_build_admin_listener(&AdminTlsPolicyInput {
+            consensus_bind: &args.bind,
+            consensus_addrs: &bind_addrs,
+            admin_bind: &args.admin_bind,
+            tls_cert: args.tls_cert.as_deref(),
+            tls_key: args.tls_key.as_deref(),
+            consensus_client_ca: args.tls_client_ca.as_deref(),
+            admin_client_ca: args.tls_admin_client_ca.as_deref(),
+            allow_insecure_remote_http: args.allow_insecure_remote_http,
+        })?)
+    } else {
+        None
+    };
 
     let transport = open_production_transport(&args.ta_uuid)?;
     let witness = Arc::new(WitnessCache::new(&args.cache_dir)?);
@@ -56,21 +75,21 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     );
     scheduler.try_refresh_metadata().await;
 
-    let router = build_router(
-        scheduler,
-        &HttpServerConfig {
-            enable_admin_http: args.enable_admin_http,
-            enable_metrics: args.enable_metrics,
-            tls_server_config: tls_cfg.clone(),
-        },
-    );
+    let server_cfg = HttpServerConfig {
+        enable_admin_http: args.enable_admin_http,
+        enable_metrics: args.enable_metrics,
+        tls_server_config: tls_cfg.clone(),
+        #[cfg(feature = "experimental-suites")]
+        enable_v25_dev_routes: args.enable_v25_dev_routes,
+    };
+
+    let consensus_router = build_router(Arc::clone(&scheduler), &server_cfg);
     let listener = TcpListener::bind(bind_addrs.as_slice()).await?;
     eprintln!(
-        "[tz-signer-http] listening on {} (tls={}, mtls={}, admin_http={}, metrics={})",
+        "[tz-signer-http] consensus listening on {} (tls={}, mtls={}, metrics={})",
         listener.local_addr()?,
         tls_cfg.is_some(),
         mtls_enabled,
-        args.enable_admin_http,
         args.enable_metrics,
     );
 
@@ -79,7 +98,21 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         wait_for_shutdown_signal().await;
         let _ = tx.send(true);
     });
-    serve_listener(listener, router, tls_cfg, rx).await?;
+
+    if let Some(admin) = admin_validated {
+        let admin_router = build_admin_router(scheduler, &server_cfg);
+        let admin_listener = TcpListener::bind(admin.bind_addrs.as_slice()).await?;
+        eprintln!(
+            "[tz-signer-http] admin mTLS listening on {} (distinct_ca=true)",
+            admin_listener.local_addr()?,
+        );
+        tokio::try_join!(
+            serve_listener(listener, consensus_router, tls_cfg, rx.clone()),
+            serve_listener(admin_listener, admin_router, Some(admin.tls_config), rx),
+        )?;
+    } else {
+        serve_listener(listener, consensus_router, tls_cfg, rx).await?;
+    }
     Ok(())
 }
 

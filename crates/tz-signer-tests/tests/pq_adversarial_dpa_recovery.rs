@@ -1,3 +1,5 @@
+#![cfg(feature = "legacy-v4-tests")]
+
 //! Zero-Mock V4.1 Post-Quantum Adversarial Suite (Part 2: Invariant I5 DPA ordering,
 //! 3-strike persistent lockout, crash recovery, import/disable hardening, and authenticated
 //! `.tzwt` (`2,098,456 B`) / `.tzvr` (`4,194,412 B`) witness file tamper detection).

@@ -4,8 +4,13 @@
 extern crate alloc;
 
 mod attest;
+#[cfg(feature = "experimental-suites")]
+mod attest_v25;
+#[cfg(feature = "v25-dev-unlocked")]
+mod metrics_v5;
 mod rpmb;
 mod rpmb_ab;
+mod rpmb_v5;
 
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -13,11 +18,15 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use optee_utee::prelude::*;
 use optee_utee::{ErrorKind, Random, Result, Time};
 use tz_signer_core::crypto::CryptoError;
-use tz_signer_core::{EntropySource, MonotonicClock, SignerEngine, StorageSlot};
+#[cfg(not(feature = "v25-dev-unlocked"))]
+use tz_signer_core::StorageSlot;
+use tz_signer_core::{EntropySource, MonotonicClock, SignerEngine};
 use tz_signer_wire::{MAX_WIRE_MESSAGE_SIZE, TZ_SIGNER_TA_UUID};
 
 use crate::rpmb::RpmbStorage;
-use crate::rpmb_ab::{Side, ZeroizingBuf};
+#[cfg(not(feature = "v25-dev-unlocked"))]
+use crate::rpmb_ab::Side;
+use crate::rpmb_ab::ZeroizingBuf;
 
 /// Compile-time sanity check keeping `build.rs` and `tz-signer-wire` pinned to the same UUID.
 const _: () = assert!(TZ_SIGNER_TA_UUID.len() == 36);
@@ -27,6 +36,8 @@ struct TeeEntropySource;
 
 impl EntropySource for TeeEntropySource {
     fn fill_random(&mut self, dest: &mut [u8]) -> core::result::Result<(), CryptoError> {
+        #[cfg(feature = "v25-dev-unlocked")]
+        metrics_v5::sample_stack();
         Random::generate(dest);
         Ok(())
     }
@@ -38,6 +49,8 @@ struct TeeMonotonicClock;
 
 impl MonotonicClock for TeeMonotonicClock {
     fn now_ms(&self) -> u64 {
+        #[cfg(feature = "v25-dev-unlocked")]
+        metrics_v5::sample_stack();
         let mut t = Time::new();
         t.system_time();
         u64::from(t.seconds)
@@ -63,11 +76,50 @@ static ENGINE_SLOT: EngineSlot = EngineSlot {
     engine: UnsafeCell::new(None),
 };
 
+#[cfg(not(feature = "v25-dev-unlocked"))]
 fn side_label(side: Option<Side>) -> &'static str {
     match side {
         Some(s) => s.label(),
         None => "-",
     }
+}
+
+fn command_slot_count(engine: &TaEngine) -> usize {
+    #[cfg(feature = "v25-dev-unlocked")]
+    {
+        engine
+            .v5_store()
+            .sdir
+            .as_ref()
+            .map_or(0, |sd| sd.entries.len())
+    }
+    #[cfg(not(feature = "v25-dev-unlocked"))]
+    {
+        engine
+            .handle_get_status()
+            .map(|s| usize::from(s.slot_count))
+            .unwrap_or(0)
+    }
+}
+
+#[cfg(feature = "v25-dev-unlocked")]
+fn dispatch_with_telemetry(engine: &mut TaEngine, cmd_id: u32, input: &[u8]) -> ZeroizingBuf {
+    if cmd_id == tz_signer_wire::CMD_STATUS_V25 {
+        let mut res = engine.handle_status_v25();
+        if let Ok(ref mut status) = res {
+            metrics_v5::populate_telemetry(status);
+        }
+        let ta_res: tz_signer_wire::TaResult<tz_signer_wire::pq_v25_ext::StatusResponseV25> =
+            res.into();
+        let bytes = tz_signer_wire::encode_frame(&ta_res).unwrap_or_else(|_| {
+            tz_signer_wire::encode_frame(&tz_signer_wire::TaResult::<()>::Err(
+                tz_signer_wire::TaError::InvalidFrame,
+            ))
+            .unwrap_or_default()
+        });
+        return ZeroizingBuf(bytes);
+    }
+    ZeroizingBuf(engine.dispatch_command(cmd_id, input))
 }
 
 impl EngineSlot {
@@ -96,18 +148,32 @@ impl EngineSlot {
         if slot.is_none() {
             match SignerEngine::open(RpmbStorage::new(), TeeEntropySource, TeeMonotonicClock) {
                 Ok(eng) => {
-                    let (vg, vs) = eng.storage().slot_state(StorageSlot::Vault);
-                    let (dg, ds) = eng.storage().slot_state(StorageSlot::SlashingDir);
-                    let (wg, ws) = eng.storage().slot_state(StorageSlot::SlashingWatermarks);
-                    trace_println!(
-                        "[tz-signer-ta] RPMB A/B open: vault=gen:{}({}) sdir=gen:{}({}) swm=gen:{}({})",
-                        vg,
-                        side_label(vs),
-                        dg,
-                        side_label(ds),
-                        wg,
-                        side_label(ws)
-                    );
+                    #[cfg(not(feature = "v25-dev-unlocked"))]
+                    {
+                        let (vg, vs) = eng.storage().slot_state(StorageSlot::Vault);
+                        let (dg, ds) = eng.storage().slot_state(StorageSlot::SlashingDir);
+                        let (wg, ws) = eng.storage().slot_state(StorageSlot::SlashingWatermarks);
+                        trace_println!(
+                            "[tz-signer-ta] RPMB A/B open: vault=gen:{}({}) sdir=gen:{}({}) swm=gen:{}({})",
+                            vg,
+                            side_label(vs),
+                            dg,
+                            side_label(ds),
+                            wg,
+                            side_label(ws)
+                        );
+                    }
+                    #[cfg(feature = "v25-dev-unlocked")]
+                    {
+                        let s = eng.v5_store();
+                        trace_println!(
+                            "[tz-signer-ta] V5 clean-slate open: boot_state={:?} fault={:?} manifest_gen={} slots={}",
+                            s.boot_state,
+                            s.storage_fault,
+                            s.manifest.map_or(0, |m| m.gen),
+                            s.sdir.as_ref().map_or(0, |sd| sd.entries.len())
+                        );
+                    }
                     *slot = Some(eng);
                 }
                 Err(_) => return Err(ErrorKind::StorageNotAvailable.into()),
@@ -157,16 +223,30 @@ fn copy_memref_input_fallible(p0_in: &ParameterMemrefInput<'_>) -> Result<Zeroiz
 
 #[ta_create]
 fn create() -> Result<()> {
+    #[cfg(feature = "v25-dev-unlocked")]
+    {
+        metrics_v5::keep_hooks_linked();
+        trace_println!(
+            "[tz-signer-ta] TA create (SINGLE_INSTANCE|KEEP_ALIVE, v25-dev-unlocked V5 clean-slate, PrivateRpmb)"
+        );
+    }
+    #[cfg(all(feature = "experimental-suites", not(feature = "v25-dev-unlocked")))]
     trace_println!(
-        "[tz-signer-ta] V4 TA create (SINGLE_INSTANCE|KEEP_ALIVE, BLS+leanXMSS+VRF, A/B PrivateRpmb)"
+        "[tz-signer-ta] TA create (SINGLE_INSTANCE|KEEP_ALIVE, experimental-locked BLS only, A/B PrivateRpmb)"
+    );
+    #[cfg(not(feature = "experimental-suites"))]
+    trace_println!(
+        "[tz-signer-ta] TA create (SINGLE_INSTANCE|KEEP_ALIVE, production BLS only, A/B PrivateRpmb)"
     );
     Ok(())
 }
 
 #[ta_open_session]
 fn open_session(_params: &mut ParametersNone) -> Result<()> {
+    #[cfg(feature = "v25-dev-unlocked")]
+    metrics_v5::enter_command();
     trace_println!("[tz-signer-ta] open session");
-    // Fail-closed: verify A/B RPMB secure storage accessibility immediately on session open.
+    // Fail-closed: verify RPMB secure storage accessibility & F4 disk isolation on session open.
     ENGINE_SLOT.with_engine(|_| Ok(()))
 }
 
@@ -183,6 +263,9 @@ fn destroy() {
 
 #[ta_invoke_command]
 fn invoke_command(cmd_id: u32, params: &mut ParametersAny<'_>) -> Result<()> {
+    #[cfg(feature = "v25-dev-unlocked")]
+    metrics_v5::enter_command();
+
     let (p0, p1, _, _) = params;
     let p0_in = p0.as_memref_input()?;
     let p1_out = p1.as_memref_output()?;
@@ -192,17 +275,18 @@ fn invoke_command(cmd_id: u32, params: &mut ParametersAny<'_>) -> Result<()> {
     let out_cap = p1_out.buffer_len();
 
     ENGINE_SLOT.with_engine(|engine| {
-        let slot_count = engine
-            .handle_get_status()
-            .map(|s| usize::from(s.slot_count))
-            .unwrap_or(0);
+        let slot_count = command_slot_count(engine);
         // Reject undersized output buffers BEFORE any mutating command touches RPMB state (M11).
         let required_out = attest::min_output_capacity(cmd_id, &input_secure.0, slot_count);
         if out_cap < required_out {
             return Err(ErrorKind::ShortBuffer.into());
         }
 
+        #[cfg(feature = "v25-dev-unlocked")]
+        let output = dispatch_with_telemetry(engine, cmd_id, &input_secure.0);
+        #[cfg(not(feature = "v25-dev-unlocked"))]
         let output = ZeroizingBuf(engine.dispatch_command(cmd_id, &input_secure.0));
+
         // Always attest committed public governance events on UART1 even if p1_out were short.
         attest::log_public_attestation(cmd_id, &input_secure.0, &output.0);
         if output.0.len() > out_cap {

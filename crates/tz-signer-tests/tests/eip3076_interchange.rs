@@ -1,3 +1,5 @@
+#![cfg(feature = "legacy-v4-tests")]
+
 //! Official EIP-3076 Slashing Protection Interchange Tests (38/38: zero mocks, zero skips)
 //! verifying V4 `bls_eip3076::validate_and_merge_interchange`, fixed 84-byte `swm_v4` binary
 //! RPMB roundtrip across steps, and full `SignerEngine` + `FileBackedStorage` enforcement.

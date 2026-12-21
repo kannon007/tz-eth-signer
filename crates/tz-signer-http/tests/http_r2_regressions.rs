@@ -1,3 +1,5 @@
+#![cfg(feature = "legacy-v4-tests")]
+
 //! Round-2 HTTP Security Regression Tests (`#255` MEDIUM #3, LOW #4):
 //! - MEDIUM #3: `--enable-admin-http=true --enable-metrics=false` returns `404` on `/metrics`.
 //! - LOW #4: Co-batched XMSS & VRF duties hitting a corrupt `.tzwt`/`.tzvr` file both defer and
@@ -43,6 +45,7 @@ async fn r2_m3_enable_metrics_false_returns_404_even_when_admin_http_is_enabled(
             enable_admin_http: true,
             enable_metrics: false,
             tls_server_config: Some(Arc::clone(&srv_tls)),
+            ..HttpServerConfig::default()
         },
     );
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

@@ -1,0 +1,268 @@
+#!/usr/bin/env bash
+# Live isolated QEMU ARMv8 OP-TEE (CFG_RPMB_FS=y, CFG_REE_FS=n) 3-phase V5 acceptance verifier.
+#
+# Strictly isolated from any production QEMU container or RPMB image:
+#   - Refuses to run if RESET_RPMB is set.
+#   - Refuses CONTAINER_NAME=arm-tz-signer-qemu and production RPMB paths.
+#   - Requires an explicit `--isolated-rpmb <scratch-file>`.
+#   - Supports `--dry-run` for zero-side-effect plan verification.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+QEMU_MGR="${SCRIPT_DIR}/run_qemu_signer.sh"
+
+IMAGE_NAME="${IMAGE_NAME:-arm-tz-eth-signer-optee:latest}"
+CONTAINER_NAME="${CONTAINER_NAME:-arm-tz-v5-accept}"
+HTTP_PORT="${HTTP_PORT:-19000}"
+CACHE_DIR="${ARM_TZ_CACHE_DIR:-${XDG_CACHE_HOME:-${HOME}/.cache}/arm-tz-optee}"
+VENDOR_DIR="${ARM_TZ_VENDOR_DIR:-${CACHE_DIR}/vendor-v4}"
+LEANVM_DIR="${LEANVM_DIR:-}"
+WORK_ROOT="${WORK_ROOT:-${TMPDIR:-/tmp}/tz-v5-accept}"
+HARNESS_GUEST="/mnt/host/bin/tz-qemu-harness"
+STATE_GUEST="/mnt/host/v5-p0-accept-state.json"
+
+DRY_RUN=0
+ISOLATED_RPMB=""
+ALLOW_RESET_ISOLATED=0
+ACTIVE_RPMB_DIR=""
+ACTIVE_OUT_DIR=""
+ACTIVE_LOG_DIR=""
+
+log() { printf '[v5-qemu-accept] %s\n' "$*"; }
+die() { printf '[v5-qemu-accept] ERROR: %s\n' "$*" >&2; exit 1; }
+
+usage() {
+  cat <<'EOF'
+Usage: verify_v5_p0_qemu.sh --isolated-rpmb <scratch-rpmb-file> [--allow-reset-isolated] [--dry-run] [--help]
+
+Phases verified live in QEMU ARMv8 OP-TEE (CFG_RPMB_FS=y, CFG_REE_FS=n):
+  Phase 1a: Default TA (TA_FEATURES="") rejects all 11 CMD_*_V25 with InvalidFrame while V4 BLS succeeds.
+  Phase 2a: Experimental-locked TA (TA_FEATURES="experimental-suites") rejects all 11 CMD_*_V25 and legacy
+            PQ entrypoints with InvalidScheme at front gate while V4 BLS succeeds.
+  Phase 3a: V5-unlocked TA (experimental-suites,v25-dev-unlocked) rejects Phase 1a V4 RPMB disk with F4 hard stop.
+  Phase 3b: Fresh V5 B0 disk -> stepwise BootSeal S1..S5 + M-of-N hybrid PQ admin, native BLS+PQ coexistence,
+            >=3 validator slots (Orbit Validator, Orbit Builder + Rotate/ResetDpa/Disable, Fixed Validator,
+            and live b=32 streaming ceremony + premature Promote refusal), ERC-8517, b=17..31, u32::MAX checks.
+  Phase 3c: Cold reboot 1 -> ceremony resume, multi-slot steady-state signing, real S-EL0 heap/stack/RPMB telemetry,
+            EIP-8559 import/export + --freeze-for-handover (Anchor_v5 gen==0 revocation receipt).
+  Phase 3d: Cold reboot 2 -> permanent F3/RevokedTombstone refusal across PQ, BLS, and admin commands.
+  Phase 1b/2b: Default & experimental-locked TAs refuse operational V5 RPMB disk with F4 StorageNotAvailable.
+EOF
+}
+
+parse_args() {
+  while (($# > 0)); do
+    case "$1" in
+      --isolated-rpmb) (($# >= 2)) || die "--isolated-rpmb requires a scratch file path"; ISOLATED_RPMB="$2"; shift 2 ;;
+      --allow-reset-isolated) ALLOW_RESET_ISOLATED=1; shift ;;
+      --dry-run) DRY_RUN=1; shift ;;
+      -h|--help) usage; exit 0 ;;
+      *) die "Unknown argument: $1" ;;
+    esac
+  done
+}
+
+check_guardrails() {
+  if [[ -n "${RESET_RPMB:-}" && "${RESET_RPMB}" != "0" ]]; then
+    die "Refusing to run with RESET_RPMB=${RESET_RPMB}; use an isolated --isolated-rpmb scratch file instead"
+  fi
+  unset RESET_RPMB || true
+
+  if [[ "${CONTAINER_NAME}" == "arm-tz-signer-qemu" ]]; then
+    die "Refusing to use production CONTAINER_NAME='arm-tz-signer-qemu'; use an isolated container name"
+  fi
+
+  if [[ -z "${ISOLATED_RPMB}" ]]; then
+    if [[ "${DRY_RUN}" == "1" ]]; then
+      ISOLATED_RPMB="${WORK_ROOT}/isolated-rpmb/rpmb_state.bin"
+      log "[DRY-RUN] --isolated-rpmb omitted; using display-only scratch path: ${ISOLATED_RPMB}"
+    else
+      die "--isolated-rpmb <scratch-rpmb-file> is required (refusing to touch default or production RPMB)"
+    fi
+  fi
+
+  local norm="${ISOLATED_RPMB//\\//}"
+  case "${norm}" in
+    */rpmb_hw|*/rpmb_hw/*|*/rpmb_hw_v4|*/rpmb_hw_v4/*|/opt/teaclave/rpmb_hw|/opt/teaclave/rpmb_hw/*)
+      die "Refusing production-like RPMB path '${ISOLATED_RPMB}'; pass an isolated scratch file under /tmp or work dir" ;;
+  esac
+  if [[ "${DRY_RUN}" == "0" && "${ALLOW_RESET_ISOLATED}" != "1" ]]; then
+    if [[ -e "${ISOLATED_RPMB}" ]]; then
+      die "Isolated RPMB path '${ISOLATED_RPMB}' already exists; pass --allow-reset-isolated to reset"
+    fi
+    local base_dir phase_dir
+    base_dir="$(dirname "${ISOLATED_RPMB}")"
+    for phase_dir in phase1-default-bls phase2-exp-locked phase3-dev-unlocked phase3-f4-v4-disk phase1-f4-v5-disk phase2-f4-v5-disk v5-operational-snapshot; do
+      if [[ -e "${base_dir}/${phase_dir}" ]]; then
+        die "Isolated RPMB phase directory '${base_dir}/${phase_dir}' already exists; pass --allow-reset-isolated to reset"
+      fi
+    done
+  fi
+}
+
+cleanup() {
+  if [[ "${DRY_RUN}" == "0" && -n "${ACTIVE_OUT_DIR}" ]]; then
+    CONTAINER_NAME="${CONTAINER_NAME}" ARTIFACTS_DIR="${ACTIVE_OUT_DIR}" \
+      RPMB_DIR="${ACTIVE_RPMB_DIR}" LOG_DIR="${ACTIVE_LOG_DIR}" \
+      bash "${QEMU_MGR}" stop >/dev/null 2>&1 || true
+  fi
+}
+
+build_phase_ta() {
+  local phase="$1" ta_features="$2" out_dir="$3"
+  local build_dir="${WORK_ROOT}/build-${phase}"
+  local cargo_dir="${CACHE_DIR}/cargo-v4"
+  log "Build [${phase}]: TA_FEATURES='${ta_features}' HARNESS_FEATURES='experimental-suites' -> ${out_dir}"
+  if [[ "${DRY_RUN}" == "1" ]]; then
+    printf '[DRY-RUN] docker run --rm -e TA_FEATURES=%q -e HARNESS_FEATURES=experimental-suites -e BUILD_HARNESS=1 -e TA_ONLY=1 %s build_ta_and_http.sh -> %s\n' \
+      "${ta_features}" "${IMAGE_NAME}" "${out_dir}"
+    return 0
+  fi
+  mkdir -p "${build_dir}" "${out_dir}" "${cargo_dir}"
+  local args=(
+    --rm --entrypoint /bin/bash
+    -v "${REPO_ROOT}:/src:ro" -v "${build_dir}:/work" -v "${out_dir}:/out"
+    -v "${cargo_dir}:/cargo-cache"
+    -e SRC_ROOT=/src -e WORK_DIR=/work -e OUT_DIR=/out -e CARGO_HOME=/cargo-cache
+    -e TA_ONLY=1 -e BUILD_HARNESS=1
+    -e "TA_FEATURES=${ta_features}" -e "HARNESS_FEATURES=experimental-suites"
+  )
+  if [[ -n "${LEANVM_DIR}" ]]; then
+    [[ -d "${LEANVM_DIR}" ]] || die "Explicit LEANVM_DIR missing at ${LEANVM_DIR}"
+    args+=(-v "${LEANVM_DIR}:/leanvm:ro" -e LEANVM_LOCAL=/leanvm)
+  fi
+  [[ -d "${VENDOR_DIR}" ]] && args+=(-v "${VENDOR_DIR}:/vendor:ro" -e VENDOR_DIR=/vendor)
+  docker run "${args[@]}" "${IMAGE_NAME}" /src/optee/scripts/build_ta_and_http.sh
+}
+
+prepare_phase_rpmb() {
+  local phase="$1" seed_rel="${2:-}"
+  local base_dir
+  base_dir="$(dirname "${ISOLATED_RPMB}")"
+  ACTIVE_RPMB_DIR="${base_dir}/${phase}"
+  ACTIVE_LOG_DIR="${WORK_ROOT}/logs-${phase}"
+  if [[ "${DRY_RUN}" == "1" ]]; then
+    printf '[DRY-RUN] isolated scratch RPMB dir: %s (seed=%s)\n' "${ACTIVE_RPMB_DIR}" "${seed_rel:-<empty>}"
+    return 0
+  fi
+  rm -rf "${ACTIVE_RPMB_DIR}"
+  rm -f "${ACTIVE_OUT_DIR}/v5-p0-accept-state.json"
+  mkdir -p "${ACTIVE_RPMB_DIR}" "${ACTIVE_LOG_DIR}"
+  chmod 0777 "${ACTIVE_RPMB_DIR}" 2>/dev/null || true
+  if [[ -n "${seed_rel}" ]]; then
+    [[ -f "${base_dir}/${seed_rel}" ]] || die "Seed RPMB file missing: ${base_dir}/${seed_rel}"
+    # Preserve guest tee-supplicant uid:gid (102:103) and 0644 mode across virtio-9p.
+    docker run --rm --entrypoint /bin/cp \
+      -v "${base_dir}:/rpmb" "${IMAGE_NAME}" \
+      -a "/rpmb/${seed_rel}" "/rpmb/${phase}/rpmb_state.bin"
+  fi
+}
+
+qemu_ctl() {
+  local action="$1"; shift
+  if [[ "${DRY_RUN}" == "1" ]]; then
+    printf '[DRY-RUN] CONTAINER_NAME=%s HTTP_PORT=%s WAIT_MODE=ssh ARTIFACTS_DIR=%s RPMB_DIR=%s LOG_DIR=%s %s %s %s\n' \
+      "${CONTAINER_NAME}" "${HTTP_PORT}" "${ACTIVE_OUT_DIR}" "${ACTIVE_RPMB_DIR}" "${ACTIVE_LOG_DIR}" \
+      "${QEMU_MGR}" "${action}" "$*"
+    return 0
+  fi
+  CONTAINER_NAME="${CONTAINER_NAME}" HTTP_PORT="${HTTP_PORT}" WAIT_MODE="ssh" \
+    ARTIFACTS_DIR="${ACTIVE_OUT_DIR}" RPMB_DIR="${ACTIVE_RPMB_DIR}" LOG_DIR="${ACTIVE_LOG_DIR}" \
+    RESET_RPMB=0 bash "${QEMU_MGR}" "${action}" "$@"
+}
+
+run_phase1a_default_bls_only() {
+  log "=== Phase 1a: Default TA (TA_FEATURES='') rejects all 11 CMD_*_V25 with InvalidFrame; V4 BLS succeeds ==="
+  ACTIVE_OUT_DIR="${WORK_ROOT}/out-phase1"
+  build_phase_ta "phase1-default-bls" "" "${ACTIVE_OUT_DIR}"
+  prepare_phase_rpmb "phase1-default-bls"
+  qemu_ctl start
+  qemu_ctl exec-guest "${HARNESS_GUEST}" v25_p0_accept "${STATE_GUEST}" --phase default-bls-only
+  qemu_ctl stop
+}
+
+run_phase2a_experimental_locked() {
+  log "=== Phase 2a: Experimental-locked TA (TA_FEATURES='experimental-suites') rejects all 11 CMD_*_V25 + legacy PQ with InvalidScheme ==="
+  ACTIVE_OUT_DIR="${WORK_ROOT}/out-phase2"
+  build_phase_ta "phase2-exp-locked" "experimental-suites" "${ACTIVE_OUT_DIR}"
+  prepare_phase_rpmb "phase2-exp-locked"
+  qemu_ctl start
+  qemu_ctl exec-guest "${HARNESS_GUEST}" v25_p0_accept "${STATE_GUEST}" --phase experimental-locked
+  qemu_ctl stop
+}
+
+run_phase3_v5_unlocked_acceptance() {
+  local base_dir v5_snap_dir
+  base_dir="$(dirname "${ISOLATED_RPMB}")"
+  v5_snap_dir="${base_dir}/v5-operational-snapshot"
+
+  log "=== Phase 3: V5-unlocked TA (experimental-suites,v25-dev-unlocked) ==="
+  ACTIVE_OUT_DIR="${WORK_ROOT}/out-phase3"
+  build_phase_ta "phase3-dev-unlocked" "experimental-suites,v25-dev-unlocked" "${ACTIVE_OUT_DIR}"
+
+  log "  [3a] F4 refusal: boot V5-unlocked TA on Phase 1a V4 RPMB image"
+  prepare_phase_rpmb "phase3-f4-v4-disk" "phase1-default-bls/rpmb_state.bin"
+  qemu_ctl start
+  qemu_ctl exec-guest "${HARNESS_GUEST}" v25_p0_accept "${STATE_GUEST}" --phase v5-f4-refuse-v4-disk
+  qemu_ctl stop
+
+  log "  [3b] Boot 1 on clean V5 B0 disk: BootSeal S1..S5 + M-of-N hybrid PQ admin, BLS+PQ coexistence, >=3 slots, b=32 ceremony"
+  prepare_phase_rpmb "phase3-dev-unlocked"
+  qemu_ctl start
+  qemu_ctl exec-guest "${HARNESS_GUEST}" v25_p0_accept "${STATE_GUEST}" --phase v5-boot1
+
+  log "  [3b->3c] Cold reboot 1: destroy QEMU container (wipes RAM + REE FS), preserve isolated V5 RPMB"
+  qemu_ctl stop
+  if [[ "${DRY_RUN}" == "0" ]]; then
+    rm -rf "${v5_snap_dir}"
+    mkdir -p "${v5_snap_dir}"
+    docker run --rm --entrypoint /bin/cp \
+      -v "${base_dir}:/rpmb" "${IMAGE_NAME}" \
+      -a "/rpmb/phase3-dev-unlocked/rpmb_state.bin" "/rpmb/v5-operational-snapshot/rpmb_state.bin"
+  fi
+  qemu_ctl start
+
+  log "  [3c] Boot 2: b=32 ceremony resume, steady-state signing, S-EL0 telemetry capture, EIP-8559 + --freeze-for-handover"
+  qemu_ctl exec-guest "${HARNESS_GUEST}" v25_p0_accept "${STATE_GUEST}" --phase v5-boot2
+
+  log "  [3c->3d] Cold reboot 2: confirm permanent F3/RevokedTombstone refusal after restart"
+  qemu_ctl reboot
+  qemu_ctl exec-guest "${HARNESS_GUEST}" v25_p0_accept "${STATE_GUEST}" --phase v5-boot3-revoked
+  qemu_ctl stop
+}
+
+run_reverse_f4_checks() {
+  log "=== Phase 1b: Default TA (TA_FEATURES='') refuses operational V5CleanSlate RPMB disk (F4 hard stop) ==="
+  ACTIVE_OUT_DIR="${WORK_ROOT}/out-phase1"
+  prepare_phase_rpmb "phase1-f4-v5-disk" "v5-operational-snapshot/rpmb_state.bin"
+  qemu_ctl start
+  qemu_ctl exec-guest "${HARNESS_GUEST}" v25_p0_accept "${STATE_GUEST}" --phase f4-refuse-v5-disk-default
+  qemu_ctl stop
+
+  log "=== Phase 2b: Experimental-locked TA refuses operational V5CleanSlate RPMB disk (F4 hard stop) ==="
+  ACTIVE_OUT_DIR="${WORK_ROOT}/out-phase2"
+  prepare_phase_rpmb "phase2-f4-v5-disk" "v5-operational-snapshot/rpmb_state.bin"
+  qemu_ctl start
+  qemu_ctl exec-guest "${HARNESS_GUEST}" v25_p0_accept "${STATE_GUEST}" --phase f4-refuse-v5-disk-exp
+  qemu_ctl stop
+}
+
+main() {
+  parse_args "$@"
+  check_guardrails
+  trap cleanup EXIT
+
+  run_phase1a_default_bls_only
+  run_phase2a_experimental_locked
+  run_phase3_v5_unlocked_acceptance
+  run_reverse_f4_checks
+
+  if [[ "${DRY_RUN}" == "1" ]]; then
+    log "DRY-RUN COMPLETE: all 3 QEMU V5 acceptance phases + bidirectional F4 checks validated"
+  else
+    log "ALL 3 QEMU V5 ACCEPTANCE PHASES + BIDIRECTIONAL F4 CHECKS PASSED LIVE IN OP-TEE RPMB"
+  fi
+}
+
+main "$@"

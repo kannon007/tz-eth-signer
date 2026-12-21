@@ -15,6 +15,12 @@ use tz_signer_wire::{
     decode_frame, ValidatorSlotId, XmssWitness, CMD_ADMIN, CMD_DERIVE_R0,
     CMD_EXPORT_PUBLIC_LEAVES, CMD_FINALIZE_TREE, CMD_GET_PUBKEYS, CMD_GET_STATUS, CMD_INIT,
 };
+#[cfg(feature = "experimental-suites")]
+use tz_signer_wire::{
+    CMD_ADMIN_V25, CMD_EIP8559_EXPORT_V25, CMD_EIP8559_IMPORT_V25, CMD_FINALIZE_BATCH_V25,
+    CMD_FINALIZE_TREE_V25, CMD_GENERATE_VALIDATOR_V25, CMD_GET_PUBKEYS_V25, CMD_INIT_V25,
+    CMD_SIGN_BATCH_V25, CMD_SIGN_V25, CMD_STATUS_V25,
+};
 use zeroize::Zeroizing;
 
 static PRIVATE_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -68,6 +74,28 @@ impl UreqAdminTransport {
             CMD_EXPORT_PUBLIC_LEAVES => ("POST", "/api/v1/tz/export-leaves"),
             CMD_FINALIZE_TREE => ("POST", "/api/v1/tz/finalize-tree"),
             CMD_DERIVE_R0 => ("POST", "/api/v1/tz/derive-r0"),
+            #[cfg(feature = "experimental-suites")]
+            CMD_INIT_V25 => ("POST", "/api/v1/tz/v25/init"),
+            #[cfg(feature = "experimental-suites")]
+            CMD_ADMIN_V25 => ("POST", "/api/v1/tz/v25/admin"),
+            #[cfg(feature = "experimental-suites")]
+            CMD_STATUS_V25 => ("GET", "/api/v1/tz/v25/status"),
+            #[cfg(feature = "experimental-suites")]
+            CMD_GET_PUBKEYS_V25 => ("GET", "/api/v1/tz/v25/pubkeys"),
+            #[cfg(feature = "experimental-suites")]
+            CMD_GENERATE_VALIDATOR_V25 => ("POST", "/api/v1/tz/v25/generate"),
+            #[cfg(feature = "experimental-suites")]
+            CMD_FINALIZE_TREE_V25 => ("POST", "/api/v1/tz/v25/finalize-tree"),
+            #[cfg(feature = "experimental-suites")]
+            CMD_FINALIZE_BATCH_V25 => ("POST", "/api/v1/tz/v25/finalize-batch"),
+            #[cfg(feature = "experimental-suites")]
+            CMD_SIGN_BATCH_V25 => ("POST", "/api/v1/tz/v25/sign-batch"),
+            #[cfg(feature = "experimental-suites")]
+            CMD_SIGN_V25 => ("POST", "/api/v1/tz/v25/sign"),
+            #[cfg(feature = "experimental-suites")]
+            CMD_EIP8559_EXPORT_V25 => ("POST", "/api/v1/tz/v25/eip8559/export"),
+            #[cfg(feature = "experimental-suites")]
+            CMD_EIP8559_IMPORT_V25 => ("POST", "/api/v1/tz/v25/eip8559/import"),
             other => return Err(TeeError(format!("unsupported HTTP proxy cmd 0x{other:04x}"))),
         };
         Ok((method, format!("{}{path}", self.base_url)))
@@ -121,7 +149,7 @@ pub fn build_rustls_client_config(tls: &TlsClientPaths) -> Result<Arc<ClientConf
     let cfg = match (&tls.client_cert, &tls.client_key) {
         (Some(cert_p), Some(key_p)) => {
             let cert_pem = fs::read(cert_p).map_err(|e| format!("read --client-cert: {e}"))?;
-            let key_pem = Zeroizing::new(fs::read(key_p).map_err(|e| format!("read --client-key: {e}"))?);
+            let key_pem = crate::secret_input::read_secret_file_bytes(key_p, "client-key")?;
             let certs: Vec<CertificateDer<'static>> =
                 rustls_pemfile::certs(&mut BufReader::new(&cert_pem[..]))
                     .collect::<Result<Vec<_>, _>>()
@@ -148,36 +176,30 @@ pub fn secret_source_file_path(spec: &str) -> Option<PathBuf> {
 }
 
 /// Reads secret text ONLY from `env:<VAR>`, `file:<PATH>`, `@<PATH>`, or `-`/`stdin`
-/// and trims trailing newlines in-place inside `Zeroizing<String>` (zero unzeroized heap copies).
+/// and trims trailing newlines in-place inside `Zeroizing<String>` (enforcing Unix 0600 perms on files).
 pub fn load_secret_string(spec: &str, label: &str) -> Result<Zeroizing<String>, String> {
-    let mut raw = Zeroizing::new(if let Some(var) = spec.strip_prefix("env:") {
-        std::env::var(var).map_err(|_| format!("{label}: env var '{var}' not set"))?
+    if let Some(var) = spec.strip_prefix("env:") {
+        let mut raw = Zeroizing::new(
+            std::env::var(var).map_err(|_| format!("{label}: env var '{var}' not set"))?,
+        );
+        while raw.ends_with(['\r', '\n']) {
+            raw.pop();
+        }
+        Ok(raw)
     } else if let Some(path) = spec.strip_prefix("file:").or_else(|| spec.strip_prefix('@')) {
-        fs::read_to_string(path).map_err(|e| format!("{label}: read '{path}': {e}"))?
+        crate::secret_input::read_secret_file(Path::new(path), label)
     } else if spec == "-" || spec == "stdin" {
-        let mut s = String::new();
-        std::io::stdin().read_to_string(&mut s).map_err(|e| format!("{label}: stdin: {e}"))?;
-        s
+        crate::secret_input::read_secret_stdin(label)
     } else {
-        return Err(format!(
+        Err(format!(
             "{label}: raw secrets on CLI argv are forbidden; use env:<VAR>, file:<PATH>, @<PATH>, or -"
-        ));
-    });
-    while raw.ends_with(['\r', '\n']) {
-        raw.pop();
+        ))
     }
-    Ok(raw)
 }
 
 pub fn load_secret_hex32(spec: &str, label: &str) -> Result<Zeroizing<[u8; 32]>, String> {
     let s = load_secret_string(spec, label)?;
-    let stripped = s.trim().strip_prefix("0x").or_else(|| s.trim().strip_prefix("0X")).unwrap_or(s.trim());
-    if stripped.len() != 64 {
-        return Err(format!("{label}: expected 32-byte hex (64 chars), got {}", stripped.len()));
-    }
-    let mut out = Zeroizing::new([0u8; 32]);
-    hex::decode_to_slice(stripped, out.as_mut()).map_err(|e| format!("{label}: invalid hex: {e}"))?;
-    Ok(out)
+    crate::secret_input::decode_secret_hex32(&s, label)
 }
 
 struct TempFileGuard {

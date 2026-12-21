@@ -12,6 +12,12 @@ use tz_signer_wire::{
     CMD_EXPORT_PUBLIC_LEAVES, CMD_FINALIZE_TREE, CMD_GET_PUBKEYS, CMD_GET_STATUS, CMD_INIT,
     CMD_SIGN_BATCH, MAX_WIRE_MESSAGE_SIZE, TZ_SIGNER_TA_UUID,
 };
+#[cfg(feature = "experimental-suites")]
+use tz_signer_wire::{
+    CMD_ADMIN_V25, CMD_EIP8559_EXPORT_V25, CMD_EIP8559_IMPORT_V25, CMD_FINALIZE_BATCH_V25,
+    CMD_FINALIZE_TREE_V25, CMD_GENERATE_VALIDATOR_V25, CMD_GET_PUBKEYS_V25, CMD_INIT_V25,
+    CMD_SIGN_BATCH_V25, CMD_SIGN_V25, CMD_STATUS_V25,
+};
 use zeroize::Zeroizing;
 
 /// Canonical OP-TEE Trusted Application UUID for `tz-signer-ta`.
@@ -35,13 +41,15 @@ pub trait TeeTransport: Send + Sync {
 
 /// Returns `true` ONLY for strictly read-only SMC commands safe to retry on `ShortBuffer`.
 pub const fn is_read_only_cmd(cmd_id: u32) -> bool {
-    matches!(
-        cmd_id,
-        CMD_GET_STATUS | CMD_GET_PUBKEYS | CMD_EXPORT_PUBLIC_LEAVES | CMD_DERIVE_R0
-    )
+    match cmd_id {
+        CMD_GET_STATUS | CMD_GET_PUBKEYS | CMD_EXPORT_PUBLIC_LEAVES | CMD_DERIVE_R0 => true,
+        #[cfg(feature = "experimental-suites")]
+        CMD_STATUS_V25 | CMD_GET_PUBKEYS_V25 => true,
+        _ => false,
+    }
 }
 
-/// Output buffer capacity per canonical V4 SMC command (generously sized to prevent
+/// Output buffer capacity per canonical V4/V25 SMC command (generously sized to prevent
 /// `TEE_ERROR_SHORT_BUFFER` on worst-case 64-item XMSS batches, 4,096-slot pubkey lists,
 /// 1,024-leaf VRF exports, and encrypted backups).
 pub const fn output_capacity_for_cmd(cmd_id: u32) -> usize {
@@ -54,6 +62,28 @@ pub const fn output_capacity_for_cmd(cmd_id: u32) -> usize {
         CMD_DERIVE_R0 => 16 * 1024,
         CMD_SIGN_BATCH => 256 * 1024,
         CMD_FINALIZE_TREE => 16 * 1024,
+        #[cfg(feature = "experimental-suites")]
+        CMD_INIT_V25 => 8 * 1024,
+        #[cfg(feature = "experimental-suites")]
+        CMD_ADMIN_V25 => 64 * 1024,
+        #[cfg(feature = "experimental-suites")]
+        CMD_GET_PUBKEYS_V25 => MAX_WIRE_MESSAGE_SIZE,
+        #[cfg(feature = "experimental-suites")]
+        CMD_STATUS_V25 => 8 * 1024,
+        #[cfg(feature = "experimental-suites")]
+        CMD_GENERATE_VALIDATOR_V25 => 16 * 1024,
+        #[cfg(feature = "experimental-suites")]
+        CMD_FINALIZE_TREE_V25 => 16 * 1024,
+        #[cfg(feature = "experimental-suites")]
+        CMD_FINALIZE_BATCH_V25 => 16 * 1024,
+        #[cfg(feature = "experimental-suites")]
+        CMD_SIGN_BATCH_V25 => 256 * 1024,
+        #[cfg(feature = "experimental-suites")]
+        CMD_SIGN_V25 => 16 * 1024,
+        #[cfg(feature = "experimental-suites")]
+        CMD_EIP8559_EXPORT_V25 => 16 * 1024,
+        #[cfg(feature = "experimental-suites")]
+        CMD_EIP8559_IMPORT_V25 => 8 * 1024,
         _ => 64 * 1024,
     }
 }

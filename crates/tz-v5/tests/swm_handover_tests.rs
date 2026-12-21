@@ -1,0 +1,187 @@
+#![cfg(feature = "experimental-suites")]
+
+use tz_v5::boot_seal::{AnchorV5, BOOT_SEAL_LEN};
+use tz_v5::handover::*;
+use tz_v5::policy::*;
+use tz_v5::storage::*;
+use tz_v5::V5_MAX_VALIDATORS;
+
+#[test]
+fn swm_table_48_slots_exact_4105_bytes_and_canonical_validation() {
+    assert_eq!(V5_MAX_VALIDATORS, 48);
+    assert_eq!(SWM_V5_HEADER_LEN, 73);
+    assert_eq!(SWM_V5_TABLE_LEN, 4_105);
+    assert_eq!(SWM_V5_RPMB_FRAMES, 17);
+    assert_eq!(BOOT_SEAL_LEN, 88);
+
+    let init_id = hash(b"swm-48-init-id");
+    let mut table = SwmTableV5::new_empty(1, init_id, 0).unwrap();
+    assert!(table.is_initial_empty());
+    let empty_bytes = table.encode().unwrap();
+    assert_eq!(empty_bytes.len(), 4_105);
+    assert_eq!(SwmTableV5::decode(&empty_bytes).unwrap(), table);
+
+    // Populate all 48 slots alternating Fixed and Orbit with realistic duties.
+    table.gen = 7;
+    table.directory_gen = 48;
+    for slot_id in 0..(V5_MAX_VALIDATORS as u8) {
+        if slot_id % 2 == 0 {
+            let base = State { bid: BID, ..Default::default() };
+            let (s1, _) = base
+                .plan(Mode::Fixed, Duty::Block(u64::from(slot_id) + 10), &[(0, END)], &[])
+                .unwrap();
+            let (s2, _) = s1
+                .plan(Mode::Fixed, Duty::Vote(1, u64::from(slot_id) + 2), &[(0, END)], &[])
+                .unwrap();
+            table.set_slot(slot_id, Mode::Fixed, s2).unwrap();
+        } else {
+            let base = State { next: u64::from(slot_id) * 100, ..Default::default() };
+            let (s1, _) = base
+                .plan(Mode::Orbit, Duty::Exit, &[(0, END)], &[])
+                .unwrap();
+            table.set_slot(slot_id, Mode::Orbit, s1).unwrap();
+        }
+    }
+    assert_eq!(table.active_count(), 48);
+    assert!(!table.is_initial_empty());
+
+    let encoded = table.encode().unwrap();
+    assert_eq!(encoded.len(), 4_105);
+    let decoded = SwmTableV5::decode(&encoded).unwrap();
+    assert_eq!(decoded, table);
+
+    // Corrupt magic -> rejected.
+    let mut bad_magic = encoded;
+    bad_magic[5] = b'A';
+    assert!(SwmTableV5::decode(&bad_magic).is_none());
+
+    // Corrupt reserved header byte -> rejected.
+    let mut bad_reserved = encoded;
+    bad_reserved[70] = 1;
+    assert!(SwmTableV5::decode(&bad_reserved).is_none());
+
+    // Corrupt slot_count mismatch -> rejected.
+    let mut bad_count = encoded;
+    bad_count[66] = 47;
+    assert!(SwmTableV5::decode(&bad_count).is_none());
+
+    // Inactive slot with non-zero byte -> rejected.
+    let mut partial = SwmTableV5::new_empty(2, init_id, 1).unwrap();
+    partial.set_slot(0, Mode::Orbit, State { next: 5, ..Default::default() }).unwrap();
+    let mut bad_inactive = partial.encode().unwrap();
+    bad_inactive[SWM_V5_HEADER_LEN + SWM_V5_PAGE_LEN + 10] = 0x55;
+    assert!(SwmTableV5::decode(&bad_inactive).is_none());
+
+    // Inactive slot with orbit bit set -> rejected.
+    let mut bad_mode_bit = partial.encode().unwrap();
+    bad_mode_bit[60] |= 1 << 1;
+    assert!(SwmTableV5::decode(&bad_mode_bit).is_none());
+}
+
+#[test]
+fn handover_closed_coalescing_cap_expansion_and_anti_rollback() {
+    let mut c = Closed::default();
+    // Unsorted, overlapping, adjacent, and u32::MAX intervals normalize cleanly.
+    c.import(&[(1081, 1081), (10, 20), (15, 25), (26, 30), (u32::MAX, u32::MAX)])
+        .unwrap();
+    assert_eq!(c.as_slice(), &[(10, 31), (1081, 1082), (END - 1, END)]);
+    assert!(c.contains(10));
+    assert!(c.contains(30));
+    assert!(!c.contains(31));
+    assert!(c.contains(u32::MAX));
+
+    // Export inclusive and roundtrip decode via Cold.
+    let (exported, len) = c.export_inclusive();
+    assert_eq!(len, 3);
+    assert_eq!(&exported[..len], &[(10, 30), (1081, 1081), (u32::MAX, u32::MAX)]);
+    let cold = c.encode();
+    assert_eq!(Closed::decode(&cold), Some(c.clone()));
+
+    // Invalid interval (first > last) fails atomically without mutating state.
+    let snapshot = c.clone();
+    assert!(c.import(&[(5, 6), (9, 8)]).is_none());
+    assert_eq!(c, snapshot);
+
+    // 16-segment cap enforced strictly.
+    let mut capped = Closed::default();
+    for i in 0..MAX_CLOSED_SEGMENTS {
+        let base = (i as u64) * 10;
+        capped.insert(base, base + 2).unwrap();
+    }
+    assert_eq!(capped.len(), 16);
+    assert!(capped.insert(1000, 1002).is_none());
+    // Coalescing into an existing segment still succeeds.
+    capped.insert(2, 4).unwrap();
+    assert_eq!(capped.len(), 16);
+
+    // Fixed & Orbit state expansion includes all hot occupied prefixes + base.
+    let fixed_state = State {
+        general: 3,
+        att: Some(ATT + 5),
+        bid: BID + 2,
+        slot: Some(10),
+        mask: 0b10,
+        ..Default::default()
+    };
+    let expanded = Closed::expand_from_state(fixed_state, Mode::Fixed, &Closed::default()).unwrap();
+    assert!(expanded.contains(0));
+    assert!(expanded.contains(2));
+    assert!(!expanded.contains(3));
+    assert!(expanded.contains((ATT + 5) as u32));
+    assert!(expanded.contains((BID + 1) as u32));
+    assert!(expanded.contains((SLOT + 8 * 10 + 1) as u32));
+    assert!(!expanded.contains((SLOT + 8 * 10) as u32));
+}
+
+#[test]
+fn handover_bundle_validation_merge_and_revocation_receipt() {
+    let gvr = hash(b"gvr-mainnet");
+    let pk = [0x42u8; 40];
+    let mut current = Closed::default();
+    current.import(&[(10, 20)]).unwrap();
+
+    let mut incoming = Closed::default();
+    incoming.import(&[(18, 30), (100, 100)]).unwrap();
+
+    let bundle = HandoverBundle {
+        version: EIP8559_VERSION,
+        gvr,
+        xmss_pk: pk,
+        closed: incoming,
+        highest_block_slot: Some(500),
+        highest_vote: Some((10, 12)),
+    };
+
+    let (merged, blk, vote) = bundle
+        .merge_anti_rollback(&gvr, &pk, &current, Some(450), Some((9, 13)))
+        .unwrap();
+    assert_eq!(merged.as_slice(), &[(10, 31), (100, 101)]);
+    assert!(merged.is_superset_of(&current));
+    assert_eq!(blk, Some(500));
+    assert_eq!(vote, Some((10, 13)));
+
+    // Rejects wrong GVR, wrong pubkey, wrong version, and malformed FFG (7,7) / (8,7).
+    assert_eq!(
+        bundle.validate(&hash(b"wrong-gvr"), &pk),
+        Err(HandoverError::GvrMismatch)
+    );
+    assert_eq!(
+        bundle.validate(&gvr, &[0x99u8; 40]),
+        Err(HandoverError::PubkeyMismatch)
+    );
+    let mut bad_ver = bundle.clone();
+    bad_ver.version = 5;
+    assert_eq!(bad_ver.validate(&gvr, &pk), Err(HandoverError::UnsupportedVersion));
+
+    for bad_ffg in [(7, 7), (8, 7)] {
+        let mut bad = bundle.clone();
+        bad.highest_vote = Some(bad_ffg);
+        assert_eq!(bad.validate(&gvr, &pk), Err(HandoverError::MalformedFfg));
+    }
+
+    // Revocation receipt produces permanent gen==0 48B anchor.
+    let active = AnchorV5::active(9, hash(b"manifest-9")).unwrap();
+    let receipt = revocation_receipt(hash(b"init-1"), &active, hash(b"tx-1")).unwrap();
+    assert!(receipt.is_revoked());
+    assert_eq!(receipt.gen, 0);
+}

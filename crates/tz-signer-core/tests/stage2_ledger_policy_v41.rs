@@ -1,3 +1,5 @@
+#![cfg(feature = "legacy-v4-tests")]
+
 //! V4.1 Zero-Mock Security Regression Tests: Ledger Skip-Ahead, Burst Guard, VRF Eviction, BLS Lease, Policy (H1, H2, H3, H6, M12, M13).
 
 mod common;

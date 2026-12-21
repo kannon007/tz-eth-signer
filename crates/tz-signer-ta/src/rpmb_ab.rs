@@ -79,6 +79,7 @@ impl Side {
         }
     }
 
+    #[cfg(not(feature = "v25-dev-unlocked"))]
     pub const fn label(self) -> &'static str {
         match self {
             Side::A => "A",
@@ -212,6 +213,15 @@ impl<B: RawSlotBackend> AbStorage<B> {
         }
     }
 
+    pub fn backend(&self) -> &B {
+        &self.backend
+    }
+
+    pub fn backend_mut(&mut self) -> &mut B {
+        &mut self.backend
+    }
+
+    #[cfg(not(feature = "v25-dev-unlocked"))]
     pub fn slot_state(&self, slot: StorageSlot) -> (u64, Option<Side>) {
         let m = self.meta[slot_index(slot)].get();
         (m.gen, m.active)

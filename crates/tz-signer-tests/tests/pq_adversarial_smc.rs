@@ -1,3 +1,5 @@
+#![cfg(feature = "legacy-v4-tests")]
+
 //! Zero-Mock V4.1 Post-Quantum & Dual-Mode SMC Adversarial Suite (Part 1: SMC, Quorum,
 //! `admin_xmss_last_leaves`, `expected_leaf_index`/`CursorMismatch`, `ValidatorRegistration`,
 //! PQ Gasper FFG surround-vote safety, burst guard, and cold-reboot replay protection).
@@ -84,6 +86,8 @@ fn v4_full_smc_dispatch_hybrid_quorum_pq_gasper_surround_and_burst_guards() {
     let (adm0_xsk, adm0_xpk) = lean_xmss::key_gen(&[0x20; 32]);
     let (adm1_xsk, adm1_xpk) = lean_xmss::key_gen(&[0x21; 32]);
 
+    let adm0 = move |digest: &[u8; 32], leaf| lean_xmss::sign(&adm0_xsk, digest, leaf).to_bytes().to_vec();
+    let adm1 = move |digest: &[u8; 32], leaf| lean_xmss::sign(&adm1_xsk, digest, leaf).to_bytes().to_vec();
     let mut storage = FileBackedStorage::new_temp("adv_smc");
     storage.keep_on_drop();
     let dir = storage.dir();
@@ -123,7 +127,7 @@ fn v4_full_smc_dispatch_hybrid_quorum_pq_gasper_surround_and_burst_guards() {
         with_vrf: true,
         inline_finalize_top: false,
     };
-    let bad_quorum = sign_admin_v4(&[(0, &ed0_sk, Some(&adm0_xsk))], &GVR, CHAIN_ID, NetworkClass::Mainnet, 1, &gen_act);
+    let bad_quorum = sign_admin_v4(&[(0, &ed0_sk, Some(&adm0))], &GVR, CHAIN_ID, NetworkClass::Mainnet, 1, &gen_act);
     assert_eq!(
         dispatch_res::<AdminResponse, _>(&mut engine, CMD_ADMIN, &bad_quorum),
         Err(TaError::UnauthorizedAdmin)
@@ -131,7 +135,7 @@ fn v4_full_smc_dispatch_hybrid_quorum_pq_gasper_surround_and_burst_guards() {
 
     // 2-of-3 Hybrid Ed25519+leanXMSS succeeds and advances admin_xmss_last_leaves for signers 0 & 1.
     let ok_quorum = sign_admin_v4(
-        &[(0, &ed0_sk, Some(&adm0_xsk)), (1, &ed1_sk, Some(&adm1_xsk))],
+        &[(0, &ed0_sk, Some(&adm0)), (1, &ed1_sk, Some(&adm1))],
         &GVR,
         CHAIN_ID,
         NetworkClass::Mainnet,

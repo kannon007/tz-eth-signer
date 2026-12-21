@@ -1,6 +1,9 @@
 //! Shared zero-mock fixtures for `tz-signer-http` integration tests.
 #![allow(dead_code)]
 
+#[cfg(all(feature = "experimental-suites", feature = "v25-dev-unlocked"))]
+pub mod v25;
+
 use std::io::{BufReader, Cursor};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -203,6 +206,82 @@ pub fn make_initialized_transport(admin: &HybridAdmin) -> Arc<InProcessTransport
     let res: TaResult<InitResponse> = decode_frame(&out).unwrap();
     assert!(matches!(res, TaResult::Ok(_)));
     tr
+}
+
+pub struct DualTierMtlsFixture {
+    pub server_ca_pem: Vec<u8>,
+    pub server_cert_pem: Vec<u8>,
+    pub server_key_pem: Vec<u8>,
+    pub consensus_ca_pem: Vec<u8>,
+    pub consensus_client_cert_pem: Vec<u8>,
+    pub consensus_client_key_pem: Vec<u8>,
+    pub admin_ca_pem: Vec<u8>,
+    pub admin_client_cert_pem: Vec<u8>,
+    pub admin_client_key_pem: Vec<u8>,
+}
+
+fn generate_ephemeral_ca(cn: &str) -> (rcgen::Certificate, KeyPair) {
+    let mut ca_params = CertificateParams::default();
+    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    let mut dn = DistinguishedName::new();
+    dn.push(rcgen::DnType::CommonName, cn);
+    ca_params.distinguished_name = dn;
+    let ca_key = KeyPair::generate().unwrap();
+    let ca_cert = ca_params.self_signed(&ca_key).unwrap();
+    (ca_cert, ca_key)
+}
+
+pub fn generate_dual_tier_mtls_fixture() -> DualTierMtlsFixture {
+    let (srv_ca, srv_ca_key) = generate_ephemeral_ca("tz-server-ca");
+    let srv_params = CertificateParams::new(vec!["localhost".into(), "127.0.0.1".into()]).unwrap();
+    let srv_key = KeyPair::generate().unwrap();
+    let srv_cert = srv_params.signed_by(&srv_key, &srv_ca, &srv_ca_key).unwrap();
+
+    let (cons_ca, cons_ca_key) = generate_ephemeral_ca("tz-consensus-client-ca");
+    let cons_params = CertificateParams::new(vec!["consensus-validator".into()]).unwrap();
+    let cons_key = KeyPair::generate().unwrap();
+    let cons_cert = cons_params.signed_by(&cons_key, &cons_ca, &cons_ca_key).unwrap();
+
+    let (adm_ca, adm_ca_key) = generate_ephemeral_ca("tz-admin-client-ca");
+    let adm_params = CertificateParams::new(vec!["tz-admin-operator".into()]).unwrap();
+    let adm_key = KeyPair::generate().unwrap();
+    let adm_cert = adm_params.signed_by(&adm_key, &adm_ca, &adm_ca_key).unwrap();
+
+    DualTierMtlsFixture {
+        server_ca_pem: srv_ca.pem().into_bytes(),
+        server_cert_pem: srv_cert.pem().into_bytes(),
+        server_key_pem: srv_key.serialize_pem().into_bytes(),
+        consensus_ca_pem: cons_ca.pem().into_bytes(),
+        consensus_client_cert_pem: cons_cert.pem().into_bytes(),
+        consensus_client_key_pem: cons_key.serialize_pem().into_bytes(),
+        admin_ca_pem: adm_ca.pem().into_bytes(),
+        admin_client_cert_pem: adm_cert.pem().into_bytes(),
+        admin_client_key_pem: adm_key.serialize_pem().into_bytes(),
+    }
+}
+
+pub fn build_client_tls_from_pems(
+    server_ca_pem: &[u8],
+    client_cert_pem: &[u8],
+    client_key_pem: &[u8],
+    alpn: Vec<Vec<u8>>,
+) -> Arc<ClientConfig> {
+    let ca_certs: Vec<CertificateDer<'static>> =
+        rustls_pemfile::certs(&mut BufReader::new(server_ca_pem)).collect::<Result<_, _>>().unwrap();
+    let mut roots = RootCertStore::empty();
+    roots.add_parsable_certificates(ca_certs);
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let certs: Vec<CertificateDer<'static>> =
+        rustls_pemfile::certs(&mut BufReader::new(client_cert_pem)).collect::<Result<_, _>>().unwrap();
+    let key: PrivateKeyDer<'static> =
+        rustls_pemfile::private_key(&mut Cursor::new(client_key_pem)).unwrap().unwrap();
+    let mut cfg = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions().unwrap()
+        .with_root_certificates(roots)
+        .with_client_auth_cert(certs, key).unwrap();
+    cfg.alpn_protocols = alpn;
+    Arc::new(cfg)
 }
 
 pub fn fork_info_json() -> Value {

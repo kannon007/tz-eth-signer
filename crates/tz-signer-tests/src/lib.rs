@@ -1,6 +1,7 @@
 //! Shared zero-mock test & benchmark harness utilities for `tz-eth-signer` V4.
 
 pub mod bench_report;
+#[cfg(feature = "legacy-v4-bench")]
 pub mod bench_runners;
 pub mod pq_helpers;
 pub mod yaml_parsers;
@@ -11,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use ed25519_dalek::{Signer, SigningKey};
 use tz_signer_core::crypto::admin_auth;
-use tz_signer_core::{SecureStorage, StorageSlot};
+use tz_signer_core::{RawObjectState, SecureStorage, StorageSlot};
 use tz_signer_wire::{
     AdminAction, AdminCommandEnvelope, AdminSignature, Bytes32, Bytes64, NetworkClass, Root,
 };
@@ -91,6 +92,7 @@ pub struct FileBackedStorage {
     pub vault_commits: u64,
     pub sdir_commits: u64,
     pub swm_commits: u64,
+    pub raw_write_counter: u64,
     pub fail_next_commit: bool,
     pub fail_next_slot: Option<StorageSlot>,
     cleanup_on_drop: bool,
@@ -109,6 +111,7 @@ impl FileBackedStorage {
             vault_commits: 0,
             sdir_commits: 0,
             swm_commits: 0,
+            raw_write_counter: 0,
             fail_next_commit: false,
             fail_next_slot: None,
             cleanup_on_drop: true,
@@ -121,6 +124,7 @@ impl FileBackedStorage {
             vault_commits: 0,
             sdir_commits: 0,
             swm_commits: 0,
+            raw_write_counter: 0,
             fail_next_commit: false,
             fail_next_slot: None,
             cleanup_on_drop,
@@ -138,6 +142,11 @@ impl FileBackedStorage {
     pub fn slot_path(&self, slot: StorageSlot) -> PathBuf {
         let name = core::str::from_utf8(slot.object_id()).expect("utf8 object id");
         self.dir.join(format!("{name}.bin"))
+    }
+
+    pub fn raw_object_path(&self, object_id: &[u8]) -> PathBuf {
+        let name = core::str::from_utf8(object_id).expect("utf8 raw object id");
+        self.dir.join(format!("{name}.raw"))
     }
 }
 
@@ -181,7 +190,55 @@ impl SecureStorage for FileBackedStorage {
             StorageSlot::SlashingDir => self.sdir_commits += 1,
             StorageSlot::SlashingWatermarks => self.swm_commits += 1,
         }
+        self.raw_write_counter += 1;
         Ok(())
+    }
+
+    fn read_raw_object(&self, object_id: &[u8]) -> Result<RawObjectState, Self::Error> {
+        match fs::read(self.raw_object_path(object_id)) {
+            Ok(d) => Ok(RawObjectState::Present(d)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(RawObjectState::Missing),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn write_raw_object(
+        &mut self,
+        object_id: &[u8],
+        data: &[u8],
+    ) -> Option<Result<(), Self::Error>> {
+        if self.fail_next_commit {
+            self.fail_next_commit = false;
+            return Some(Err(std::io::Error::other("injected commit failure")));
+        }
+        let path = self.raw_object_path(object_id);
+        let tmp = path.with_extension("tmp");
+        let res = (|| -> Result<(), std::io::Error> {
+            fs::write(&tmp, data)?;
+            if path.exists() {
+                fs::remove_file(&path)?;
+            }
+            fs::rename(&tmp, &path)?;
+            self.raw_write_counter += 1;
+            Ok(())
+        })();
+        Some(res)
+    }
+
+    fn delete_raw_object(&mut self, object_id: &[u8]) -> Option<Result<(), Self::Error>> {
+        let path = self.raw_object_path(object_id);
+        match fs::remove_file(&path) {
+            Ok(()) => {
+                self.raw_write_counter += 1;
+                Some(Ok(()))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(Ok(())),
+            Err(e) => Some(Err(e)),
+        }
+    }
+
+    fn rpmb_write_counter(&self) -> Option<u64> {
+        Some(self.raw_write_counter)
     }
 }
 
@@ -191,9 +248,11 @@ pub fn ed25519_keypair(seed: Bytes32) -> (SigningKey, Bytes32) {
     (sk, pk)
 }
 
+pub type LegacySigner = dyn Fn(&Bytes32, u32) -> Vec<u8>;
+
 /// Builds a real V4 M-of-N `AdminCommandEnvelope` (Ed25519 or Hybrid `Ed25519 + leanXMSS(leaf=nonce)`).
 pub fn sign_admin_v4(
-    signers: &[(u8, &SigningKey, Option<&lean_xmss::LeanXmssExpandedSecretKey>)],
+    signers: &[(u8, &SigningKey, Option<&LegacySigner>)],
     gvr: &Root,
     chain_id: u64,
     network_class: NetworkClass,
@@ -207,9 +266,7 @@ pub fn sign_admin_v4(
         .map(|&(signer_index, ed_sk, xmss_sk)| {
             let ed25519_sig: Bytes64 = ed_sk.sign(&digest).to_bytes();
             let xmss_sig = xmss_sk.map(|sk| {
-                lean_xmss::sign(sk, &digest, u32::try_from(nonce).expect("u32 nonce"))
-                    .to_bytes()
-                    .to_vec()
+                sk(&digest, u32::try_from(nonce).expect("u32 nonce"))
             });
             AdminSignature {
                 signer_index,

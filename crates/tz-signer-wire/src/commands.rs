@@ -29,12 +29,41 @@ pub const CMD_EXPORT_PUBLIC_LEAVES: u32 = 0x0005;
 pub const CMD_DERIVE_R0: u32 = 0x0006;
 pub const CMD_SIGN_BATCH: u32 = 0x0007;
 pub const CMD_FINALIZE_TREE: u32 = 0x0008;
+#[cfg(feature = "experimental-suites")]
+pub const CMD_INIT_V25: u32 = 0x0009;
+#[cfg(feature = "experimental-suites")]
+pub const CMD_ADMIN_V25: u32 = 0x000a;
+#[cfg(feature = "experimental-suites")]
+pub const CMD_GET_PUBKEYS_V25: u32 = 0x000b;
+#[cfg(feature = "experimental-suites")]
+pub const CMD_FINALIZE_TREE_V25: u32 = 0x000c;
+#[cfg(feature = "experimental-suites")]
+pub const CMD_SIGN_BATCH_V25: u32 = 0x000d;
+#[cfg(feature = "experimental-suites")]
+pub const CMD_GENERATE_VALIDATOR_V25: u32 = 0x000e;
+#[cfg(feature = "experimental-suites")]
+pub const CMD_STATUS_V25: u32 = 0x000f;
+#[cfg(feature = "experimental-suites")]
+pub const CMD_FINALIZE_BATCH_V25: u32 = 0x0010;
+#[cfg(feature = "experimental-suites")]
+pub const CMD_SIGN_V25: u32 = 0x0011;
+#[cfg(feature = "experimental-suites")]
+pub const CMD_EIP8559_EXPORT_V25: u32 = 0x0012;
+#[cfg(feature = "experimental-suites")]
+pub const CMD_EIP8559_IMPORT_V25: u32 = 0x0013;
 
 // Domain separation prefixes
 pub const ADMIN_DOMAIN_PREFIX: &[u8] = b"TZ-SIGNER-ADMIN-V4";
+pub const ADMIN_DOMAIN_PREFIX_V5: &[u8] = b"TZ-SIGNER-ADMIN-V5";
+pub const INIT_V25_DOMAIN_PREFIX: &[u8] = b"TZ-INIT-V25";
+pub const INIT_ID_V5_DOMAIN_PREFIX: &[u8] = b"TZ-INIT-ID-V5";
+pub const DIRECTORY_V5_DOMAIN_PREFIX: &[u8] = b"TZ-DIRECTORY-V5";
+pub const REVOKE_V5_DOMAIN_PREFIX: &[u8] = b"TZ-REVOKE-V5";
 pub const IMPORT_KEY_DOMAIN_PREFIX: &[u8] = b"TZ-SIGNER-IMPORT-V4";
 pub const BACKUP_DOMAIN_PREFIX: &[u8] = b"TZ-SIGNER-BACKUP-V4";
 pub const EIP8483_POP_DOMAIN: &[u8] = b"EIP-8483-PQ-POP-V1";
+pub const EIP8483_V25_POP_DOMAIN: &[u8] = b"EIP-8483-V25-POP-V1";
+pub const EIP8559_V5_HANDOVER_DOMAIN: &[u8] = b"TZ-EIP8559-HANDOVER-V5";
 
 // ---------------------------------------------------------------------------
 // Unified TA Result & Errors
@@ -144,6 +173,9 @@ pub struct InitRequest {
     /// Optional 256-bit post-quantum PSK provisioned locally over `/dev/tee0` (auto-generated if `None`).
     pub pq_psk: Option<Bytes32>,
 }
+
+#[cfg(feature = "experimental-suites")]
+pub use crate::admin_auth_v25::{AdminCommandEnvelopeV25, InitRequestV25, InitResponseV25};
 
 impl Drop for InitRequest {
     fn drop(&mut self) {

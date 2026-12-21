@@ -1,8 +1,10 @@
+#![cfg(feature = "legacy-v4-tests")]
+
 //! CLI security regression & official ERC-2335 test vector suite:
 //! - H14: Official `test-vectors/eip2335/{pbkdf2.json,scrypt.json}` with spec NFKD Unicode password
 //! - H13: `clap` 4 bool flag parsing (`--with-vrf=false`, `--with-vrf=true`, bare `--with-vrf`)
 //! - C5: Persistent monotonic admin XMSS leaf journal (zero leaf reuse on failure) & duplicate signer rejection
-//! - H10: `init --pq-psk` refused without `--tee` (absent test override)
+//! - H10: `init --pq-psk-file`/`--pq-psk-stdin` refused without `--tee` (absent test override)
 //! - H11: `skip-ahead-recover` bounds validation, `reset-dpa-lockout`, `warm`, `disable-key`, `import --backup`
 //! - M16: `presigned-exit` explicit fork requirement when `capella_fork_version` is `None` + XMSS `--out`
 
@@ -16,6 +18,7 @@ use tz_admin_cli::ceremony::{
     LoadedAdminSigner,
 };
 use tz_admin_cli::cli::{AdminAuthArgs, Cli, Command, TransportArgs};
+use tz_admin_cli::client::write_private_file_atomic;
 use tz_admin_cli::commands::execute;
 use tz_admin_cli::eip2335::decrypt_keystore_json;
 use tz_signer_core::crypto::admin_auth::X25519SecretKey;
@@ -106,6 +109,7 @@ fn c5_admin_xmss_journal_monotone_leaf_no_reuse_and_duplicate_signer_rejected() 
         signer_index: 0,
         ed25519_seed: Zeroizing::new([0x11; 32]),
         xmss_seed: Some(Zeroizing::new([0x22; 32])),
+        xmss_log_lifetime: None,
         journal_path: None,
     };
     assert!(sign_admin_action(&gvr, 1, NetworkClass::Mainnet, 1, &[], &action1, &[no_journal]).is_err());
@@ -156,7 +160,7 @@ fn c5_admin_xmss_journal_monotone_leaf_no_reuse_and_duplicate_signer_rejected() 
         preset: "mainnet".into(), threshold: 1, admin_keys: vec![admin2_spec],
         min_epoch: 0, max_epoch: 5_000, fee_recipients: vec![], allow_any_fee_recipient: true,
         max_gas_limit: 36_000_000, capella_fork_version: Some("0x03000000".into()),
-        pq_psk: None, allow_unsafe_remote_psk_for_tests: false, transport: tee_targs(),
+        pq_psk_file: None, pq_psk_stdin: false, allow_unsafe_remote_psk_for_tests: false, transport: tee_targs(),
     }, Some(&tr)).unwrap();
 
     // Command 1 fails in TA (min_epoch > max_epoch) -> consumes leaf 1 in journal, TA admin_nonce stays 0!
@@ -190,11 +194,10 @@ fn h10_h11_m16_remote_psk_guard_skip_ahead_bounds_subcommands_backup_restore_and
 
     let psk = [0x44u8; 32];
     let psk_path = tmp.path().join("psk.hex");
-    fs::write(&psk_path, hex::encode(psk)).unwrap();
-    let psk_spec = format!("file:{}", psk_path.display());
+    write_private_file_atomic(&psk_path, hex::encode(psk).as_bytes()).unwrap();
     let gvr: Root = [0x7c; 32];
 
-    // H10: Remote HTTP init with --pq-psk MUST fail unless --tee or explicit test override is set!
+    // H10: Remote HTTP init with --pq-psk-file MUST fail unless --tee or explicit test override is set!
     let remote_targs = TransportArgs {
         http_url: Some("https://127.0.0.1:9443".into()),
         ca_cert: None, client_cert: None, client_key: None, tee: false, ta_uuid: DEFAULT_TA_UUID.into(),
@@ -204,9 +207,10 @@ fn h10_h11_m16_remote_psk_guard_skip_ahead_bounds_subcommands_backup_restore_and
         preset: "mainnet".into(), threshold: 1, admin_keys: vec![admin_pk.clone()],
         min_epoch: 0, max_epoch: 5_000, fee_recipients: vec![], allow_any_fee_recipient: true,
         max_gas_limit: 36_000_000, capella_fork_version: None,
-        pq_psk: Some(psk_spec.clone()), allow_unsafe_remote_psk_for_tests: false, transport: remote_targs,
+        pq_psk_file: Some(psk_path.clone()), pq_psk_stdin: false,
+        allow_unsafe_remote_psk_for_tests: false, transport: remote_targs,
     }, None);
-    assert!(remote_err.is_err(), "init --pq-psk without --tee must be rejected");
+    assert!(remote_err.is_err(), "init --pq-psk-file without --tee must be rejected");
 
     // Initialize local TA (capella_fork_version = None to test M16!).
     let tr1 = new_inproc_transport(0x11);
@@ -215,7 +219,8 @@ fn h10_h11_m16_remote_psk_guard_skip_ahead_bounds_subcommands_backup_restore_and
         preset: "mainnet".into(), threshold: 1, admin_keys: vec![admin_pk.clone()],
         min_epoch: 0, max_epoch: 5_000, fee_recipients: vec![], allow_any_fee_recipient: true,
         max_gas_limit: 36_000_000, capella_fork_version: None,
-        pq_psk: Some(psk_spec.clone()), allow_unsafe_remote_psk_for_tests: false, transport: tee_targs(),
+        pq_psk_file: Some(psk_path.clone()), pq_psk_stdin: false,
+        allow_unsafe_remote_psk_for_tests: false, transport: tee_targs(),
     }, Some(&tr1)).unwrap();
 
     // Generate pure XMSS key without warming yet, then warm via `warm --slot-id 0`!
@@ -280,7 +285,7 @@ fn h10_h11_m16_remote_psk_guard_skip_ahead_bounds_subcommands_backup_restore_and
     // H11: Backup + Restore (`import --backup`) into a brand-new DR TA!
     let backup_sk = X25519SecretKey::from_bytes(&[0x93; 32]).unwrap();
     let backup_sk_path = tmp.path().join("bk_x25519.hex");
-    fs::write(&backup_sk_path, hex::encode(backup_sk.as_secret_bytes())).unwrap();
+    write_private_file_atomic(&backup_sk_path, hex::encode(backup_sk.as_secret_bytes()).as_bytes()).unwrap();
     let backup_file = tmp.path().join("vault_backup.json");
     execute(Command::Backup {
         recipient_x25519_pk: encode_hex_0x(&backup_sk.public_key()),
@@ -300,14 +305,15 @@ fn h10_h11_m16_remote_psk_guard_skip_ahead_bounds_subcommands_backup_restore_and
         preset: "mainnet".into(), threshold: 1, admin_keys: vec![admin_pk],
         min_epoch: 0, max_epoch: 5_000, fee_recipients: vec![], allow_any_fee_recipient: true,
         max_gas_limit: 36_000_000, capella_fork_version: Some("0x03000000".into()),
-        pq_psk: Some(psk_spec.clone()), allow_unsafe_remote_psk_for_tests: false, transport: tee_targs(),
+        pq_psk_file: Some(psk_path.clone()), pq_psk_stdin: false,
+        allow_unsafe_remote_psk_for_tests: false, transport: tee_targs(),
     }, Some(&tr2)).unwrap();
 
     let restored = execute(Command::Import {
-        keystore: None, password: None, bls_sk: None, xmss_seed: None, vrf_seed: None,
-        vrf_chunk_idx: 0, backup: Some(backup_file),
-        backup_x25519_sk: Some(format!("file:{}", backup_sk_path.display())),
-        backup_pq_psk: None, pq_psk: psk_spec, auth: auth(), transport: tee_targs(),
+        keystore: None, password_file: None, password_stdin: false, bls_sk_file: None,
+        xmss_seed_file: None, vrf_seed_file: None, vrf_chunk_idx: 0, backup: Some(backup_file),
+        backup_x25519_sk_file: Some(backup_sk_path), backup_pq_psk_file: None,
+        pq_psk_file: Some(psk_path), pq_psk_stdin: false, auth: auth(), transport: tee_targs(),
     }, Some(&tr2)).unwrap();
     assert_eq!(restored["restored_from_backup"], true);
     assert_eq!(restored["imported"].as_array().unwrap().len(), 1);

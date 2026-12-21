@@ -282,6 +282,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "keccak256_v25"
+version = "0.1.0"
+
+[[package]]
+name = "lean_xmss_v25"
+version = "0.1.0"
+dependencies = [
+ "keccak256_v25",
+]
+
+[[package]]
 name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -609,11 +620,13 @@ dependencies = [
  "ed25519-dalek",
  "hkdf",
  "keccak",
+ "lean_xmss_v25",
  "postcard",
  "serde",
  "sha2",
  "subtle",
  "tz-signer-wire",
+ "tz-v5",
  "x25519-dalek",
  "zeroize",
 ]
@@ -638,6 +651,13 @@ dependencies = [
  "postcard",
  "serde",
  "zeroize",
+]
+
+[[package]]
+name = "tz-v5"
+version = "0.1.0"
+dependencies = [
+ "sha2",
 ]
 
 [[package]]

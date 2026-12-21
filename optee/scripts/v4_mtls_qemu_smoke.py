@@ -8,7 +8,7 @@ Proves end-to-end across REAL AArch64 binaries inside QEMU ARMv8 (`tz-signer-ta`
      - Rejects missing client cert and rogue-CA client cert at TLS handshake.
      - Returns 404 on `/api/v1/tz/status`, 200 on `/upcheck` & `/metrics`.
   2. Local `/dev/tee0` 2-of-2 M-of-N admin provisioning via standalone AArch64 `tz-admin-cli --tee`:
-     - `admin-keygen`, `init --pq-psk env:TZ_PQ_PSK --tee`, `keygen --scheme dual --warm-bottom-tree 1 --warm-vrf-chunk 0 --tee`.
+     - `admin-keygen`, `init --pq-psk-file /tmp/tz_pq_psk.hex --tee`, `keygen --scheme dual --warm-bottom-tree 1 --warm-vrf-chunk 0 --tee`.
   3. Live mTLS signing over `tz-signer-http` -> `/dev/tee0` `tz-signer-ta`:
      - BLS Attestation (0->1) -> HTTP 200.
      - `leanXMSS` Attestation (1->2, leaf 65538, AArch64 NEON SIMD grind) -> HTTP 200.
@@ -206,17 +206,18 @@ def main():
 
         # 2. Local /dev/tee0 2-of-2 init + Dual keygen + chunked Top/Bottom(1)/Vrf(0) warm via tz-admin-cli!
         admin_env = qemu_env.copy()
-        admin_env["TZ_PQ_PSK"] = pq_psk_hex
         a0 = json.loads(run_checked(["bash", run_qemu, "exec-guest", "/mnt/host/bin/tz-admin-cli", "admin-keygen", "--out", "/tmp/admin0.json", "--force"], env=admin_env))
         a1 = json.loads(run_checked(["bash", run_qemu, "exec-guest", "/mnt/host/bin/tz-admin-cli", "admin-keygen", "--out", "/tmp/admin1.json", "--force"], env=admin_env))
+        run_checked(["bash", run_qemu, "exec-guest", "sh", "-c", f"umask 077 && printf '%s\\n' '{pq_psk_hex}' > /tmp/tz_pq_psk.hex"], env=admin_env)
 
         init_j = json.loads(run_checked([
             "bash", run_qemu, "exec-guest", "/mnt/host/bin/tz-admin-cli", "init",
             "--gvr", gvr_hex, "--gfv", gfv_hex, "--chain-id", "1", "--network", "mainnet",
             "--threshold", "2", "--admin-key", a0["ed25519_pk"], "--admin-key", a1["ed25519_pk"],
             "--min-epoch", "0", "--max-epoch", "500", "--fee-recipient", fee_recipient_hex,
-            "--pq-psk", "env:TZ_PQ_PSK", "--tee",
+            "--pq-psk-file", "/tmp/tz_pq_psk.hex", "--tee",
         ], env=admin_env))
+        run_checked(["bash", run_qemu, "exec-guest", "rm", "-f", "/tmp/tz_pq_psk.hex"], env=admin_env)
         assert init_j["ok"] is True and init_j["has_pq_psk"] is True
 
         print("[BOOT 1] Generating Dual BLS+leanXMSS+VRF key + warming Bottom(1) & VRF(0) trees via /dev/tee0...")

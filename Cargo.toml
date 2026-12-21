@@ -8,7 +8,10 @@ members = [
     "crates/tz-signer-tests",
 ]
 exclude = [
+    "crates/tz-v5",
     "crates/tz-signer-ta",
+    "crates/lean_xmss_v25",
+    "crates/keccak256_v25",
 ]
 
 [workspace.package]

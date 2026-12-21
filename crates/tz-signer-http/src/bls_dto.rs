@@ -48,7 +48,7 @@ struct CheckpointDto { #[serde(with = "eth_serde::u64_val")] epoch: u64, #[serde
 impl From<CheckpointDto> for Checkpoint { fn from(d: CheckpointDto) -> Self { Self { epoch: d.epoch, root: d.root } } }
 
 #[derive(Deserialize)]
-struct AttDataDto {
+pub(crate) struct AttDataDto {
     #[serde(with = "eth_serde::u64_val")] slot: u64,
     #[serde(with = "eth_serde::u64_val")] index: u64,
     #[serde(alias = "beaconBlockRoot", with = "eth_serde::hex_fixed")] beacon_block_root: Root,
@@ -97,7 +97,7 @@ struct DepDataDto { #[serde(with = "eth_serde::hex_fixed")] pubkey: Bytes48, #[s
 #[derive(Deserialize)]
 struct DepDto { #[serde(with = "eth_serde::array_hex_fixed")] proof: [Bytes32; DEPOSIT_PROOF_LEN], data: DepDataDto }
 #[derive(Deserialize)]
-struct ExitDto { #[serde(with = "eth_serde::u64_val")] epoch: u64, #[serde(alias = "validatorIndex", with = "eth_serde::u64_val")] validator_index: u64 }
+pub(crate) struct ExitDto { #[serde(with = "eth_serde::u64_val")] epoch: u64, #[serde(alias = "validatorIndex", with = "eth_serde::u64_val")] validator_index: u64 }
 impl From<ExitDto> for VoluntaryExit { fn from(d: ExitDto) -> Self { Self { epoch: d.epoch, validator_index: d.validator_index } } }
 #[derive(Deserialize)]
 struct SignedExitDto { message: ExitDto, #[serde(with = "eth_serde::hex_fixed")] signature: Bytes96 }

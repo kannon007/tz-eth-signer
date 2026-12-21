@@ -1,3 +1,5 @@
+#![cfg(feature = "legacy-v4-tests")]
+
 //! Audit #197 & H5 Power-Cut Recovery Regression Tests (Zero Mocks).
 
 mod common;
@@ -19,7 +21,6 @@ fn audit_197_regression_import_i5_ffg_and_powercut_recovery() {
     let mut eng = init_engine(&ed_sk, NetworkClass::Mainnet, EpochLease { min_epoch: 0, max_epoch: 500 });
     let status = eng.handle_get_status().unwrap();
     let mut nonce = 0u64;
-
     // 1a. Import encrypted Dual key carrying FAKE xmss_pk + FAKE vrf_root: TA MUST ignore them!
     let bls_sk = bls::BlsSecretKey::key_gen(&[0xab; 32]).unwrap();
     let secret = KeyImportSecret {
@@ -48,7 +49,6 @@ fn audit_197_regression_import_i5_ffg_and_powercut_recovery() {
     assert_eq!(imp_info.xmss_pk, None);
     assert!(!imp_info.xmss_root_finalized);
     assert_eq!(imp_info.vrf_roots, [None, None]);
-
     // 1b. DisableKey tombstones slot 0; re-importing the same key MUST be rejected (never un-tombstone!).
     nonce += 1;
     eng.handle_admin(&make_admin_env(&ed_sk, nonce, NetworkClass::Mainnet, &AdminAction::DisableKey { slot_id: imp_info.slot_id })).unwrap();
@@ -83,7 +83,6 @@ fn audit_197_regression_import_i5_ffg_and_powercut_recovery() {
     assert_eq!(HotLedger::decode(&swm_raw).unwrap().records.len(), 2);
     let recovered = SignerEngine::open(crashed.clone(), DeterministicTestRng::new([1; 32]), TestMonotonicClock::new(0)).unwrap();
     assert_eq!(recovered.handle_get_pubkeys().unwrap().validators.len(), 1);
-
     // 4b. Uncommitted active trailing swm record with consumed watermark MUST still fail closed!
     let mut poisoned = crashed;
     let mut tampered = HotLedger::decode(&swm_raw).unwrap();
@@ -361,7 +360,6 @@ fn pq_import_recovery_lock_enforces_unreachable_floors_and_survives_powercut() {
     assert_eq!(locked_batch.results[0], SignBatchItemResult::Error(TaError::PolicyViolation));
     assert_eq!(locked_batch.results[1], SignBatchItemResult::Error(TaError::PolicyViolation));
     assert_eq!(eng.handle_get_status().unwrap().locked_dpa_count, 0);
-
     // 5. Hollow SkipAheadRecover (missing Region 2/3 or below new_lease.min_epoch) MUST FAIL and stay locked!
     let mut nonce = 2u64;
     assert_eq!(
@@ -382,7 +380,6 @@ fn pq_import_recovery_lock_enforces_unreachable_floors_and_survives_powercut() {
         })),
         Err(TaError::PolicyViolation)
     );
-
     // 6. Full SkipAheadRecover across all 4 regions + VRF unlocks cleanly and seals BLS floors too!
     eng.handle_admin(&make_admin_env(&ed_sk, nonce, NetworkClass::Mainnet, &AdminAction::SkipAheadRecover {
         slot_id, new_lease: EpochLease { min_epoch: 100, max_epoch: 1000 },

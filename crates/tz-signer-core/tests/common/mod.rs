@@ -17,7 +17,11 @@ pub type TestEngine = SignerEngine<MemoryStorage, DeterministicTestRng, TestMono
 
 pub fn make_fork_info(gvr: Root) -> ForkInfo {
     ForkInfo {
-        fork: Fork { previous_version: FORK_VER, current_version: FORK_VER, epoch: 0 },
+        fork: Fork {
+            previous_version: FORK_VER,
+            current_version: FORK_VER,
+            epoch: 0,
+        },
         genesis_validators_root: gvr,
     }
 }
@@ -35,7 +39,11 @@ pub fn make_admin_env(
     AdminCommandEnvelope {
         nonce,
         raw_action,
-        signatures: vec![AdminSignature { signer_index: 0, ed25519_sig: ed_sig, xmss_sig: None }],
+        signatures: vec![AdminSignature {
+            signer_index: 0,
+            ed25519_sig: ed_sig,
+            xmss_sig: None,
+        }],
     }
 }
 
@@ -73,7 +81,10 @@ pub fn init_engine_with_policy(
         network_class,
         admin_policy: AdminPolicy {
             threshold: 1,
-            signers: vec![AdminKey { ed25519_pk: ed_sk.verifying_key().to_bytes(), xmss_pk: None }],
+            signers: vec![AdminKey {
+                ed25519_pk: ed_sk.verifying_key().to_bytes(),
+                xmss_pk: None,
+            }],
         },
         policy,
         epoch_lease: lease,
@@ -84,7 +95,11 @@ pub fn init_engine_with_policy(
     eng
 }
 
-pub fn init_engine(ed_sk: &SigningKey, network_class: NetworkClass, lease: EpochLease) -> TestEngine {
+pub fn init_engine(
+    ed_sk: &SigningKey,
+    network_class: NetworkClass,
+    lease: EpochLease,
+) -> TestEngine {
     init_engine_with_policy(ed_sk, network_class, lease, default_policy())
 }
 

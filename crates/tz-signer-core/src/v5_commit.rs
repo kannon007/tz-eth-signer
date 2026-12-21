@@ -1,0 +1,259 @@
+//! Single-anchor A/B snapshot commits, on-demand `Zeroizing` pcache I/O, ceremony A/B writes,
+//! and `CMD_STATUS_V25` response assembly for `V5CleanSlateStore`.
+
+use alloc::vec::Vec;
+use tz_signer_wire::pq_v25::{CeremonyStatusV25, LeanXmssV25PublicKey};
+use tz_signer_wire::pq_v25_ext::{StatusResponseV25, TaTelemetryV25, ValidatorSlotSummaryV25};
+use tz_signer_wire::TaError;
+use tz_v5::boot_classify::DiskClassification;
+use tz_v5::boot_seal::{
+    AnchorV5, ManifestV5, ACTIVE_SIDE_BOOT_SEAL_BIT, ACTIVE_SIDE_COLD_BIT, ACTIVE_SIDE_SDIR_BIT,
+    ACTIVE_SIDE_SWM_BIT, ACTIVE_SIDE_VAULT_BIT,
+};
+use tz_v5::swm_table::SwmTableV5;
+use zeroize::Zeroizing;
+
+use crate::ledger::storage::{
+    pcache_object_id, RawObjectState, SecureStorage, V5_OBJ_ANCHOR, V5_OBJ_CEREMONY_A,
+    V5_OBJ_CEREMONY_B, V5_OBJ_COLD_A, V5_OBJ_COLD_B, V5_OBJ_MANIFEST_A, V5_OBJ_MANIFEST_B,
+    V5_OBJ_SDIR_A, V5_OBJ_SDIR_B, V5_OBJ_SWM_A, V5_OBJ_SWM_B, V5_OBJ_VAULT_A, V5_OBJ_VAULT_B,
+};
+use crate::v25_state::{V25ProductionCeremony, V25_PCACHE_MAX_LEN};
+use crate::v5_store::{write_and_verify_raw, V5CleanSlateStore};
+use crate::v5_types::{sha256_bytes, ColdV5, SDirV5, VaultV5};
+
+impl V5CleanSlateStore {
+    /// Single-anchor atomic commit: writes ONLY changed inactive A/B objects + inactive `ManifestV5`
+    /// with read-back verification, then commits `AnchorV5` in one write, then updates RAM.
+    pub fn commit_snapshot<S: SecureStorage>(
+        &mut self,
+        storage: &mut S,
+        next_vault: Option<VaultV5>,
+        next_sdir: Option<SDirV5>,
+        next_swm: Option<SwmTableV5>,
+        next_cold: Option<ColdV5>,
+    ) -> Result<u64, TaError> {
+        self.require_operational()?;
+        let cur_manifest = self.manifest.ok_or(TaError::StorageError)?;
+        let init_id = cur_manifest.init_id;
+        let next_gen = cur_manifest.gen.checked_add(1).ok_or(TaError::StorageError)?;
+        let before_writes = storage.rpmb_write_counter();
+
+        let mut next_mask = cur_manifest.active_sides_mask | ACTIVE_SIDE_BOOT_SEAL_BIT;
+        let mut next_hashes = cur_manifest.hashes;
+
+        let staged_vault = if let Some(mut v) = next_vault {
+            v.gen = next_gen;
+            let raw = v.encode()?;
+            let to_b = !cur_manifest.active_side_is_b(ACTIVE_SIDE_VAULT_BIT);
+            write_and_verify_raw(storage, if to_b { V5_OBJ_VAULT_B } else { V5_OBJ_VAULT_A }, &raw)?;
+            next_mask ^= ACTIVE_SIDE_VAULT_BIT;
+            next_hashes.vault_hash = sha256_bytes(&raw);
+            Some(v)
+        } else {
+            None
+        };
+
+        let staged_sdir = if let Some(mut sd) = next_sdir {
+            sd.gen = next_gen;
+            let raw = sd.encode()?;
+            let to_b = !cur_manifest.active_side_is_b(ACTIVE_SIDE_SDIR_BIT);
+            write_and_verify_raw(storage, if to_b { V5_OBJ_SDIR_B } else { V5_OBJ_SDIR_A }, &raw)?;
+            next_mask ^= ACTIVE_SIDE_SDIR_BIT;
+            next_hashes.sdir_hash = sha256_bytes(&raw);
+            Some(sd)
+        } else {
+            None
+        };
+
+        let staged_swm = if let Some(mut sw) = next_swm {
+            sw.gen = next_gen;
+            if let Some(ref sd) = staged_sdir {
+                sw.directory_gen = sd.directory_gen;
+            }
+            let raw = sw.encode().ok_or(TaError::StorageError)?;
+            let to_b = !cur_manifest.active_side_is_b(ACTIVE_SIDE_SWM_BIT);
+            write_and_verify_raw(storage, if to_b { V5_OBJ_SWM_B } else { V5_OBJ_SWM_A }, &raw)?;
+            next_mask ^= ACTIVE_SIDE_SWM_BIT;
+            next_hashes.swm_hash = sha256_bytes(&raw);
+            Some(sw)
+        } else {
+            None
+        };
+
+        let staged_cold = if let Some(mut co) = next_cold {
+            co.gen = next_gen;
+            let raw = co.encode()?;
+            let to_b = !cur_manifest.active_side_is_b(ACTIVE_SIDE_COLD_BIT);
+            write_and_verify_raw(storage, if to_b { V5_OBJ_COLD_B } else { V5_OBJ_COLD_A }, &raw)?;
+            next_mask ^= ACTIVE_SIDE_COLD_BIT;
+            next_hashes.cold_hash = sha256_bytes(&raw);
+            Some(co)
+        } else {
+            None
+        };
+
+        let next_manifest = ManifestV5 {
+            gen: next_gen,
+            init_id,
+            active_sides_mask: next_mask,
+            hashes: next_hashes,
+        };
+        let manifest_raw = next_manifest.encode().map_err(|_| TaError::StorageError)?;
+        let next_manifest_b = !self.manifest_side_is_b;
+        write_and_verify_raw(
+            storage,
+            if next_manifest_b { V5_OBJ_MANIFEST_B } else { V5_OBJ_MANIFEST_A },
+            &manifest_raw,
+        )?;
+
+        let next_anchor = AnchorV5::active(next_gen, sha256_bytes(&manifest_raw))
+            .map_err(|_| TaError::StorageError)?;
+        let anchor_raw = next_anchor.encode().map_err(|_| TaError::StorageError)?;
+        write_and_verify_raw(storage, V5_OBJ_ANCHOR, &anchor_raw)?;
+
+        if let (Some(b), Some(a)) = (before_writes, storage.rpmb_write_counter()) {
+            self.last_batch_rpmb_write_delta = a.saturating_sub(b);
+        }
+        if let Some(v) = staged_vault {
+            self.vault = Some(v);
+            self.vault_hash = Some(next_hashes.vault_hash);
+        }
+        if let Some(sd) = staged_sdir {
+            self.sdir = Some(sd);
+            self.sdir_hash = Some(next_hashes.sdir_hash);
+        }
+        if let Some(sw) = staged_swm {
+            self.swm = Some(sw);
+            self.swm_hash = Some(next_hashes.swm_hash);
+        }
+        if let Some(co) = staged_cold {
+            self.cold = Some(co);
+            self.cold_hash = Some(next_hashes.cold_hash);
+        }
+        self.manifest = Some(next_manifest);
+        self.manifest_side_is_b = next_manifest_b;
+        self.anchor = Some(next_anchor);
+        self.classification = DiskClassification::P5 { init_id, gen: next_gen };
+        Ok(next_gen)
+    }
+
+    pub fn load_pcache<S: SecureStorage>(storage: &S, slot_id: u8) -> Result<Zeroizing<Vec<u8>>, TaError> {
+        let id = pcache_object_id(slot_id);
+        match storage.read_raw_object(&id) {
+            Ok(RawObjectState::Present(raw)) if !raw.is_empty() && raw.len() <= V25_PCACHE_MAX_LEN => {
+                Ok(Zeroizing::new(raw))
+            }
+            _ => Err(TaError::StorageError),
+        }
+    }
+
+    pub fn write_pcache<S: SecureStorage>(
+        storage: &mut S,
+        slot_id: u8,
+        cache: &[u8],
+    ) -> Result<(), TaError> {
+        if cache.is_empty() || cache.len() > V25_PCACHE_MAX_LEN {
+            return Err(TaError::CapacityExceeded);
+        }
+        let id = pcache_object_id(slot_id);
+        write_and_verify_raw(storage, &id, cache)
+    }
+
+    pub fn save_ceremony<S: SecureStorage>(
+        &mut self,
+        storage: &mut S,
+        mut ceremony: V25ProductionCeremony,
+    ) -> Result<(), TaError> {
+        ceremony.gen = self.ceremony.as_ref().map_or(1, |c| c.gen.saturating_add(1));
+        let raw = ceremony.encode()?;
+        let next_b = !self.ceremony_side_is_b;
+        let id = if next_b { V5_OBJ_CEREMONY_B } else { V5_OBJ_CEREMONY_A };
+        write_and_verify_raw(storage, id, &raw)?;
+        self.ceremony = Some(ceremony);
+        self.ceremony_side_is_b = next_b;
+        Ok(())
+    }
+
+    pub fn wipe_ceremony_both_sides<S: SecureStorage>(
+        &mut self,
+        storage: &mut S,
+        mut wiped: V25ProductionCeremony,
+    ) -> Result<(), TaError> {
+        wiped.gen = self.ceremony.as_ref().map_or(1, |c| c.gen.saturating_add(1));
+        let raw = wiped.encode()?;
+        write_and_verify_raw(storage, V5_OBJ_CEREMONY_A, &raw)?;
+        write_and_verify_raw(storage, V5_OBJ_CEREMONY_B, &raw)?;
+        self.ceremony = Some(wiped);
+        Ok(())
+    }
+
+    pub fn status_response(&self) -> StatusResponseV25 {
+        let mut slots = Vec::new();
+        if let (Some(sdir), Some(swm), Some(cold)) = (&self.sdir, &self.swm, &self.cold) {
+            for entry in &sdir.entries {
+                let dpa_strikes = cold.slot(entry.slot_id).map_or(0, |c| c.dpa_strikes);
+                let next_leaf = swm.slot(entry.slot_id).map_or(0, |(mode, st)| match mode {
+                    tz_v5::policy::Mode::Orbit => st.next,
+                    tz_v5::policy::Mode::Fixed => st.general,
+                });
+                let xmss_pk = entry
+                    .xmss_pk
+                    .and_then(|arr| LeanXmssV25PublicKey::try_from_slice(&arr).ok());
+                slots.push(ValidatorSlotSummaryV25 {
+                    slot_id: entry.slot_id,
+                    mode: entry.mode,
+                    role: entry.role,
+                    erc8517_account: entry.erc8517_account,
+                    xmss_pk,
+                    finalized: entry.xmss_finalized,
+                    tombstoned: entry.tombstoned,
+                    dpa_strikes,
+                    next_leaf,
+                });
+            }
+        }
+        let active_ceremony = self.ceremony.as_ref().map(|c| {
+            let xmss_pk = if c.promoted {
+                self.sdir
+                    .as_ref()
+                    .and_then(|sd| sd.entry(c.slot_u8()))
+                    .and_then(|e| e.xmss_pk)
+                    .map(LeanXmssV25PublicKey::from_bytes)
+            } else {
+                c.public_key()
+            };
+            CeremonyStatusV25 {
+                slot_id: c.slot_id,
+                next_chunk: c.next_chunk,
+                subchunk_count: c.next_subchunk,
+                chunk_count: c.next_chunk,
+                finalized: c.final_root.is_some(),
+                final_root: c.final_root,
+                xmss_pk,
+                promoted: c.promoted,
+            }
+        });
+        let telemetry = Some(TaTelemetryV25 {
+            resident_heap_bytes: 0,
+            peak_heap_bytes: 0,
+            peak_stack_bytes: 0,
+            last_batch_rpmb_write_delta: self.last_batch_rpmb_write_delta,
+        });
+        StatusResponseV25 {
+            boot_state: self.boot_state,
+            storage_fault: self.storage_fault,
+            init_id: self.init_id,
+            manifest_gen: self.manifest.map_or(0, |m| m.gen),
+            v25_admin_nonce: self.vault.as_ref().map_or(0, |v| v.admin_nonce),
+            admin_xmss_last_leaves: self
+                .vault
+                .as_ref()
+                .map_or_else(Vec::new, |v| v.admin_xmss_last_leaves.clone()),
+            active_slot_count: slots.len() as u8,
+            slots,
+            active_ceremony,
+            telemetry,
+        }
+    }
+}

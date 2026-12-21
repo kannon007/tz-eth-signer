@@ -37,7 +37,7 @@ impl fmt::Display for SlashingError {
 }
 
 /// Per-validator minimal EIP-3076 watermarks (`Option<u64>` distinguishes `None` from genesis `0`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BlsSlashingRecord {
     pub highest_block_slot: Option<u64>,
     pub highest_source_epoch: Option<u64>,
@@ -83,7 +83,7 @@ impl BlsSlashingRecord {
         source_epoch: u64,
         target_epoch: u64,
     ) -> Result<(), SlashingError> {
-        if source_epoch > target_epoch || (source_epoch == target_epoch && target_epoch > 0) {
+        if !crate::valid_vote(source_epoch, target_epoch) {
             return Err(SlashingError::InvalidSourceTargetOrder);
         }
         if let (Some(hs), Some(ht)) = (self.highest_source_epoch, self.highest_target_epoch) {
@@ -182,7 +182,7 @@ pub fn validate_and_merge_interchange(
 
         // 2. Attestation conflicts (source/target order, existing watermarks, double & surround votes).
         for a in &atts {
-            if a.source_epoch > a.target_epoch || (a.source_epoch == a.target_epoch && a.target_epoch > 0) {
+            if !crate::valid_vote(a.source_epoch, a.target_epoch) {
                 contains_slashable_data = true;
             }
             if let Some(ex) = existing {

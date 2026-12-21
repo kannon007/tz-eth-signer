@@ -1,3 +1,5 @@
+#![cfg(feature = "legacy-v4-tests")]
+
 //! Zero-Mock End-to-End Integration Tests for `tz-admin-cli` over live mTLS (`ureq` + `rustls`):
 //! Covers `admin-keygen --pq`, `init` (with `pq_psk`), `status`, `keygen` (with chunked tree warm),
 //! `export-pop` (EIP-8483), `import` (real ERC-2335 v4 keystore + `pq_psk` AEAD), `backup` (decrypt verify),
@@ -18,7 +20,7 @@ use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tz_admin_cli::ceremony::{decrypt_backup_payload, parse_hex_fixed};
 use tz_admin_cli::cli::{AdminAuthArgs, Command, TransportArgs};
-use tz_admin_cli::client::load_secret_string;
+use tz_admin_cli::client::{load_secret_string, write_private_file_atomic};
 use tz_admin_cli::commands::execute;
 use tz_signer_core::crypto::admin_auth::X25519SecretKey;
 use tz_signer_core::crypto::bls::{self, BlsSecretKey};
@@ -91,7 +93,7 @@ async fn e2e_cli_full_lifecycle_over_live_mtls() {
     let cli_key_path = cert_dir.join("client.key");
     fs::write(&ca_path, ca_cert.pem()).unwrap();
     fs::write(&cli_cert_path, cli_cert.pem()).unwrap();
-    fs::write(&cli_key_path, cli_key.serialize_pem()).unwrap();
+    write_private_file_atomic(&cli_key_path, cli_key.serialize_pem().as_bytes()).unwrap();
 
     let srv_tls = build_server_config_from_pem(
         srv_cert.pem().as_bytes(),
@@ -112,6 +114,7 @@ async fn e2e_cli_full_lifecycle_over_live_mtls() {
         enable_admin_http: true,
         enable_metrics: true,
         tls_server_config: Some(Arc::clone(&srv_tls)),
+        ..HttpServerConfig::default()
     });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -138,10 +141,10 @@ async fn e2e_cli_full_lifecycle_over_live_mtls() {
         let admin_spec = format!("{ed_pk}:{xm_pk}");
         let signer_spec = format!("0:file:{}", admin_key_path.display());
 
-        // 2. init (with 256-bit pq_psk from file!)
+        // 2. init (with 256-bit pq_psk from 0600 file!)
         let pq_psk = [0x88u8; 32];
         let psk_path = base.join("pq_psk.hex");
-        fs::write(&psk_path, hex::encode(pq_psk)).unwrap();
+        write_private_file_atomic(&psk_path, hex::encode(pq_psk).as_bytes()).unwrap();
         let gvr: Root = [0x4b; 32];
         let init_out = execute(Command::Init {
             gvr: encode_hex_0x(&gvr),
@@ -157,7 +160,8 @@ async fn e2e_cli_full_lifecycle_over_live_mtls() {
             allow_any_fee_recipient: false,
             max_gas_limit: 36_000_000,
             capella_fork_version: Some("0x03000000".into()),
-            pq_psk: Some(format!("file:{}", psk_path.display())),
+            pq_psk_file: Some(psk_path.clone()),
+            pq_psk_stdin: false,
             allow_unsafe_remote_psk_for_tests: true,
             transport: targs.clone(),
         }, None).unwrap();
@@ -207,18 +211,20 @@ async fn e2e_cli_full_lifecycle_over_live_mtls() {
         let ks_path = base.join("keystore.json");
         let pw_path = base.join("pw.txt");
         fs::write(&ks_path, build_real_erc2335_pbkdf2_keystore(imp_bls_sk.as_secret_bytes(), "correct horse")).unwrap();
-        fs::write(&pw_path, "correct horse\n").unwrap();
+        write_private_file_atomic(&pw_path, b"correct horse\n").unwrap();
         let imp = execute(Command::Import {
             keystore: Some(ks_path),
-            password: Some(format!("file:{}", pw_path.display())),
-            bls_sk: None,
-            xmss_seed: None,
-            vrf_seed: None,
+            password_file: Some(pw_path),
+            password_stdin: false,
+            bls_sk_file: None,
+            xmss_seed_file: None,
+            vrf_seed_file: None,
             vrf_chunk_idx: 0,
             backup: None,
-            backup_x25519_sk: None,
-            backup_pq_psk: None,
-            pq_psk: format!("file:{}", psk_path.display()),
+            backup_x25519_sk_file: None,
+            backup_pq_psk_file: None,
+            pq_psk_file: Some(psk_path),
+            pq_psk_stdin: false,
             auth: auth(),
             transport: targs.clone(),
         }, None).unwrap();

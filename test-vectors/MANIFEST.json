@@ -319,6 +319,42 @@
       "commit": "be307c948f28897adb8f25afcc253c2c909de35d",
       "url": "https://raw.githubusercontent.com/ethereum/ercs/be307c948f28897adb8f25afcc253c2c909de35d/ERCS/erc-2335.md",
       "sha256": "c2eb0c9d06c403d73885299b33ae040fba1b71b5d8797ab3f6eac312ac216097"
+    },
+    "lean_xmss": {
+      "repo": "leanEthereum/leanVM",
+      "tag": "bindings-v0.26.0",
+      "commit": "5693a0f899bf77f02e59c567e88c8ac22302555a",
+      "spec_repo": "ethereum/lean-xmss",
+      "spec_commit": "3b90ffe0b12ca3686240cb4024d1c30a3e7bc345",
+      "spec_pr": "#68 (pruning-160)",
+      "local_dir": "test-vectors/lean_xmss",
+      "files": {
+        "spec.hex": {
+          "sha256": "4be51e81e19ad08fc8d1105c06921418456f39d65c0918e9c073ee11908fdc61",
+          "bytes": 5142,
+          "provenance": "leanEthereum/leanVM@bindings-v0.26.0 (5693a0f899bf77f02e59c567e88c8ac22302555a) / ethereum/lean-xmss@3b90ffe0b12ca3686240cb4024d1c30a3e7bc345 formal/Tests/Spec.lean (b = 0, 1, 2)"
+        },
+        "known_answer.hex": {
+          "sha256": "e57c718dd95c1a9347ee2af0040235b2b753579e64a41ebff8371f9061298c1f",
+          "bytes": 4612,
+          "provenance": "leanEthereum/leanVM@bindings-v0.26.0 (5693a0f899bf77f02e59c567e88c8ac22302555a) crates/lean_xmss/tests/lean_xmss/known_answer.hex"
+        },
+        "known_answer_rejects.hex": {
+          "sha256": "87c4478f6e15489552b0bb8572aa318d7eeea1cc97d29babc287fd6cefd427f5",
+          "bytes": 51754,
+          "provenance": "leanEthereum/leanVM@bindings-v0.26.0 (5693a0f899bf77f02e59c567e88c8ac22302555a) crates/lean_xmss/tests/lean_xmss/known_answer_rejects.hex"
+        },
+        "reference.hex": {
+          "sha256": "2187b58496826a9d6e3e89cbbed3791c1dc9f34fdf67d55795e48538e10fb52d",
+          "bytes": 57948,
+          "provenance": "leanEthereum/leanVM@bindings-v0.26.0 (5693a0f899bf77f02e59c567e88c8ac22302555a) / ethereum/lean-xmss@3b90ffe0b12ca3686240cb4024d1c30a3e7bc345 evm/test/LeanXmss.t.sol"
+        },
+        "v25_pruned_registration.txt": {
+          "sha256": "bdea60c87e9150db0def27a15dc7f8690fa07ce8fce52fdec5785d64cda52910",
+          "bytes": 4712,
+          "provenance": "Relocated from tools/v25-host-vector/vectors/v25_pruned_registration.txt (seed [0x19; 32], b = 1, leaf 0, message [0x42; 40])"
+        }
+      }
     }
   }
 }

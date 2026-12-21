@@ -1,0 +1,308 @@
+name: V5 Clean-Slate CI & Hygiene Gate
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+env:
+  RUSTFLAGS: "-D warnings"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows-audit-and-gate:
+    name: Windows Audit & Gate Scripts (v5_audit.ps1 + v5_gate.ps1)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust 1.96.0
+        run: |
+          rustup toolchain install 1.96.0 --profile minimal
+          rustup default 1.96.0
+          rustc +1.96.0 --version
+
+      - name: Run scripts/v5_audit.ps1
+        run: pwsh -NoProfile -File ./scripts/v5_audit.ps1
+
+      - name: Run scripts/v5_gate.ps1
+        run: pwsh -NoProfile -File ./scripts/v5_gate.ps1
+
+  linux-hygiene-and-scripts:
+    name: Linux Hygiene, Zero-Secret Scan, Vectors & Shell Scripts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify git diff whitespace cleanliness
+        run: git diff --check
+
+      - name: Verify leanXMSS v0.26.0 test-vector MANIFEST integrity
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, pathlib, sys
+          manifest = json.loads(pathlib.Path("test-vectors/MANIFEST.json").read_text(encoding="utf-8"))
+          xmss = manifest["sources"]["lean_xmss"]
+          base = pathlib.Path(xmss["local_dir"])
+          for name, meta in xmss["files"].items():
+              p = base / name
+              if not p.is_file():
+                  sys.exit(f"Missing vector file: {p}")
+              data = p.read_bytes()
+              if len(data) != meta["bytes"]:
+                  sys.exit(f"Size mismatch for {p}: {len(data)} != {meta['bytes']}")
+              digest = hashlib.sha256(data).hexdigest()
+              if digest != meta["sha256"]:
+                  sys.exit(f"SHA-256 mismatch for {p}: {digest} != {meta['sha256']}")
+          print(f"Verified {len(xmss['files'])} lean_xmss vectors against MANIFEST.json")
+          PY
+
+      - name: Verify Rust hygiene (<=450 LOC, zero dead_code/ignore/plaintext-secret-flags/unwrap_or(1))
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, sys
+
+          root = pathlib.Path(".")
+          for removed in ("offline-v5", "tools"):
+              if (root / removed).exists():
+                  sys.exit(f"Removed directory must not exist: {removed}")
+
+          rs_files = sorted(
+              p for base in ("crates", "optee")
+              for p in (root / base).rglob("*.rs")
+              if "target" not in p.parts and "vendor" not in p.parts
+          )
+          max_lines = (0, "")
+          violations = []
+          for p in rs_files:
+              text = p.read_text(encoding="utf-8")
+              lines = text.splitlines()
+              if len(lines) > max_lines[0]:
+                  max_lines = (len(lines), str(p))
+              if len(lines) > 450:
+                  violations.append(f"Line budget exceeded ({len(lines)} > 450): {p}")
+              if "src" in p.parts and re.search(r"#!?\[allow\(dead_code\)\]", text):
+                  violations.append(f"Forbidden allow(dead_code) in src: {p}")
+              if re.search(r"#\[ignore\b", text):
+                  violations.append(f"Forbidden #[ignore] in: {p}")
+              for banned in (
+                  "V25Registry",
+                  "offline-v5",
+                  "v5_isolated_qemu",
+                  "QEMU_V5_ONLY",
+                  "compute_payload_signing_root_v25",
+              ):
+                  if banned in text:
+                      violations.append(f"Banned symbol '{banned}' found in: {p}")
+
+          for wire_f in (
+              "crates/tz-signer-wire/src/pq_v25.rs",
+              "crates/tz-signer-wire/src/pq_v25_ext.rs",
+              "crates/tz-signer-wire/src/admin_auth_v25.rs",
+          ):
+              txt = (root / wire_f).read_text(encoding="utf-8")
+              if "assert_eq!" in txt:
+                  violations.append(f"Forbidden assert_eq! in panic-free wire file: {wire_f}")
+
+          for cli_f in sorted((root / "crates/tz-admin-cli/src").rglob("*.rs")):
+              txt = cli_f.read_text(encoding="utf-8")
+              if "unwrap_or(1)" in txt:
+                  violations.append(f"Forbidden unwrap_or(1) nonce fallback in: {cli_f}")
+
+          cli_rs = (root / "crates/tz-admin-cli/src/cli.rs").read_text(encoding="utf-8")
+          for pat in (
+              r"(?m)\b(?:pq_psk|password|bls_sk|xmss_seed|vrf_seed|backup_x25519_sk|backup_pq_psk)\s*:",
+              r'long\s*=\s*"(?:pq-psk|password|bls-sk|xmss-seed|vrf-seed|backup-x25519-sk|backup-pq-psk)"',
+              r"--(?:pq-psk|password|bls-sk|xmss-seed|vrf-seed|backup-x25519-sk|backup-pq-psk)(?![A-Za-z0-9_-])",
+          ):
+              m = re.search(pat, cli_rs)
+              if m:
+                  violations.append(f"Forbidden plaintext secret CLI flag in cli.rs: {m.group(0)}")
+
+          tz_v5_lib = (root / "crates/tz-v5/src/lib.rs").read_text(encoding="utf-8")
+          if not re.search(r"pub const fn production_pq_enabled\(\) -> bool \{\s*false\s*\}", tz_v5_lib):
+              violations.append("tz_v5::production_pq_enabled() must return false")
+
+          build_sh = (root / "optee/scripts/build_ta_and_http.sh").read_text(encoding="utf-8")
+          if 'TA_FEATURES="${TA_FEATURES:-}"' not in build_sh:
+              violations.append('build_ta_and_http.sh must default TA_FEATURES="${TA_FEATURES:-}"')
+
+          if violations:
+              sys.exit("\n".join(violations))
+          print(f"Hygiene OK: {len(rs_files)} .rs files checked; max = {max_lines[0]} lines ({max_lines[1]})")
+          PY
+
+      - name: Portable zero-secret and zero-personal-path scan
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, subprocess, sys
+
+          pem_re = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")
+          token_res = [
+              ("SK_KEY", re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b")),
+              ("GITHUB_TOKEN", re.compile(r"\b(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b")),
+              ("SLACK_TOKEN", re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b")),
+              ("TG_BOT_TOKEN", re.compile(r"\b\d{8,10}:[A-Za-z0-9_-]{35}\b")),
+          ]
+          kv_re = re.compile(
+              r"(?i)\b(PRIVATE_KEY|SECRET_KEY|MNEMONIC|PASSWORD|PASSWD|SSH_PASS|AUTH_TOKEN|DB_PASS)\s*([:=])\s*(['\"]?)([^\s'\"\r\n]{6,})\3"
+          )
+          uri_auth_re = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://[^/\s:@'\"<>]*:)([^@\s/'\"<>]{4,})(@[A-Za-z0-9.-]+)")
+          path_res = [
+              ("WIN_USER_PATH", re.compile(r"[A-Za-z]:[/\\]" + "Users" + r"[/\\][A-Za-z0-9._-]+")),
+              ("WIN_WORK_PATH", re.compile(r"[A-Za-z]:[/\\]" + "my_work" + r"[/\\]")),
+              ("MAC_USER_PATH", re.compile(r"/" + "Users" + r"/[A-Za-z0-9._-]+/")),
+              ("LINUX_HOME_PATH", re.compile(r"/" + "home" + r"/[a-z_][a-z0-9_-]*/")),
+          ]
+          placeholders = {
+              "<redacted>", "redacted", "example", "changeme", "none", "null",
+              "<password>", "your_password", "xxx", "******", "sk_bytes,",
+          }
+          skip_ext = {".png", ".jpg", ".jpeg", ".gif", ".ico", ".pdf", ".bin", ".ta", ".tar", ".gz", ".zip", ".ssz"}
+          # Official upstream ERC-2335 specification vector file contains the RFC example password.
+          skip_kv_files = {"test-vectors/eip2335/erc-2335.md"}
+
+          tracked = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
+          findings = []
+          for rel in tracked:
+              p = pathlib.Path(rel)
+              if not p.is_file() or p.suffix.lower() in skip_ext:
+                  continue
+              text = p.read_text(encoding="utf-8", errors="ignore")
+              for lineno, line in enumerate(text.splitlines(), start=1):
+                  if pem_re.search(line):
+                      findings.append(f"{rel}:{lineno}: PEM private key marker")
+                  for name, pat in token_res:
+                      if pat.search(line):
+                          findings.append(f"{rel}:{lineno}: {name}")
+                  if rel not in skip_kv_files:
+                      m = kv_re.search(line)
+                      if m:
+                          val = m.group(4)
+                          is_rust_type = p.suffix == ".rs" and m.group(2) == ":" and (
+                              val.startswith(("Zeroizing<", "Option<", "String", "&str", "[u8", "Vec<"))
+                              or re.fullmatch(r"[a-z_][a-z0-9_]*,?", val)
+                          )
+                          if not is_rust_type and val.lower() not in placeholders:
+                              findings.append(f"{rel}:{lineno}: Plaintext {m.group(1)} assignment")
+                  m_uri = uri_auth_re.search(line)
+                  if m_uri and m_uri.group(2).lower() not in placeholders:
+                      findings.append(f"{rel}:{lineno}: Plaintext URI password")
+                  for name, pat in path_res:
+                      if pat.search(line):
+                          findings.append(f"{rel}:{lineno}: Personal path ({name})")
+
+          if findings:
+              sys.exit("Zero-secret/path scan FAILED:\n" + "\n".join(findings))
+          print(f"Zero-secret & zero-personal-path scan PASSED ({len(tracked)} tracked files checked).")
+          PY
+
+      - name: Run V5 ceremony supervisor shell tests
+        run: bash ./optee/scripts/test_run_v25_ceremony_supervisor.sh
+
+      - name: Run isolated QEMU acceptance dry-run
+        run: bash ./optee/scripts/verify_v5_p0_qemu.sh --dry-run --isolated-rpmb /tmp/tz-v5-ci-dryrun/rpmb_state.bin --allow-reset-isolated
+
+  linux-g1-and-build-matrix:
+    name: Linux G1 Isolation, All-Targets & no_std Checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust 1.96.0
+        run: |
+          rustup toolchain install 1.96.0 --profile minimal
+          rustup default 1.96.0
+          rustc +1.96.0 --version
+
+      - name: Verify G1 dependency-tree isolation across all manifests
+        run: |
+          set -euo pipefail
+          for pkg in tz-signer-core tz-signer-wire tz-signer-http tz-admin-cli; do
+            tree=$(cargo +1.96.0 tree -p "$pkg" -e normal)
+            if echo "$tree" | grep -Eq 'tz-v5|lean_xmss_v25|keccak256_v25|test-utils'; then
+              echo "G1 violation in default $pkg tree" >&2
+              exit 1
+            fi
+          done
+
+          ta_def=$(cargo +1.96.0 tree --manifest-path crates/tz-signer-ta/Cargo.toml -e normal,features)
+          if echo "$ta_def" | grep -Eq 'tz-v5|lean_xmss_v25|keccak256_v25|tokio|serde_json|axum|rayon|test-utils|feature "std"'; then
+            echo "G1 violation in default tz-signer-ta tree" >&2
+            exit 1
+          fi
+
+          for feat in "experimental-suites" "experimental-suites,v25-dev-unlocked"; do
+            ta_exp=$(cargo +1.96.0 tree --manifest-path crates/tz-signer-ta/Cargo.toml --features "$feat" -e normal,features)
+            for req in tz-v5 lean_xmss_v25 keccak256_v25; do
+              echo "$ta_exp" | grep -q "$req" || { echo "Missing $req in ta ($feat)" >&2; exit 1; }
+            done
+            if echo "$ta_exp" | grep -Eq 'tokio|serde_json|axum|rayon|test-utils|feature "std"'; then
+              echo "Forbidden host/std dep in ta ($feat)" >&2
+              exit 1
+            fi
+          done
+
+          qemu_def=$(cargo +1.96.0 tree --manifest-path optee/qemu-harness/Cargo.toml -e normal)
+          if echo "$qemu_def" | grep -Eq 'tz-v5|lean_xmss_v25|keccak256_v25'; then
+            echo "G1 violation in default qemu-harness tree" >&2
+            exit 1
+          fi
+          echo "G1 isolation verified across all 8 manifest trees."
+
+      - name: Verify --workspace --all-targets and #![no_std] across all 3 feature profiles
+        run: |
+          cargo +1.96.0 check --workspace --all-targets --locked
+          cargo +1.96.0 check --workspace --all-targets --locked --features experimental-suites
+          cargo +1.96.0 check -p tz-signer-core -p tz-signer-http -p tz-admin-cli -p tz-signer-tests --all-targets --locked --features experimental-suites,v25-dev-unlocked
+          cargo +1.96.0 check --manifest-path crates/keccak256_v25/Cargo.toml --no-default-features
+          cargo +1.96.0 check --manifest-path crates/lean_xmss_v25/Cargo.toml --no-default-features
+          cargo +1.96.0 check --manifest-path crates/tz-v5/Cargo.toml --no-default-features
+          cargo +1.96.0 check --manifest-path crates/tz-v5/Cargo.toml --no-default-features --features experimental-suites
+          cargo +1.96.0 check -p tz-signer-wire --no-default-features
+          cargo +1.96.0 check -p tz-signer-wire --no-default-features --features experimental-suites
+          cargo +1.96.0 check -p tz-signer-core --no-default-features
+          cargo +1.96.0 check -p tz-signer-core --no-default-features --features experimental-suites
+          cargo +1.96.0 check -p tz-signer-core --no-default-features --features experimental-suites,v25-dev-unlocked
+
+  linux-full-test-matrix:
+    name: Linux Full Test Matrix (Default, Experimental, Dev-Unlocked)
+    runs-on: ubuntu-latest
+    needs: [linux-hygiene-and-scripts, linux-g1-and-build-matrix]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust 1.96.0
+        run: |
+          rustup toolchain install 1.96.0 --profile minimal
+          rustup default 1.96.0
+          rustc +1.96.0 --version
+
+      - name: Test standalone V5 crypto and policy crates
+        run: |
+          cargo +1.96.0 test --manifest-path crates/keccak256_v25/Cargo.toml
+          cargo +1.96.0 test --manifest-path crates/lean_xmss_v25/Cargo.toml
+          cargo +1.96.0 test --manifest-path crates/tz-v5/Cargo.toml
+          cargo +1.96.0 test --manifest-path crates/tz-v5/Cargo.toml --features experimental-suites
+
+      - name: Test workspace crates (default profile)
+        run: |
+          cargo +1.96.0 test --workspace --locked
+
+      - name: Test workspace crates (experimental-suites locked profile)
+        run: |
+          cargo +1.96.0 test -p tz-signer-wire --features experimental-suites
+          cargo +1.96.0 test -p tz-signer-core --features experimental-suites
+          cargo +1.96.0 test -p tz-signer-http --features experimental-suites
+          cargo +1.96.0 test -p tz-admin-cli --features experimental-suites
+          cargo +1.96.0 test -p tz-signer-tests --features experimental-suites
+
+      - name: Test workspace crates (experimental-suites,v25-dev-unlocked profile)
+        run: |
+          cargo +1.96.0 test -p tz-signer-core --features experimental-suites,v25-dev-unlocked
+          cargo +1.96.0 test -p tz-signer-http --features experimental-suites,v25-dev-unlocked
+          cargo +1.96.0 test -p tz-admin-cli --features experimental-suites,v25-dev-unlocked
+          cargo +1.96.0 test -p tz-signer-tests --features experimental-suites,v25-dev-unlocked

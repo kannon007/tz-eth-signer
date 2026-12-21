@@ -7,6 +7,9 @@ repository.workspace = true
 description = "V4 Normal World Web3Signer + Post-Quantum leanXMSS/VRF mTLS HTTP/1.1+HTTP/2 daemon with flat 2 MiB witness cache and rayon striped grinding"
 
 [features]
+experimental-suites = ["tz-signer-core/experimental-suites"]
+v25-dev-unlocked = ["experimental-suites", "tz-signer-core/v25-dev-unlocked"]
+legacy-v4-tests = []
 default = []
 optee = ["dep:optee-teec"]
 
