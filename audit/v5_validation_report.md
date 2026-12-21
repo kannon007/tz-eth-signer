@@ -1,11 +1,11 @@
 # V5 Clean-Slate Post-Remediation Build, Host Gate & Live QEMU OP-TEE Validation Report
 
-- **Repository**: `arm-tz-eth-signer-v5` (branch `feat/v5-clean-slate`, baseline `4d4047d`, Commits 1–8 `79f0fc5..e7c0dba` + Review Remediation & Closure Commits 9–11)
+- **Repository**: `tz-eth-signer` (`v0.5.0-rc.1` Pre-Release; V5 Clean-Slate stack above `4d4047d`)
 - **Validation Date**: `2026-12-21`
 - **Upstream Pin**: `leanEthereum/leanVM` tag `bindings-v0.26.0` (`5693a0f899bf77f02e59c567e88c8ac22302555a`) / `ethereum/lean-xmss` (`3b90ffe0b12ca3686240cb4024d1c30a3e7bc345`, PR `#68` `pruning-160`)
-- **Host Toolchain**: `rustc 1.96.0` on Windows PowerShell `5.1` (`RUSTFLAGS="-D warnings"`)
-- **WSL / Docker Environment**: WSL Ubuntu + Docker image `arm-tz-eth-signer-optee:latest` (OP-TEE `4.11.0`, `CFG_RPMB_FS=y`, `CFG_REE_FS=n`) — executed directly from WSL repo mount with pure LF scripts (zero `/tmp` copy, zero external `leanVM` checkout)
-- **Isolation Guarantee**: All QEMU acceptance runs (`CONTAINER_NAME=arm-tz-v5-accept`, `WORK_ROOT=/tmp/tz-v5-accept`) and 4-artifact Docker builds (`/tmp/tz-v5-prod-build`) used isolated scratch directories cleaned up after checksum capture. Production container `arm-tz-signer-qemu`, `$HOME/.cache/arm-tz-optee/out-v4`, and `$HOME/.cache/arm-tz-optee/rpmb_hw_v4/rpmb_state.bin` (`1,048,628` B, SHA-256 `9ebab3fa5630f6c4d8d44a141027594f7929701eeba42002a619176a5231105d`) were verified 100% unchanged BEFORE vs AFTER.
+- **Host Toolchain**: `rustc 1.96.0` on Windows PowerShell `5.1` (`RUSTFLAGS="-D warnings"`) and GitHub Actions (`windows-latest` + `ubuntu-latest`)
+- **Containerized Cross-Build / QEMU Environment**: Docker image `arm-tz-eth-signer-optee:latest` (OP-TEE `4.11.0`, `CFG_RPMB_FS=y`, `CFG_REE_FS=n`) — executed directly from repo mount with pure LF scripts (zero `/tmp` source copy, zero external `leanVM` checkout)
+- **Isolation Guarantee**: All QEMU acceptance runs (`CONTAINER_NAME=arm-tz-v5-accept`, `WORK_ROOT=/tmp/tz-v5-accept`) and consecutive dual 4-artifact Docker builds (`/tmp/tz-v5-rc1-build-1`, `/tmp/tz-v5-rc1-build-2`) used isolated scratch directories completely removed after checksum verification, with zero modification to existing deployment artifacts or persistent RPMB state.
 
 ---
 
@@ -35,7 +35,7 @@
 | 2 | **Expanded V5 Host Gate** | Windows PS 5.1 (`RUSTFLAGS=-D warnings`) | `powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/v5_gate.ps1` | `0` | **PASS** | `0` warnings; `--workspace --all-targets --locked` clean across all 3 feature profiles (`default`, `experimental-suites`, `experimental-suites,v25-dev-unlocked`); all non-vendored `.rs` files `<= 450` lines; `0` `allow(dead_code)` in `src/`; `0` `#[ignore]`; `0` personal paths; full `#![no_std]` + unit/integration tests pass. |
 | 3 | **Supervisor Shell Suite & Dry-Run** | Direct WSL Ubuntu (pure LF via `.gitattributes`, zero `/tmp` copy) | `bash ./optee/scripts/test_run_v25_ceremony_supervisor.sh` + `verify_v5_p0_qemu.sh --dry-run` | `0` | **PASS** | `11 / 11` supervisor tests passed; `--dry-run` verified directly on repo mount. |
 | 4 | **Live 3-Phase Isolated QEMU ARMv8 OP-TEE V5 Acceptance** | Direct WSL Ubuntu + Docker + QEMU ARMv8 OP-TEE `4.11.0` (`CFG_RPMB_FS=y`, `CFG_REE_FS=n`) | `CONTAINER_NAME=arm-tz-v5-accept WORK_ROOT=/tmp/tz-v5-accept bash ./optee/scripts/verify_v5_p0_qemu.sh --isolated-rpmb /tmp/tz-v5-accept/isolated-rpmb/rpmb_state.bin --allow-reset-isolated` | `0` | **PASS** | All phases (`1a`, `2a`, `3a`, `3b`, `3c`, `3d`, `1b`, `2b`) passed end-to-end (`4m32s`), including live 3-strike DPA lockout -> `ValidatorLockedDpa` -> `ResetDpaLockout` -> verified XMSS sign (`"live_3strike_dpa_lockout_and_reset_recovery_verified": true`), zero TA/core backdoors, two cold reboots (`write_counter=56 -> 517 -> 604`). |
-| 5 | **Isolated 4-Artifact Default Production Cross-Build** | Direct WSL Ubuntu + Docker (`TA_FEATURES=""`, zero external `leanVM`) | `OUT_DIR=/tmp/tz-v5-prod-build/out TA_FEATURES="" BUILD_HARNESS=1 TA_ONLY=0 bash ./optee/scripts/run_build_in_docker.sh` | `0` | **PASS** | All 4 AArch64 release artifacts compiled cleanly (`2m59s`, `0` warnings) without any external `$HOME/.cache/arm-tz-optee/leanVM` checkout; `/tmp/tz-v5-prod-build` removed after checksum capture. |
+| 5 | **Dual Isolated 4-Artifact Default Production Cross-Build (`0.5.0-rc.1`)** | Linux/WSL + Docker (`TA_FEATURES=""`, zero external `leanVM`) | `OUT_DIR=/tmp/tz-v5-rc1-build-{1,2}/out BUILD_DIR=/tmp/tz-v5-rc1-build-{1,2}/build TA_FEATURES="" BUILD_HARNESS=1 TA_ONLY=0 bash ./optee/scripts/run_build_in_docker.sh` | `0` | **PASS** | Two consecutive clean AArch64 release builds compiled with `0` warnings and verified 100% byte-for-byte deterministic across `tz-qemu-harness`, `tz-signer-http`, `tz-admin-cli`, and `.ta` SHDR/ELF/nosig digests (`diff_bytes_outside_sig=0`); both `/tmp/tz-v5-rc1-build-{1,2}` removed after capture. |
 | 6 | **CI & Security Audit** | `.github/workflows/v5-ci.yml` + `secret_audit.py` + `git diff --check` | Windows (`pwsh` `v5_audit.ps1` + `v5_gate.ps1`) + Linux (G1 + `--all-targets` x3 + tests + supervisor + dry-run + portable zero-secret/path scan) | `0` (`diff`/CI scan) | **PASS (0 real secrets)** | `git diff --check 4d4047d..HEAD` exit `0`; `secret_audit.py` reports **`0` hits** across all files changed in `4d4047d..HEAD`; `secret_audit.py` raw repo-wide scan exits `1` solely due to `4` pre-existing untouched V4 baseline regex false positives (`crates/tz-admin-cli/src/eip2335.rs:25,139` and `test-vectors/eip2335/erc-2335.md:210,251`); the repo's self-contained portable CI scanner (`.github/workflows/v5-ci.yml`) reports **`0` hits** across all tracked files. |
 
 ---
@@ -96,22 +96,22 @@ Completing all `16,777,216` subchunks (`2^32` WOTS+C leaves) inside QEMU TCG tak
 
 ---
 
-## 5. Isolated 4-Artifact Default Production Cross-Build (`TA_FEATURES=""`, Zero External `leanVM`)
+## 5. Dual Isolated 4-Artifact Default Production Cross-Build (`v0.5.0-rc.1`, `TA_FEATURES=""`, Zero External `leanVM`)
 
-Reproducible 1-line command (executed directly from WSL repo mount inside `arm-tz-eth-signer-optee:latest`, requiring zero external `$HOME/.cache/arm-tz-optee/leanVM` checkout; `/tmp/tz-v5-prod-build` removed after checksum capture):
+Reproducible 1-line command (executed twice consecutively in clean isolated directories inside `arm-tz-eth-signer-optee:latest`, requiring zero external `leanVM` checkout; both temporary directories removed after byte-for-byte verification):
 
 ```bash
-OUT_DIR=/tmp/tz-v5-prod-build/out TA_FEATURES="" BUILD_HARNESS=1 TA_ONLY=0 bash ./optee/scripts/run_build_in_docker.sh
+OUT_DIR=/tmp/tz-v5-rc1-build/out BUILD_DIR=/tmp/tz-v5-rc1-build/work TA_FEATURES="" BUILD_HARNESS=1 TA_ONLY=0 bash ./optee/scripts/run_build_in_docker.sh
 ```
 
 | Artifact | Size (Bytes) | SHA-256 | Notes |
 |---|---:|---|---|
-| `ta/7a519e32-1220-49f0-a831-012209abcdef.ta` (deterministic SHDR `digest`) | `632,216` total (`631,632` ELF) | `3696fa5c8590a95372ea47fd760167861e086b2a1fbfa7d5a308ddc9b56ebd61` | **100% reproducible** `SHA-256(shdr[0..20] \|\| shdr_bootstrap_ta[564..584] \|\| elf[584..])` (`ta_features=<none>`, G1 zero V5/v25 deps) |
-| `ta/7a519e32-1220-49f0-a831-012209abcdef.ta` (deterministic stripped ELF payload) | `631,632` (`[584..632216)`) | `434bf51d085930de40c05c4298eaa4a0c91d873b1ca690ca1a5487ff0dc72bcd` | **100% reproducible** stripped AArch64 S-EL0 ELF payload (`ta_nosig_sha256` over `[0..52) \|\| [564..632216)` = `b5d8e87890ae089c2b27df3e7afae96e59f41628ab916994cdb24929d6103e1a`) |
-| `ta/7a519e32-1220-49f0-a831-012209abcdef.ta` (signed `.ta` sample) | `632,216` | `7f3cd6b58584dfe535b0fa0559c8ddf26df83ea9f44413e638539ef9b611aee5` *(per-sign randomized)* | Signed with OP-TEE `sign_encrypt.py` `TEE_ALG_RSASSA_PKCS1_PSS_MGF1_SHA256` (`0x70414930`, 32-byte random salt); only the `512`-byte RSA-4096 signature `[52..564)` varies across re-signs while all remaining `631,704` bytes are 100% byte-for-byte identical (`0` differing bytes outside `[52..564)` verified across consecutive independent builds). |
-| `bin/tz-qemu-harness` | `1,250,128` | `4234799a4bef179dd0c78ecbe60b21131a56d2b109b9523de04bea838f4a4111` | **100% reproducible** AArch64 direct `/dev/tee0` verifier |
-| `bin/tz-signer-http` | `5,190,032` | `4eb5895ad198e7b2b8525375dfb446ece070f5565d1986b1b899e9a65c9babbe` | **100% reproducible** AArch64 Normal World HTTP/mTLS daemon (`--features optee`) |
-| `bin/tz-admin-cli` | `3,610,720` | `38e83ef18a576b6c8d53eb08bba7a80b28253a35abb309b03a8c66a36efd0e18` | **100% reproducible** AArch64 standalone admin CLI (`--features optee`, `0600` `--*-file`/`--*-stdin` secrets) |
+| `ta/7a519e32-1220-49f0-a831-012209abcdef.ta` (deterministic SHDR `digest`) | `632,216` total (`631,632` ELF) | `2ad7be7eccb8ee4db0abe74c187fb0c2e02e5d16412a874232f7b50f2e8a1714` | **100% reproducible** `SHA-256(shdr[0..20] \|\| shdr_bootstrap_ta[564..584] \|\| elf[584..])` (`ta_version=1`, `ta_features=<none>`, G1 zero V5/v25 deps) |
+| `ta/7a519e32-1220-49f0-a831-012209abcdef.ta` (deterministic stripped ELF payload) | `631,632` (`[584..632216)`) | `6fccecaaf0e533e1034abae89dfcb8fa2958dc6b9d9356fce20b3bdaeb0cfabb` | **100% reproducible** stripped AArch64 S-EL0 ELF payload (`ta_nosig_sha256` over `[0..52) \|\| [564..632216)` = `f53dc2a88a7f1e16c00b00bb4ce9fd671d79257e4ac9a6679bbe78fdcb36e0d1`) |
+| `ta/7a519e32-1220-49f0-a831-012209abcdef.ta` (signed `.ta` samples) | `632,216` | Build 1: `b79a568a6e8d76c1d5a51b1051f01b148c9ee73a380732df5a8a52cae0f8f0ee`<br>Build 2: `c3642023d50d3ba233442605b8e7223d47fc4e1c3f2c2627c7414d17dd0ba646` | Signed with OP-TEE `sign_encrypt.py` `TEE_ALG_RSASSA_PKCS1_PSS_MGF1_SHA256` (`0x70414930`, 32-byte random salt); only the `512`-byte RSA-4096 signature `[52..564)` varies across re-signs while all remaining `631,704` bytes are 100% byte-for-byte identical (`diff_bytes_outside_sig=0` across Build 1 & Build 2). |
+| `bin/tz-qemu-harness` | `1,250,128` | `ab531b7696d49de65755fd452ea1bc29e7ddce76e9e75241e51231eccfc6c4f2` | **100% byte-for-byte reproducible** across Build 1 & Build 2 (`--features ""`) |
+| `bin/tz-signer-http` | `5,190,032` | `76ca60e102ef7bbf5dbb8a3919e880d80af1faba12f85d32d6f4c72457e66e6f` | **100% byte-for-byte reproducible** across Build 1 & Build 2 (`--features optee`) |
+| `bin/tz-admin-cli` | `3,610,720` | `173d1d242d50854e5b4eaef7e0d0af70c61feb974b75ebe97c9eedacab9d748d` | **100% byte-for-byte reproducible** across Build 1 & Build 2 (`--features optee`, `0600` `--*-file`/`--*-stdin` secrets) |
 
 Independent 1-line verification command to extract and cross-check the deterministic SHDR `digest`, stripped ELF payload SHA-256, and signature-stripped SHA-256 from any freshly signed `.ta`:
 
