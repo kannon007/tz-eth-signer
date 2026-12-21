@@ -59,6 +59,51 @@ function Get-Sha256Hex {
     }
 }
 
+function Assert-ThreadpoolOnlyUnderBlstNoThreads {
+    param([string]$Label, [string]$InverseTreeText)
+    if ($InverseTreeText -notmatch 'blst feature "no-threads"') {
+        throw "G1 TA inverse check failed in [$Label]: missing 'blst feature `"no-threads`"'"
+    }
+    $stack = New-Object System.Collections.Generic.List[object]
+    $directParents = New-Object System.Collections.Generic.HashSet[string]
+    $sawRoot = $false
+    foreach ($rawLine in ($InverseTreeText -split "`r?`n")) {
+        $line = $rawLine.Trim()
+        if ($line.Length -eq 0) { continue }
+        if ($line -notmatch '^(\d+)(.+)$') {
+            throw "G1 TA inverse check failed in [$Label]: unparseable line '$line'"
+        }
+        $depth = [int]$Matches[1]
+        $node = $Matches[2].Trim()
+        while ($stack.Count -gt 0 -and $stack[$stack.Count - 1].Depth -ge $depth) {
+            $stack.RemoveAt($stack.Count - 1)
+        }
+        $isTp = $node.StartsWith('threadpool ')
+        if ($depth -eq 0) {
+            if (-not $isTp) {
+                throw "G1 TA inverse check failed in [$Label]: unexpected root node '$node'"
+            }
+            $sawRoot = $true
+            $stack.Add([PSCustomObject]@{ Depth = $depth; IsTp = $true })
+        } elseif ($stack.Count -gt 0 -and $stack[$stack.Count - 1].IsTp) {
+            if ($isTp) {
+                $stack.Add([PSCustomObject]@{ Depth = $depth; IsTp = $true })
+            } else {
+                $crateName = ($node -split '\s+')[0]
+                [void]$directParents.Add($crateName)
+                $stack.Add([PSCustomObject]@{ Depth = $depth; IsTp = $false })
+            }
+        } else {
+            $stack.Add([PSCustomObject]@{ Depth = $depth; IsTp = $false })
+        }
+    }
+    $parents = @($directParents)
+    if (-not $sawRoot -or $parents.Count -ne 1 -or $parents[0] -ne 'blst') {
+        $joined = ($parents | Sort-Object) -join ', '
+        throw "G1 TA inverse check failed in [$Label]: expected unique direct parent 'blst', got [$joined]"
+    }
+}
+
 Write-Host '=== [1/5] Toolchain & workspace check ==='
 $rust = & rustc +1.96.0 --version
 Set-Content -Path (Join-Path $out 'rustc-version.txt') -Value $rust
@@ -68,31 +113,38 @@ Write-Host '=== [2/5] G1 dependency-tree isolation across all manifests ==='
 $defaultForbidden = @('\btz-v5\b', '\blean_xmss_v25\b', '\bkeccak256_v25\b', '\btest-utils\b')
 $taHostForbidden = @('\btokio\b', '\bserde_json\b', '\baxum\b', '\brayon\b', '\btest-utils\b', 'feature "std"')
 $expRequired = @('\btz-v5\b', '\blean_xmss_v25\b', '\bkeccak256_v25\b')
+$taTarget = 'aarch64-unknown-linux-gnu'
 
-$coreTree = Invoke-CargoCapture 'core-tree-default.txt' @('tree', '-p', 'tz-signer-core', '-e', 'normal')
+$coreTree = Invoke-CargoCapture 'core-tree-default.txt' @('tree', '-p', 'tz-signer-core', '-e', 'normal', '--locked')
 Assert-TreeAbsent 'core-tree-default' $coreTree $defaultForbidden
 
-$wireTree = Invoke-CargoCapture 'wire-tree-default.txt' @('tree', '-p', 'tz-signer-wire', '-e', 'normal')
+$wireTree = Invoke-CargoCapture 'wire-tree-default.txt' @('tree', '-p', 'tz-signer-wire', '-e', 'normal', '--locked')
 Assert-TreeAbsent 'wire-tree-default' $wireTree $defaultForbidden
 
-$httpTree = Invoke-CargoCapture 'http-tree-default.txt' @('tree', '-p', 'tz-signer-http', '-e', 'normal')
+$httpTree = Invoke-CargoCapture 'http-tree-default.txt' @('tree', '-p', 'tz-signer-http', '-e', 'normal', '--locked')
 Assert-TreeAbsent 'http-tree-default' $httpTree $defaultForbidden
 
-$cliTree = Invoke-CargoCapture 'cli-tree-default.txt' @('tree', '-p', 'tz-admin-cli', '-e', 'normal')
+$cliTree = Invoke-CargoCapture 'cli-tree-default.txt' @('tree', '-p', 'tz-admin-cli', '-e', 'normal', '--locked')
 Assert-TreeAbsent 'cli-tree-default' $cliTree $defaultForbidden
 
-$taDefaultTree = Invoke-CargoCapture 'ta-tree-default.txt' @('tree', '--manifest-path', 'crates/tz-signer-ta/Cargo.toml', '-e', 'normal,features')
+$taDefaultInv = Invoke-CargoCapture 'ta-tree-default-inv.txt' @('tree', '--manifest-path', 'crates/tz-signer-ta/Cargo.toml', '--target', $taTarget, '--locked', '-e', 'normal,features', '-i', 'threadpool', '--prefix', 'depth')
+Assert-ThreadpoolOnlyUnderBlstNoThreads 'ta-tree-default' $taDefaultInv
+$taDefaultTree = Invoke-CargoCapture 'ta-tree-default.txt' @('tree', '--manifest-path', 'crates/tz-signer-ta/Cargo.toml', '--target', $taTarget, '--locked', '-e', 'normal,features', '--prune', 'threadpool')
 Assert-TreeAbsent 'ta-tree-default' $taDefaultTree ($defaultForbidden + $taHostForbidden)
 
-$taExpTree = Invoke-CargoCapture 'ta-tree-exp.txt' @('tree', '--manifest-path', 'crates/tz-signer-ta/Cargo.toml', '--features', 'experimental-suites', '-e', 'normal,features')
+$taExpInv = Invoke-CargoCapture 'ta-tree-exp-inv.txt' @('tree', '--manifest-path', 'crates/tz-signer-ta/Cargo.toml', '--features', 'experimental-suites', '--target', $taTarget, '--locked', '-e', 'normal,features', '-i', 'threadpool', '--prefix', 'depth')
+Assert-ThreadpoolOnlyUnderBlstNoThreads 'ta-tree-exp' $taExpInv
+$taExpTree = Invoke-CargoCapture 'ta-tree-exp.txt' @('tree', '--manifest-path', 'crates/tz-signer-ta/Cargo.toml', '--features', 'experimental-suites', '--target', $taTarget, '--locked', '-e', 'normal,features', '--prune', 'threadpool')
 Assert-TreePresent 'ta-tree-exp' $taExpTree $expRequired
 Assert-TreeAbsent 'ta-tree-exp' $taExpTree $taHostForbidden
 
-$taDevTree = Invoke-CargoCapture 'ta-tree-dev.txt' @('tree', '--manifest-path', 'crates/tz-signer-ta/Cargo.toml', '--features', 'experimental-suites,v25-dev-unlocked', '-e', 'normal,features')
+$taDevInv = Invoke-CargoCapture 'ta-tree-dev-inv.txt' @('tree', '--manifest-path', 'crates/tz-signer-ta/Cargo.toml', '--features', 'experimental-suites,v25-dev-unlocked', '--target', $taTarget, '--locked', '-e', 'normal,features', '-i', 'threadpool', '--prefix', 'depth')
+Assert-ThreadpoolOnlyUnderBlstNoThreads 'ta-tree-dev' $taDevInv
+$taDevTree = Invoke-CargoCapture 'ta-tree-dev.txt' @('tree', '--manifest-path', 'crates/tz-signer-ta/Cargo.toml', '--features', 'experimental-suites,v25-dev-unlocked', '--target', $taTarget, '--locked', '-e', 'normal,features', '--prune', 'threadpool')
 Assert-TreePresent 'ta-tree-dev' $taDevTree $expRequired
 Assert-TreeAbsent 'ta-tree-dev' $taDevTree $taHostForbidden
 
-$qemuDefaultTree = Invoke-CargoCapture 'qemu-tree-default.txt' @('tree', '--manifest-path', 'optee/qemu-harness/Cargo.toml', '-e', 'normal')
+$qemuDefaultTree = Invoke-CargoCapture 'qemu-tree-default.txt' @('tree', '--manifest-path', 'optee/qemu-harness/Cargo.toml', '-e', 'normal', '--locked')
 Assert-TreeAbsent 'qemu-tree-default' $qemuDefaultTree @('\btz-v5\b', '\blean_xmss_v25\b', '\bkeccak256_v25\b')
 
 Write-Host '=== [3/5] Production PQ fail-closed gate & build default ==='
@@ -100,7 +152,7 @@ $tzV5Lib = Get-Content -LiteralPath (Join-Path $repoRoot 'crates\tz-v5\src\lib.r
 if ($tzV5Lib -notmatch 'pub const fn production_pq_enabled\(\) -> bool \{\s*false\s*\}') {
     throw 'tz_v5::production_pq_enabled() must return false'
 }
-[void](Invoke-CargoCapture 'tz-v5-gate-test.txt' @('test', '--manifest-path', 'crates/tz-v5/Cargo.toml', 'pq_gate_remains_closed'))
+[void](Invoke-CargoCapture 'tz-v5-gate-test.txt' @('test', '--manifest-path', 'crates/tz-v5/Cargo.toml', '--locked', 'pq_gate_remains_closed'))
 
 $buildSh = Get-Content -LiteralPath (Join-Path $repoRoot 'optee\scripts\build_ta_and_http.sh') -Raw
 if ($buildSh -notmatch 'TA_FEATURES="\$\{TA_FEATURES:-\}"') {
