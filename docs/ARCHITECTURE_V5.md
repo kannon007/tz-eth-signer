@@ -56,9 +56,9 @@ Normal World（`tz-signer-http`、`tz-admin-cli`）负责传输、P2-3 双层 `-
 **跨版本关闭集与实测 RPMB 写放大**　冷状态 `Cold_v5` 保存每槽规范化半开区间 `U_base`（`<= 16` 段）、`pending_pop`、`dpa_strikes`、`tombstoned` 与交接 `transfer_id`。签名热提交单次原子写入 `SWM_v5`（`4,105 B` = `17` 帧）+ `ManifestV5`（`208 B` = `1` 帧）+ `AnchorV5`（`48 B` = `1` 帧）= **实测 `19` 个 256 B RPMB 数据帧**（PQ `CMD_SIGN_V25` 与 BLS `CMD_SIGN_BATCH` 完全一致）。
 
 **实测 AArch64 OP-TEE S-EL0 内存占用**（Phase 3c 实机遥测，`12 MiB` 堆 / `256 KiB` 栈，`WOTS_LEAF_CHUNK = 8` 分块重构）：
-- `resident_heap_bytes`: **`10,224` B**（`9.98 KiB`，`< 0.09%` of `12 MiB`）
-- `peak_heap_bytes`: **`100,209` B**（`97.86 KiB`，`< 0.80%` of `12 MiB`）
-- `peak_stack_bytes`: **`44,192` B**（`43.16 KiB`，`16.9%` of `256 KiB`）
+- `resident_heap_bytes`: **`10,296` B**（`10.05 KiB`，`< 0.09%` of `12 MiB`）
+- `peak_heap_bytes`: **`100,281` B**（`97.93 KiB`，`< 0.80%` of `12 MiB`）
+- `peak_stack_bytes`: **`44,224` B**（`43.19 KiB`，`16.9%` of `256 KiB`）
 
 **签名事务**　单实例串行化管理与签名。整批在影子状态逐项校验与占位，先写非活动页并回读，再经 `ManifestV5` + 单对象 `AnchorV5` 原子提交，确认持久后才执行 WOTS+C 链签名并自验输出。提交前失败可重试原叶；提交后断电或丢应答永久烧叶；最新代损坏或回退立即硬停 `F3`，绝不回退旧页。
 
@@ -77,8 +77,8 @@ Normal World（`tz-signer-http`、`tz-admin-cli`）负责传输、P2-3 双层 `-
 ## 7　准入与反审清单（G1–G6 当前状态）
 
 - **G1 构建隔离 — PASS**：Rust `1.96.0` + `RUSTFLAGS=-D warnings`；`scripts/v5_audit.ps1`、`scripts/v5_gate.ps1` 与 `.github/workflows/v5-ci.yml` 校验全部 8 棵依赖树（默认产品与默认 TA/harness 零 V5/v25 依赖；实验 TA `#![no_std]` 无 host/std 依赖）；4 产物默认生产 AArch64 交叉编译通过。
-- **G2 密码互验与遥测 — PASS**：锁定 `bindings-v0.26.0` / `3b90ffe`，5 组向量 `MANIFEST.json` 校验通过，实机 S-EL0 实测 `10,224 B` 常驻堆、`100,209 B` 峰值堆、`44,192 B` 峰值栈（`< 64 KiB` 目标）、`19` 帧/批。
-- **G3 职责与治理 — PASS**：`Fixed`/`Orbit` 48 槽、BLS+PQ 共存共享水位、`ERC-8517`、`EIP-8483`（Validator 80 B / Builder 40 B）、2-of-3 混合 PQ 治理与 P2-3 双层 mTLS 均已通过主机及 QEMU 验收。
+- **G2 密码互验与遥测 — PASS**：锁定 `bindings-v0.26.0` / `3b90ffe`，5 组向量 `MANIFEST.json` 校验通过，实机 S-EL0 实测 `10,296 B` 常驻堆、`100,281 B` 峰值堆、`44,224 B` 峰值栈（`< 64 KiB` 目标）、`19` 帧/批。
+- **G3 职责与治理 — PASS**：`Fixed`/`Orbit` 48 槽、BLS+PQ 共存共享水位、`ERC-8517`、`EIP-8483`（Validator 80 B / Builder 40 B）、2-of-3 混合 PQ 治理、P2-3 双层 mTLS 与 QEMU Phase 3b 实机 3-strike DPA 锁死/重置恢复均已通过验收。
 - **G4 存储与断电 — PASS**：`BootSeal S1..S5`、双向 F4 互斥、`SwmTableV5` 4,105 B、双次真冷重启与 `V25ProductionCeremony` 断点续跑均已实证。
-- **G5 交接与撤权 — PASS**：`CMD_EIP8559_IMPORT_V25`、非冻结导出与 `--freeze-for-handover` 永久 `F3(RevokedTombstone)` 跨冷重启实机验收通过；`b=32` chunk-4095 尾部至 `PromoteProductionCeremony`、`upper_path` 签名、3 次 DPA 锁死/重置与 `u32::MAX` 末叶路径按无后门物理边界在同源 `SignerEngine`/HTTP/CLI 零 Mock 套件实证。
+- **G5 交接与撤权 — PASS**：`CMD_EIP8559_IMPORT_V25`、非冻结导出与 `--freeze-for-handover` 永久 `F3(RevokedTombstone)` 跨冷重启实机验收通过；`b=32` chunk-4095 尾部至 `PromoteProductionCeremony`、`upper_path` 签名与 `u32::MAX` 末叶路径按无后门物理边界在同源 `SignerEngine`/HTTP/CLI 零 Mock 套件实证。
 - **G6 发布门控 — 保持关闭**：待目标以太坊网络冻结分叉表、EIP-8483 合约字节码、最终 `leanXMSS` 参数套件及物理硬件实机/耐久独立复验后，方评估开放 `production_pq_enabled()`。

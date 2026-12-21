@@ -97,8 +97,10 @@ try {
 Write-Host '=== [2/5] Running scripts/v5_audit.ps1 ==='
 & (Join-Path $PSScriptRoot 'v5_audit.ps1')
 
-Write-Host '=== [3/5] Workspace & #![no_std] checks across all 3 feature profiles ==='
-Invoke-Cargo @('check', '--workspace', '--locked')
+Write-Host '=== [3/5] Workspace --all-targets & #![no_std] checks across all 3 feature profiles ==='
+Invoke-Cargo @('check', '--workspace', '--all-targets', '--locked')
+Invoke-Cargo @('check', '--workspace', '--all-targets', '--locked', '--features', 'experimental-suites')
+Invoke-Cargo @('check', '-p', 'tz-signer-core', '-p', 'tz-signer-http', '-p', 'tz-admin-cli', '-p', 'tz-signer-tests', '--all-targets', '--locked', '--features', 'experimental-suites,v25-dev-unlocked')
 Invoke-Cargo @('check', '--manifest-path', 'crates/keccak256_v25/Cargo.toml', '--no-default-features')
 Invoke-Cargo @('check', '--manifest-path', 'crates/lean_xmss_v25/Cargo.toml', '--no-default-features')
 Invoke-Cargo @('check', '--manifest-path', 'crates/tz-v5/Cargo.toml', '--no-default-features')

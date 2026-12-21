@@ -33,13 +33,13 @@ tz-admin-cli admin-keygen --out ./admin2.json --pq
 
 > **Admin XMSS Leaf Journal (`.xmss-journal.json` + `.xmss-journal.lock`)**: Whenever a hybrid PQ admin signs a `CMD_ADMIN` envelope, `tz-admin-cli` acquires an exclusive OS file lock on sibling `<keyfile>.xmss-journal.lock` (mode `0600`) around the entire read -> validate -> reserve -> atomic replace (`O_EXCL` + `fsync` + parent-dir `fsync`, mode `0600`) of `<keyfile>.xmss-journal.json` **before** computing the `leanXMSS` signature, advancing the leaf strictly monotonically via `max(journal.next_leaf, status.admin_xmss_last_leaves[idx] + 1)`. Because admin XMSS leaf indices are decoupled from `admin_nonce` and serialized via the OS lock, concurrent, failed, or retried ceremonies **never reuse a one-time WOTS+C leaf**. Never clone an `admin*.json` keyfile across two machines without preserving its `.xmss-journal.json` journal.
 
-3. **Generate Local 256-bit `pq_psk`** (stored offline with your admin ceremony backup; never pass raw secrets as CLI arguments — always use `env:VAR` or `file:/path`):
+3. **Generate Local 256-bit `pq_psk`** (stored offline with your admin ceremony backup; plaintext secret CLI flags are forbidden — always pass mode `0600` files via `--*-file` or pipe via `--*-stdin`):
 
 ```bash
 openssl rand -hex 32 > /run/secrets/tz_pq_psk && chmod 0600 /run/secrets/tz_pq_psk
 ```
 
-4. **Initialize Secure World Vault over Local `/dev/tee0`** (locks `genesis_validators_root`, `chain_id`, `network`, M-of-N admin quorum, `EpochLease`, and `pq_psk` permanently in `PrivateRpmb`; `tz-admin-cli init --pq-psk` refuses remote HTTP transport unless `--tee` is used):
+4. **Initialize Secure World Vault over Local `/dev/tee0`** (locks `genesis_validators_root`, `chain_id`, `network`, M-of-N admin quorum, `EpochLease`, and `pq_psk` permanently in `PrivateRpmb`; `tz-admin-cli init --pq-psk-file`/`--pq-psk-stdin` refuses remote HTTP transport unless `--tee` is used):
 
 ```bash
 tz-admin-cli init \
@@ -57,7 +57,7 @@ tz-admin-cli init \
   --fee-recipient 0xYourLockedFeeRecipientAddress \
   --max-gas-limit 36000000 \
   --capella-fork-version 0x03000000 \
-  --pq-psk file:/run/secrets/tz_pq_psk
+  --pq-psk-file /run/secrets/tz_pq_psk
 ```
 
 Verify the printed `admin_set_hash` and `import_x25519_pk` against the out-of-band Secure World **UART1** log line `[tz-signer-ta] CMD_INIT OK ...` before funding validators.
@@ -92,8 +92,8 @@ Supports both official ERC-2335 v4 KDFs (`pbkdf2` and `scrypt` with NFKD Unicode
 tz-admin-cli import \
   --tee \
   --keystore ./keystore-m_12381_3600_0_0_0.json \
-  --password file:/run/secrets/ks_pass \
-  --pq-psk file:/run/secrets/tz_pq_psk \
+  --password-file /run/secrets/ks_pass \
+  --pq-psk-file /run/secrets/tz_pq_psk \
   --signer 0:file:./admin0.json \
   --signer 1:file:./admin1.json
 ```
@@ -211,9 +211,9 @@ tz-admin-cli presigned-exit \
 tz-admin-cli import \
   --tee \
   --backup ./vault_backup.json \
-  --backup-x25519-sk file:/run/secrets/backup_x25519_sk \
-  --backup-pq-psk file:/run/secrets/old_tz_pq_psk \
-  --pq-psk file:/run/secrets/new_tz_pq_psk \
+  --backup-x25519-sk-file /run/secrets/backup_x25519_sk \
+  --backup-pq-psk-file /run/secrets/old_tz_pq_psk \
+  --pq-psk-file /run/secrets/new_tz_pq_psk \
   --signer 0:file:./admin0.json \
   --signer 1:file:./admin1.json
 ```

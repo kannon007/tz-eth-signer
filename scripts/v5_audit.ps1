@@ -139,13 +139,21 @@ foreach ($rel in $panicFreeWire) {
     }
 }
 
-$cliFiles = @(Get-ChildItem -Path (Join-Path $repoRoot 'crates\tz-admin-cli\src\commands_v25*.rs'))
-$cliFiles += Get-Item -LiteralPath (Join-Path $repoRoot 'crates\tz-admin-cli\src\v25_admin_signer.rs')
-foreach ($f in $cliFiles) {
+$cliSrcFiles = @(Get-ChildItem -Recurse -Include *.rs -Path (Join-Path $repoRoot 'crates\tz-admin-cli\src'))
+foreach ($f in $cliSrcFiles) {
     $raw = Get-Content -LiteralPath $f.FullName -Raw
     if ($raw -match 'unwrap_or\(1\)') {
         throw "Forbidden unwrap_or(1) nonce fallback found in $($f.FullName)"
     }
+}
+
+$cliRsPath = Join-Path $repoRoot 'crates\tz-admin-cli\src\cli.rs'
+$cliRsRaw = Get-Content -LiteralPath $cliRsPath -Raw
+$forbiddenSecretFields = '(?m)\b(pq_psk|password|bls_sk|xmss_seed|vrf_seed|backup_x25519_sk|backup_pq_psk)\s*:'
+$forbiddenSecretLong = 'long\s*=\s*"(pq-psk|password|bls-sk|xmss-seed|vrf-seed|backup-x25519-sk|backup-pq-psk)"'
+$forbiddenSecretFlags = '--(pq-psk|password|bls-sk|xmss-seed|vrf-seed|backup-x25519-sk|backup-pq-psk)(?![A-Za-z0-9_-])'
+if ($cliRsRaw -match $forbiddenSecretFields -or $cliRsRaw -match $forbiddenSecretLong -or $cliRsRaw -match $forbiddenSecretFlags) {
+    throw "Forbidden plaintext secret CLI flag detected in crates/tz-admin-cli/src/cli.rs ($($Matches[0]))"
 }
 
 Write-Host '=== [5/5] Test vector MANIFEST integrity & audit checksums ==='
@@ -182,4 +190,4 @@ $hashes = Get-ChildItem -LiteralPath $out -File |
     }
 $hashes | Format-Table -AutoSize | Out-String -Width 4096 | Set-Content -Path (Join-Path $out 'SHA256SUMS.txt')
 
-Write-Host "V5 audit PASSED: G1 isolation (8 trees), PQ fail-closed gate, 0 banned/panic/fallback hits, $vecCount/5 vectors verified. Scratch logs in $out"
+Write-Host "V5 audit PASSED: G1 isolation (8 trees), PQ fail-closed gate, 0 banned/panic/fallback/plaintext-secret-flag hits, $vecCount/5 vectors verified. Scratch logs in $out"

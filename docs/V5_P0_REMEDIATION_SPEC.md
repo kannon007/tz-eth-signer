@@ -12,7 +12,7 @@ This specification documents the converged V5 Clean-Slate wire protocol, cryptog
 |---|---|---|
 | **P0-1** | Host-injected `chunk_root` bypass in `CMD_FINALIZE_TREE_V25` | Removed `chunk_root` from `FinalizeTreeRequestV25`; TA computes subchunk/chunk roots internally from its sealed seed, enforces `next_subchunk == 0` on whole-chunk commit, and rolls back RAM on storage failure. |
 | **P0-2** | Four cryptographic bugs in `lean_xmss_v25` production Merkle derivation | Fixed level-8 subchunk root (zero surrogate contamination), global chunk offset in `fold_production_subchunk_roots`, levels `21..=32` in `fold_production_chunk_roots`, and `u32::MAX` chunk `4095` termination; synced to `bindings-v0.26.0` (`#68` `pruning-160`). |
-| **P0-3** | Subchunk/batch ceremony cannot finalize, never exposes `final_root`, no `2^32` signing path | Auto-finalizes on `(4095, 4095)` / chunk `4095`; exposes `final_root`, `xmss_pk`, `promoted` in `CeremonyStatusV25` & responses; adds `PromoteProductionCeremony` (power-loss idempotent seed wipe) + 22-node `upper_path` bounded-RAM signing (measured `100,209 B` peak S-EL0 heap, `44,192 B` peak stack). |
+| **P0-3** | Subchunk/batch ceremony cannot finalize, never exposes `final_root`, no `2^32` signing path | Auto-finalizes on `(4095, 4095)` / chunk `4095`; exposes `final_root`, `xmss_pk`, `promoted` in `CeremonyStatusV25` & responses; adds `PromoteProductionCeremony` (power-loss idempotent seed wipe) + 22-node `upper_path` bounded-RAM signing (measured `100,281 B` peak S-EL0 heap, `44,224 B` peak stack). |
 | **P0-4** | `CMD_SIGN_BATCH_V25` computes WOTS+C chains before leaf reservation & RPMB commit | Stages all checks & leaf reservation on cloned state, commits `SWM_v5` + `ManifestV5` + `AnchorV5` to RPMB BEFORE any WOTS+C signing, and self-verifies every signature. |
 | **P0-5** | `reserve_leaf` fails on `u32::MAX` after WOTS chains | Uses `u64` monotonic cursor (`0..=(1u64 << 32)`) and half-open `Closed` intervals in `tz-v5`, allowing `u32::MAX` to sign cleanly and rejecting subsequent leaves with `LeafReuseViolation`. |
 | **P0-6** | Unauthenticated `GenerateValidator` overwrites active validator state | `CMD_GENERATE_VALIDATOR_V25` requires M-of-N V5 `AdminCommandEnvelopeV25`, validates `slot_id < 48` & `log_lifetime in 0..=16 | 32` (`17..=31` -> `CapacityExceeded`), enforces `ERC-8517` path uniqueness, and rejects active-slot overwrite. |
@@ -28,7 +28,7 @@ This specification documents the converged V5 Clean-Slate wire protocol, cryptog
 
 ## 2. Wire Protocol & SMC Command Surface (`crates/tz-signer-wire`)
 
-All v25 wire types remain `#![no_std]`, panic-free (`0` `assert_eq!` or unchecked indexing in `pq_v25.rs`, `pq_v25_ext.rs`, `admin_auth_v25.rs`), strictly bounded against OOM deserialization amplification, and isolated behind `#[cfg(feature = "experimental-suites")]`.
+All v25 wire types remain `#![no_std]`, panic-free (`0` `assert_eq!` or unchecked indexing in `pq_v25.rs`, `pq_v25_ext.rs`, `admin_auth_v25.rs`), strictly bounded against OOM deserialization amplification (`codec.rs` `CountingSlice` + `BoundedPostcardDe` + bounded `vec_fixed_bytes` and `bounded.rs` zero upfront allocation, covered by `tests/codec_bounds_tests.rs`), and isolated behind `#[cfg(feature = "experimental-suites")]`.
 
 ### 2.1 Complete V5 SMC Command IDs (`0x0009..=0x0013`, 11 Commands)
 
@@ -59,9 +59,9 @@ All v25 wire types remain `#![no_std]`, panic-free (`0` `assert_eq!` or unchecke
 1. **Upstream Parity**: `lean_xmss_v25` & `keccak256_v25` track `leanEthereum/leanVM` `bindings-v0.26.0` (`5693a0f899bf77f02e59c567e88c8ac22302555a`) / `ethereum/lean-xmss` (`3b90ffe0b12ca3686240cb4024d1c30a3e7bc345`, `#68` `pruning-160`), with level-8 subchunk roots, global chunk-offset folding (`levels 8..20`), top-tree folding (`levels 21..=32`), and `u32::MAX` overflow-safe chunk `4095` termination.
 2. **Bounded-RAM `2^32` Signing (`WOTS_LEAF_CHUNK = 8`)**: Given `leaf_index` and 22-node `upper_path`, the TA regenerates the height-10 subtree (`1,024` leaves) in chunked passes, folds through `upper_path` against sealed `xmss_pk.root()`, commits the leaf burn via `AnchorV5` before WOTS+C signing, and self-verifies the `2,264 B` output.
 3. **Measured Real AArch64 OP-TEE S-EL0 Telemetry** (live Phase 3c QEMU ARMv8 OP-TEE `4.11.0`, `12 MiB` S-EL0 heap, `256 KiB` S-EL0 stack, `v25-dev-unlocked` `--wrap=memalign`/`--wrap=free` + AArch64 `sp` high-water):
-   - **`resident_heap_bytes`**: **`10,224` B** (`9.98 KiB`, `< 0.09%` of `12 MiB` heap)
-   - **`peak_heap_bytes`**: **`100,209` B** (`97.86 KiB`, `< 0.80%` of `12 MiB` heap)
-   - **`peak_stack_bytes`**: **`44,192` B** (`43.16 KiB`, `16.9%` of `256 KiB` stack)
+   - **`resident_heap_bytes`**: **`10,296` B** (`10.05 KiB`, `< 0.09%` of `12 MiB` heap)
+   - **`peak_heap_bytes`**: **`100,281` B** (`97.93 KiB`, `< 0.80%` of `12 MiB` heap)
+   - **`peak_stack_bytes`**: **`44,224` B** (`43.19 KiB`, `16.9%` of `256 KiB` stack)
    - **`last_batch_rpmb_write_delta`**: **`19` frames** for both PQ `CMD_SIGN_V25` and BLS `CMD_SIGN_BATCH` (`SWM_v5` `4,105 B` = `17` + `ManifestV5` `208 B` = `1` + `AnchorV5` `48 B` = `1`, exact 256-byte RPMB data frames)
 
 ---
