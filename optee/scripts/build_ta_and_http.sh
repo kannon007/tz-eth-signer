@@ -14,6 +14,11 @@ TA_UUID="7a519e32-1220-49f0-a831-012209abcdef"
 TA_VERSION="${TA_VERSION:-1}"
 TA_ONLY="${TA_ONLY:-0}"
 BUILD_HARNESS="${BUILD_HARNESS:-0}"
+# Production BLS-only TA builds MUST NOT include `experimental-suites` by default.
+# `TA_FEATURES=experimental-suites` (or `experimental-suites,v25-dev-unlocked`
+# for isolated dev QEMU acceptance) is strictly opt-in.
+TA_FEATURES="${TA_FEATURES:-}"
+HARNESS_FEATURES="${HARNESS_FEATURES:-experimental-suites}"
 export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-1700000000}"
 REPRO_RUSTFLAGS="--remap-path-prefix=${WORK_DIR}=/src --remap-path-prefix=${VENDOR_DIR}=/vendor --remap-path-prefix=${CARGO_HOME:-/opt/teaclave/cargo}=/cargo"
 
@@ -42,6 +47,39 @@ tar -C "${SRC_ROOT}" \
     --exclude='*/*/target' \
     --exclude='__pycache__' \
     -cf - "${TAR_ITEMS[@]}" | tar -C "${WORK_DIR}" -xf -
+
+if [ "${BUILD_HARNESS}" = "1" ] && [ -n "${LEANVM_LOCAL:-}" ] && [ -f "${WORK_DIR}/optee/qemu-harness/Cargo.toml" ]; then
+    python3 - "${WORK_DIR}/optee/qemu-harness/Cargo.toml" "${LEANVM_LOCAL}" <<'PY'
+import pathlib, sys, re
+p = pathlib.Path(sys.argv[1])
+root = sys.argv[2]
+s = p.read_text()
+s = re.sub(r'^keccak256\s*=.*$', f'keccak256 = {{ path = "{root}/crates/keccak256" }}', s, flags=re.M)
+s = re.sub(r'^lean_xmss\s*=.*$', f'lean_xmss = {{ path = "{root}/crates/lean_xmss" }}', s, flags=re.M)
+p.write_text(s)
+PY
+    # The HTTP daemon and admin CLI build from the workspace root as well.  Rewrite
+    # the shared reference dependencies there so later stages do not reopen the
+    # pinned Git transport after the harness has already been made reproducible
+    # from the mounted snapshot.
+    python3 - "${WORK_DIR}/Cargo.toml" "${LEANVM_LOCAL}" <<'PY'
+import pathlib, sys, re
+p = pathlib.Path(sys.argv[1])
+root = sys.argv[2]
+s = p.read_text()
+s = re.sub(r'^keccak256\s*=.*$', f'keccak256 = {{ path = "{root}/crates/keccak256" }}', s, flags=re.M)
+s = re.sub(r'^lean_xmss\s*=.*$', f'lean_xmss = {{ path = "{root}/crates/lean_xmss" }}', s, flags=re.M)
+p.write_text(s)
+PY
+    # Existing lockfiles retain the Git source identity.  They must be
+    # regenerated after the manifest rewrite so Cargo resolves the mounted
+    # snapshot instead of contacting Git again.
+    rm -f "${WORK_DIR}/optee/qemu-harness/Cargo.lock" "${WORK_DIR}/Cargo.lock"
+    if grep -RIl 'leanEthereum/leanVM.git' "${WORK_DIR}/optee/qemu-harness/Cargo.toml" "${WORK_DIR}/Cargo.toml"; then
+        echo 'ERROR: leanVM Git dependency remained after local snapshot rewrite' >&2
+        exit 42
+    fi
+fi
 
 # Strip any Windows CRLF on Cargo manifests/locks just in case
 find "${WORK_DIR}" -maxdepth 4 -name 'Cargo.*' -exec sed -i 's/\r$//' {} +
@@ -74,7 +112,6 @@ EOF
 else
     CARGO_EXTRA_ARGS+=(--config 'target.aarch64-unknown-linux-gnu.linker="aarch64-linux-gnu-gcc"')
 fi
-
 BUILT_ARTIFACTS=()
 
 echo "=== [1/4] Building tz-signer-ta (AArch64 OP-TEE S-EL0 no_std V4 BLS+leanXMSS+VRF + PrivateRpmb) ==="
@@ -85,8 +122,12 @@ echo "=== [1/4] Building tz-signer-ta (AArch64 OP-TEE S-EL0 no_std V4 BLS+leanXM
 # assembly intact while capping stack scratch space to `SCRATCH_LIMIT = 45 KiB`
 # (providing wide margin inside OP-TEE S-EL0 256 KiB TA stacks).
 TA_LOCK_ARGS=()
-if [ -f "${WORK_DIR}/crates/tz-signer-ta/Cargo.lock" ]; then
+TA_FEATURE_ARGS=()
+  if [ -f "${WORK_DIR}/crates/tz-signer-ta/Cargo.lock" ] && [ -z "${LEANVM_LOCAL:-}" ]; then
     TA_LOCK_ARGS+=(--locked)
+fi
+if [ -n "${TA_FEATURES}" ]; then
+    TA_FEATURE_ARGS+=(--features "${TA_FEATURES}")
 fi
 (
     cd "${WORK_DIR}/crates/tz-signer-ta"
@@ -99,7 +140,7 @@ fi
     CARGO_TARGET_DIR="${WORK_DIR}/target-ta" \
     cargo build --release "${TA_LOCK_ARGS[@]}" \
         --target aarch64-unknown-linux-gnu \
-        "${CARGO_EXTRA_ARGS[@]}"
+        "${CARGO_EXTRA_ARGS[@]}" "${TA_FEATURE_ARGS[@]}"
 )
 
 TA_ELF="${WORK_DIR}/target-ta/aarch64-unknown-linux-gnu/release/tz-signer-ta"
@@ -124,11 +165,18 @@ chmod 0444 "${TA_SIGNED}"
 ls -lh "${TA_ELF}" "${TA_STRIPPED}" "${TA_SIGNED}"
 BUILT_ARTIFACTS+=("${TA_SIGNED}")
 
+ROOT_EXTRA_ARGS=()
 HARNESS_BIN=""
 if [ "${BUILD_HARNESS}" = "1" ] && [ -f "${WORK_DIR}/optee/qemu-harness/Cargo.toml" ]; then
     echo "=== [2/4] Building optee/qemu-harness (AArch64 direct /dev/tee0 Stage-3 QEMU verifier) ==="
     HARNESS_LOCK_ARGS=()
-    if [ -f "${WORK_DIR}/optee/qemu-harness/Cargo.lock" ]; then
+    HARNESS_EXTRA_ARGS=()
+    # The harness exposes the v25 commands only when its wire/core
+    # dependencies are built with HARNESS_FEATURES (default: experimental-suites).
+    if [ -n "${HARNESS_FEATURES}" ]; then
+        HARNESS_EXTRA_ARGS+=(--features "${HARNESS_FEATURES}")
+    fi
+    if [ -f "${WORK_DIR}/optee/qemu-harness/Cargo.lock" ] && [ -z "${LEANVM_LOCAL:-}" ]; then
         HARNESS_LOCK_ARGS+=(--locked)
     fi
     (
@@ -139,7 +187,7 @@ if [ "${BUILD_HARNESS}" = "1" ] && [ -f "${WORK_DIR}/optee/qemu-harness/Cargo.to
         CARGO_TARGET_DIR="${WORK_DIR}/target-harness" \
         cargo build --release "${HARNESS_LOCK_ARGS[@]}" \
             --target aarch64-unknown-linux-gnu \
-            "${CARGO_EXTRA_ARGS[@]}"
+            "${CARGO_EXTRA_ARGS[@]}" "${HARNESS_EXTRA_ARGS[@]}"
     )
     HARNESS_ELF="${WORK_DIR}/target-harness/aarch64-unknown-linux-gnu/release/tz-qemu-harness"
     HARNESS_BIN="${OUT_DIR}/bin/tz-qemu-harness"
@@ -169,7 +217,7 @@ if [ "${TA_ONLY}" != "1" ] && [ -f "${WORK_DIR}/crates/tz-signer-http/Cargo.toml
             -p tz-signer-http \
             --target aarch64-unknown-linux-gnu \
             --features optee \
-            "${CARGO_EXTRA_ARGS[@]}"
+            "${CARGO_EXTRA_ARGS[@]}" "${ROOT_EXTRA_ARGS[@]}"
     )
     HTTP_ELF="${WORK_DIR}/target-http/aarch64-unknown-linux-gnu/release/tz-signer-http"
     HTTP_BIN="${OUT_DIR}/bin/tz-signer-http"
@@ -194,7 +242,7 @@ if [ "${TA_ONLY}" != "1" ] && [ -f "${WORK_DIR}/crates/tz-admin-cli/Cargo.toml" 
             -p tz-admin-cli \
             --target aarch64-unknown-linux-gnu \
             --features optee \
-            "${CARGO_EXTRA_ARGS[@]}"
+            "${CARGO_EXTRA_ARGS[@]}" "${ROOT_EXTRA_ARGS[@]}"
     )
     ADMIN_ELF="${WORK_DIR}/target-http/aarch64-unknown-linux-gnu/release/tz-admin-cli"
     ADMIN_BIN="${OUT_DIR}/bin/tz-admin-cli"
@@ -206,7 +254,7 @@ if [ "${TA_ONLY}" != "1" ] && [ -f "${WORK_DIR}/crates/tz-admin-cli/Cargo.toml" 
 fi
 
 echo "=== BUILD COMPLETE ==="
-echo "  Signed TA:   ${TA_SIGNED} (ta_version=${TA_VERSION}, SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH})"
+echo "  Signed TA:   ${TA_SIGNED} (ta_version=${TA_VERSION}, ta_features=${TA_FEATURES:-<none>}, SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH})"
 if [ -n "${HARNESS_BIN}" ]; then
     echo "  QEMU Harness:${HARNESS_BIN}"
 fi

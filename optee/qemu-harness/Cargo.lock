@@ -325,11 +325,22 @@ version = "0.1.0"
 source = "git+https://github.com/leanEthereum/leanVM.git?rev=283686575c4e81790591d2c6e3ed21c69c0e3bbe#283686575c4e81790591d2c6e3ed21c69c0e3bbe"
 
 [[package]]
+name = "keccak256_v25"
+version = "0.1.0"
+
+[[package]]
 name = "lean_xmss"
 version = "0.1.0"
 source = "git+https://github.com/leanEthereum/leanVM.git?rev=283686575c4e81790591d2c6e3ed21c69c0e3bbe#283686575c4e81790591d2c6e3ed21c69c0e3bbe"
 dependencies = [
  "keccak256",
+]
+
+[[package]]
+name = "lean_xmss_v25"
+version = "0.1.0"
+dependencies = [
+ "keccak256_v25",
 ]
 
 [[package]]
@@ -650,13 +661,16 @@ version = "0.4.0"
 dependencies = [
  "ed25519-dalek",
  "keccak256",
+ "keccak256_v25",
  "lean_xmss",
+ "lean_xmss_v25",
  "optee-teec",
  "postcard",
  "serde",
  "serde_json",
  "tz-signer-core",
  "tz-signer-wire",
+ "tz-v5",
 ]
 
 [[package]]
@@ -668,11 +682,13 @@ dependencies = [
  "ed25519-dalek",
  "hkdf",
  "keccak",
+ "lean_xmss_v25",
  "postcard",
  "serde",
  "sha2",
  "subtle",
  "tz-signer-wire",
+ "tz-v5",
  "x25519-dalek",
  "zeroize",
 ]
@@ -684,6 +700,13 @@ dependencies = [
  "postcard",
  "serde",
  "zeroize",
+]
+
+[[package]]
+name = "tz-v5"
+version = "0.1.0"
+dependencies = [
+ "sha2",
 ]
 
 [[package]]

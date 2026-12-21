@@ -204,7 +204,10 @@ launch_container() {
     rm -f "${ARTIFACTS_DIR}/tz-signer-http.log" "${LOG_DIR}/secure_world.log"
 
     docker rm -f "${CONTAINER_NAME}" >/dev/null 2>&1 || true
-    docker run -d --rm \
+    # Keep the container addressable after readiness. The explicit stop/reboot
+    # branches remove it, while --rm caused the QEMU guest to disappear before
+    # the direct /dev/tee0 harness could execute its next phase.
+    docker run -d \
         --name "${CONTAINER_NAME}" \
         -p "127.0.0.1:${HTTP_PORT}:9000" \
         -v "${ARTIFACTS_DIR}:/opt/teaclave/shared" \

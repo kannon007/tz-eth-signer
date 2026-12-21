@@ -38,7 +38,10 @@ pub fn run_group48(state_path: &str) {
                 attestation: att_data(63, 0, 1, 0xdd),
             }
         };
-        items.push(SignBatchItem::Bls { pubkey: pk, payload });
+        items.push(SignBatchItem::Bls {
+            pubkey: pk,
+            payload,
+        });
     }
     let t0 = Instant::now();
     let resp: SignBatchResponse = tee
@@ -47,7 +50,10 @@ pub fn run_group48(state_path: &str) {
     let group48_ms = t0.elapsed().as_secs_f64() * 1000.0;
     assert_eq!(resp.results.len(), 48);
     for (i, r) in resp.results.iter().enumerate() {
-        assert!(matches!(r, SignBatchItemResult::BlsSignature { .. }), "val {i} failed: {r:?}");
+        assert!(
+            matches!(r, SignBatchItemResult::BlsSignature { .. }),
+            "val {i} failed: {r:?}"
+        );
     }
     println!(
         "{}",
@@ -64,8 +70,7 @@ pub fn run_group48(state_path: &str) {
 }
 
 /// Real multi-validator `leanXMSS` Group Commit batch across 4 distinct Dual validators
-/// (`slots 1..=4`, 4 distinct `xmss_pk` keys) in ONE crash-atomic `CMD_SIGN_BATCH` over `/dev/tee0`
-/// (verified bit-for-bit against upstream `leanEthereum/leanVM` `lean_xmss::verify()`).
+/// (`slots 1..=4`, 4 distinct `xmss_pk` keys) in ONE crash-atomic `CMD_SIGN_BATCH` over `/dev/tee0`.
 pub fn run_group_xmss(state_path: &str) {
     let mut tee = TeeClient::open();
     let st: PersistedPublicState =
@@ -80,11 +85,17 @@ pub fn run_group_xmss(state_path: &str) {
     for (i, v) in st.group_xmss_vals.iter().enumerate() {
         let att = att_data(64, 1, 2, 0xe1 + i as u8);
         let root = tz_signer_core::fork::compute_payload_signing_root(
-            &SigningPayload::Attestation { fork_info: make_fork_info(), attestation: att },
+            &SigningPayload::Attestation {
+                fork_info: make_fork_info(),
+                attestation: att,
+            },
             &signing_ctx(),
         )
         .unwrap();
-        duties.push(PqDutyPayload::Attestation { fork_info: make_fork_info(), attestation: att });
+        duties.push(PqDutyPayload::Attestation {
+            fork_info: make_fork_info(),
+            attestation: att,
+        });
         roots.push(root);
         r0_items.push(DeriveR0Item {
             slot_id: ValidatorSlotId(v.slot_id),
@@ -123,29 +134,35 @@ pub fn run_group_xmss(state_path: &str) {
 
     let t_sign = Instant::now();
     let resp: SignBatchResponse = tee
-        .call(CMD_SIGN_BATCH, &SignBatchRequest { items: batch_items }, 64 * 1024)
+        .call(
+            CMD_SIGN_BATCH,
+            &SignBatchRequest { items: batch_items },
+            64 * 1024,
+        )
         .expect("CMD_SIGN_BATCH 4 leanXMSS validators");
     let group_xmss_ms = t_sign.elapsed().as_secs_f64() * 1000.0;
 
     assert_eq!(resp.results.len(), 4);
     for (i, v) in st.group_xmss_vals.iter().enumerate() {
-        let upstream_pk = lean_xmss::LeanXmssPublicKey::from_bytes(&v.xmss_pk);
         match &resp.results[i] {
-            SignBatchItemResult::XmssSignature { leaf_index, signature, signing_root } => {
+            SignBatchItemResult::XmssSignature {
+                leaf_index,
+                signature,
+                signing_root,
+            } => {
                 assert_eq!(*leaf_index, att2_leaf);
                 assert_eq!(*signing_root, roots[i]);
                 let arr: [u8; XMSS_SIG_LEN] = signature.as_slice().try_into().unwrap();
                 assert!(
-                    lean_xmss::verify(
-                        &upstream_pk,
-                        &roots[i],
-                        &lean_xmss::LeanXmssSignature::from_bytes(&arr)
-                    ),
-                    "upstream lean_xmss::verify failed for slot {}",
+                    tz_signer_core::crypto::xmss::verify_signature(&v.xmss_pk, &roots[i], &arr),
+                    "V4 leanXMSS verification failed for slot {}",
                     v.slot_id
                 );
             }
-            other => panic!("expected XmssSignature for slot {}, got {other:?}", v.slot_id),
+            other => panic!(
+                "expected XmssSignature for slot {}, got {other:?}",
+                v.slot_id
+            ),
         }
     }
 
@@ -269,8 +286,9 @@ pub fn run_dpa_trip(state_path: &str) {
             },
         },
     );
-    let resp: AdminResponse =
-        tee.call(CMD_ADMIN, &shrink_env, 4096).expect("UpdatePolicy shrink allowlist");
+    let resp: AdminResponse = tee
+        .call(CMD_ADMIN, &shrink_env, 4096)
+        .expect("UpdatePolicy shrink allowlist");
     assert_eq!(resp, AdminResponse::PolicyUpdated);
     fs::write(state_path, serde_json::to_vec(&st).unwrap()).expect("update state json");
 

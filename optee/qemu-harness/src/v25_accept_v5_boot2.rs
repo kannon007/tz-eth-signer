@@ -1,0 +1,301 @@
+use std::fs;
+
+use tz_signer_wire::admin_auth_v25::AdminActionV25;
+use tz_signer_wire::pq_v25::{
+    FinalizeBatchRequestV25, LeanXmssV25PublicKey, SignBatchItemResultV25, SignBatchItemV25,
+    SignBatchRequestV25,
+};
+use tz_signer_wire::pq_v25_ext::{
+    BootStateV25, Eip8559ExportRequestV25, Eip8559ImportRequestV25, Eip8559IntervalV25,
+    ResetDpaLockoutV25, SignV25Request, StorageFaultV25, ValidatorTargetV25,
+};
+use tz_signer_wire::*;
+use tz_v5::boot_seal::{AnchorV5, ANCHOR_FLAG_REVOKED};
+
+use crate::tee::{make_fork_info, TeeClient, GVR};
+use crate::v25_accept::sign_and_verify_bls_block;
+use crate::v25_accept_v5_helpers::{
+    make_att_duty, make_blk_duty, make_hybrid_admin_env_v25, verify_v25_sig, V5AcceptState,
+};
+use crate::v25_harness::hex_prefixed;
+
+/// Phase 3c: Cold Reboot 1 verification:
+/// - Multi-slot persistence, hybrid PQ admin state, disabled slot 1 tombstone, b=32 ceremony resume.
+/// - Post-reboot BLS + PQ replay rejection & advancing signing.
+/// - Real AArch64 OP-TEE S-EL0 telemetry capture (heap, stack, hot-sign RPMB write_counter delta).
+/// - Live EIP-8559 import/export + `--freeze-for-handover` permanent `gen==0` revocation tombstone.
+pub fn run_v5_boot2(state_path: &str) {
+    let mut tee = TeeClient::open();
+    let mut st: V5AcceptState =
+        serde_json::from_slice(&fs::read(state_path).expect("read v5 boot1 state")).unwrap();
+    let bls_pk0: Bytes48 = st.bls_pk0.as_slice().try_into().unwrap();
+    let xmss_pk0 = LeanXmssV25PublicKey::try_from_slice(&st.xmss_pk0).unwrap();
+    let quorum = [0usize, 2usize]; // Rotate quorum to include admin 2 (leaf 0)!
+
+    // 1. Verify post-reboot P5Sealed status, nonce, hybrid admin leaves, 3 slots & b=32 ceremony.
+    let status = tee.status_v25().expect("post-reboot CMD_STATUS_V25");
+    assert_eq!(status.boot_state, BootStateV25::P5Sealed);
+    assert_eq!(status.storage_fault, None);
+    assert_eq!(status.v25_admin_nonce, st.v25_nonce);
+    assert_eq!(status.active_slot_count, 3);
+    assert_eq!(
+        status.admin_xmss_last_leaves,
+        vec![Some(st.admins[0].next_leaf - 1), Some(st.admins[1].next_leaf - 1), None]
+    );
+    let cer = status.active_ceremony.expect("persisted b=32 ceremony");
+    assert_eq!(cer.slot_id.0, u16::from(st.ceremony_slot));
+    assert_eq!(cer.next_chunk, 0);
+    assert_eq!(cer.subchunk_count, st.ceremony_subchunks);
+    assert!(!cer.finalized && !cer.promoted);
+
+    let pks_v25 = tee.get_pubkeys_v25().expect("post-reboot CMD_GET_PUBKEYS_V25");
+    assert_eq!(pks_v25.validators.len(), 3);
+    assert_eq!(pks_v25.validators[0].xmss_pk.as_ref(), Some(&xmss_pk0));
+
+    // 2. Resume Slot 3 b=32 streaming ceremony from RPMB after cold reboot.
+    let resumed = tee
+        .finalize_batch_v25(&FinalizeBatchRequestV25 {
+            slot_id: ValidatorSlotId(u16::from(st.ceremony_slot)),
+            chunk_index: 0,
+            start_subchunk: st.ceremony_subchunks,
+            count: 2,
+        })
+        .expect("post-reboot b=32 ceremony resume");
+    assert_eq!(resumed.committed, 2);
+    assert_eq!(resumed.next_subchunk, st.ceremony_subchunks + 2);
+    assert!(!resumed.finalized && resumed.error.is_none());
+
+    // 3. Verify Slot 1 tombstone & Slot 0 pre-reboot replays/slashing stay rejected.
+    assert_eq!(
+        tee.sign_single_v25(&SignV25Request {
+            target: ValidatorTargetV25::Slot(1),
+            leaf_index: None,
+            duty: make_blk_duty(20, 0x11),
+            upper_path: None,
+        }),
+        Err(TaError::ValidatorDisabled)
+    );
+    let replays = tee
+        .sign_v25(&SignBatchRequestV25 {
+            items: vec![
+                SignBatchItemV25 { slot_id: ValidatorSlotId(0), leaf_index: 0, duty: make_blk_duty(226, 0x01), upper_path: None },
+                SignBatchItemV25 { slot_id: ValidatorSlotId(0), leaf_index: 3, duty: make_blk_duty(226, 0x02), upper_path: None },
+                SignBatchItemV25 { slot_id: ValidatorSlotId(0), leaf_index: 1, duty: make_att_duty(7 * 32, 4, 7, 0x03), upper_path: None },
+                SignBatchItemV25 { slot_id: ValidatorSlotId(0), leaf_index: 1, duty: make_att_duty(8 * 32, 2, 8, 0x04), upper_path: None },
+                SignBatchItemV25 { slot_id: ValidatorSlotId(0), leaf_index: 1, duty: make_blk_duty(225, 0x05), upper_path: None },
+            ],
+        })
+        .expect("post-reboot replay batch");
+    assert_eq!(replays.results[0], SignBatchItemResultV25::Error(TaError::LeafReuseViolation));
+    assert_eq!(replays.results[1], SignBatchItemResultV25::Error(TaError::LeafReuseViolation));
+    assert_eq!(replays.results[2], SignBatchItemResultV25::Error(TaError::SlashingViolation));
+    assert_eq!(replays.results[3], SignBatchItemResultV25::Error(TaError::SlashingViolation));
+    assert_eq!(replays.results[4], SignBatchItemResultV25::Error(TaError::SlashingViolation));
+
+    // 4. Steady-state advancing V5 PQ attestation (leaf 1, slot 256, 7->8) + real S-EL0 telemetry!
+    let adv_pq = tee
+        .sign_single_v25(&SignV25Request {
+            target: ValidatorTargetV25::Pubkey(xmss_pk0.clone()),
+            leaf_index: Some(1),
+            duty: make_att_duty(8 * 32, 7, 8, 0x77),
+            upper_path: None,
+        })
+        .expect("post-reboot advancing V5 PQ attestation");
+    verify_v25_sig(&xmss_pk0, 1, &adv_pq.signature, &adv_pq.signing_message);
+
+    let pq_status = tee.status_v25().expect("post-PQ-sign telemetry status");
+    let pq_tel = pq_status.telemetry.expect("v25-dev-unlocked telemetry present");
+    assert!(pq_tel.resident_heap_bytes > 0 && pq_tel.peak_heap_bytes >= pq_tel.resident_heap_bytes);
+    assert!(pq_tel.peak_stack_bytes > 0);
+    assert_eq!(pq_tel.last_batch_rpmb_write_delta, 19);
+
+    // 5. Advancing native BLS block (slot 257) + telemetry snapshot!
+    sign_and_verify_bls_block(&mut tee, bls_pk0, 257, 0x88);
+    let bls_status = tee.status_v25().expect("post-BLS-sign telemetry status");
+    let bls_tel = bls_status.telemetry.expect("telemetry after BLS");
+    assert_eq!(bls_tel.last_batch_rpmb_write_delta, 19);
+
+    // 6. Live EIP-8559 import (unsorted/overlapping coalescing) + non-freezing export.
+    st.v25_nonce += 1;
+    let imp_env = make_hybrid_admin_env_v25(
+        &mut st.admins,
+        &quorum,
+        st.v25_nonce,
+        &AdminActionV25::Eip8559Import(Eip8559ImportRequestV25 {
+            format_version: 6,
+            slot_id: 0,
+            genesis_validators_root: GVR,
+            xmss_pk: xmss_pk0.clone(),
+            closed_intervals: vec![
+                Eip8559IntervalV25 { first: 10, last: 15 },
+                Eip8559IntervalV25 { first: 4, last: 7 },
+                Eip8559IntervalV25 { first: 6, last: 12 },
+            ],
+            highest_block_slot: Some(260),
+            highest_source_epoch: Some(7),
+            highest_target_epoch: Some(8),
+            source_revocation_receipt: None,
+            transfer_id: [0x21; 32],
+        }),
+        true,
+    );
+    let imp_resp = tee.eip8559_import_v25(&imp_env).expect("CMD_EIP8559_IMPORT_V25");
+    assert_eq!(imp_resp.slot_id, 0);
+    assert_eq!(imp_resp.merged_interval_count, 2); // [0,1] and [3,15]
+
+    st.v25_nonce += 1;
+    let exp_env = make_hybrid_admin_env_v25(
+        &mut st.admins,
+        &quorum,
+        st.v25_nonce,
+        &AdminActionV25::Eip8559Export(Eip8559ExportRequestV25 {
+            slot_id: 0,
+            freeze_for_handover: false,
+            transfer_id: None,
+        }),
+        true,
+    );
+    let exp_resp = tee.eip8559_export_v25(&exp_env).expect("non-freezing EIP-8559 export");
+    assert!(!exp_resp.frozen && exp_resp.revocation_receipt.is_none());
+    assert_eq!(exp_resp.highest_block_slot, Some(260));
+    assert_eq!(exp_resp.closed_intervals.len(), 2);
+
+    // 7. Live --freeze-for-handover: writes permanent gen==0 AnchorV5 revocation tombstone!
+    st.v25_nonce += 1;
+    let freeze_env = make_hybrid_admin_env_v25(
+        &mut st.admins,
+        &quorum,
+        st.v25_nonce,
+        &AdminActionV25::Eip8559Export(Eip8559ExportRequestV25 {
+            slot_id: 0,
+            freeze_for_handover: true,
+            transfer_id: Some([0x99; 32]),
+        }),
+        true,
+    );
+    let frozen = tee
+        .eip8559_export_v25(&freeze_env)
+        .expect("freeze-for-handover EIP-8559 export");
+    assert!(frozen.frozen);
+    let receipt = frozen.revocation_receipt.expect("48B AnchorV5 revocation receipt");
+    let anchor = AnchorV5::decode(&receipt).expect("decode AnchorV5 receipt");
+    assert_eq!(anchor.gen, 0);
+    assert_eq!(anchor.flags, ANCHOR_FLAG_REVOKED);
+    assert!(anchor.is_revoked());
+
+    // Immediate post-freeze signing MUST fail closed with StorageError.
+    assert_eq!(
+        tee.sign_single_v25(&SignV25Request {
+            target: ValidatorTargetV25::Slot(0),
+            leaf_index: None,
+            duty: make_blk_duty(261, 0x99),
+            upper_path: None,
+        }),
+        Err(TaError::StorageError)
+    );
+
+    fs::write(state_path, serde_json::to_vec(&st).unwrap()).expect("save state for boot3");
+    println!(
+        "{}",
+        serde_json::json!({
+            "phase": "v5-boot2",
+            "ceremony_resumed_subchunks": resumed.next_subchunk,
+            "slot1_tombstone_persisted": true,
+            "replays_and_slashing_rejected": true,
+            "advancing_pq_leaf": 1,
+            "advancing_bls_slot": 257,
+            "telemetry_pq_hot_sign": {
+                "resident_heap_bytes": pq_tel.resident_heap_bytes,
+                "peak_heap_bytes": pq_tel.peak_heap_bytes,
+                "peak_stack_bytes": pq_tel.peak_stack_bytes,
+                "last_batch_rpmb_write_delta": pq_tel.last_batch_rpmb_write_delta
+            },
+            "telemetry_bls_hot_sign": {
+                "resident_heap_bytes": bls_tel.resident_heap_bytes,
+                "peak_heap_bytes": bls_tel.peak_heap_bytes,
+                "peak_stack_bytes": bls_tel.peak_stack_bytes,
+                "last_batch_rpmb_write_delta": bls_tel.last_batch_rpmb_write_delta
+            },
+            "eip8559_import_merged_intervals": imp_resp.merged_interval_count,
+            "eip8559_freeze_anchor_gen": anchor.gen,
+            "eip8559_revocation_receipt": hex_prefixed(&receipt),
+            "post_freeze_immediate_sign_refused": true
+        })
+    );
+}
+
+/// Phase 3d: Cold Reboot 2 after `--freeze-for-handover`: confirms `BootStateV25::F3` /
+/// `StorageFaultV25::RevokedTombstone` and permanent refusal of all signing & admin commands.
+pub fn run_v5_boot3_revoked(state_path: &str) {
+    let mut tee = TeeClient::open();
+    let mut st: V5AcceptState =
+        serde_json::from_slice(&fs::read(state_path).expect("read v5 boot2 state")).unwrap();
+    let bls_pk0: Bytes48 = st.bls_pk0.as_slice().try_into().unwrap();
+
+    let status = tee.status_v25().expect("post-freeze cold-reboot CMD_STATUS_V25");
+    assert_eq!(status.boot_state, BootStateV25::F3);
+    assert_eq!(status.storage_fault, Some(StorageFaultV25::RevokedTombstone));
+
+    assert_eq!(
+        tee.sign_single_v25(&SignV25Request {
+            target: ValidatorTargetV25::Slot(0),
+            leaf_index: None,
+            duty: make_blk_duty(262, 0xaa),
+            upper_path: None,
+        }),
+        Err(TaError::StorageError)
+    );
+    assert_eq!(
+        tee.sign_v25(&SignBatchRequestV25 {
+            items: vec![SignBatchItemV25 {
+                slot_id: ValidatorSlotId(0),
+                leaf_index: 2,
+                duty: make_blk_duty(262, 0xab),
+                upper_path: None,
+            }],
+        }),
+        Err(TaError::StorageError)
+    );
+    let bls_err = tee
+        .call::<_, SignBatchResponse>(
+            CMD_SIGN_BATCH,
+            &SignBatchRequest {
+                items: vec![SignBatchItem::Bls {
+                    pubkey: bls_pk0,
+                    payload: SigningPayload::BlockV2 {
+                        fork_info: make_fork_info(),
+                        version: ForkName::Electra,
+                        block: BlockV2Data::Header(BeaconBlockHeader {
+                            slot: 262,
+                            proposer_index: 0,
+                            parent_root: [0x11; 32],
+                            state_root: [0x22; 32],
+                            body_root: [0xac; 32],
+                        }),
+                    },
+                }],
+            },
+            16 * 1024,
+        )
+        .expect_err("post-freeze BLS signing must fail with StorageError");
+    assert_eq!(bls_err, TaError::StorageError);
+
+    let admin_env = make_hybrid_admin_env_v25(
+        &mut st.admins,
+        &[0, 1],
+        st.v25_nonce + 1,
+        &AdminActionV25::ResetDpaLockout(ResetDpaLockoutV25 { slot_id: 0 }),
+        false,
+    );
+    assert_eq!(tee.admin_v25(&admin_env), Err(TaError::StorageError));
+
+    println!(
+        "{}",
+        serde_json::json!({
+            "phase": "v5-boot3-revoked",
+            "cold_reboot_boot_state": format!("{:?}", status.boot_state),
+            "cold_reboot_storage_fault": format!("{:?}", status.storage_fault),
+            "pq_single_batch_bls_and_admin_permanently_refused": true
+        })
+    );
+}

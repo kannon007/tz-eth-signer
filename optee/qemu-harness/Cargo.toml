@@ -16,8 +16,21 @@ postcard = { version = "1.1", features = ["alloc"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 keccak256 = { git = "https://github.com/leanEthereum/leanVM.git", rev = "283686575c4e81790591d2c6e3ed21c69c0e3bbe" }
+keccak256_v25 = { package = "keccak256_v25", path = "../../crates/keccak256_v25", optional = true }
+lean_xmss_v25 = { package = "lean_xmss_v25", path = "../../crates/lean_xmss_v25", optional = true }
+tz-v5 = { path = "../../crates/tz-v5", optional = true }
 lean_xmss = { git = "https://github.com/leanEthereum/leanVM.git", rev = "283686575c4e81790591d2c6e3ed21c69c0e3bbe" }
 
 [profile.release]
 opt-level = 3
 lto = "thin"
+
+[features]
+default = []
+experimental-suites = [
+    "tz-signer-core/experimental-suites",
+    "tz-signer-wire/experimental-suites",
+    "dep:keccak256_v25",
+    "dep:lean_xmss_v25",
+    "dep:tz-v5",
+]
