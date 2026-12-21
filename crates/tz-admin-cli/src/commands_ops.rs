@@ -48,6 +48,12 @@ pub(crate) fn run_admin_keygen(out: &Path, pq: bool, force: bool) -> Result<Valu
     }
     let ed_seed = random_bytes_32()?;
     let ed_pk = SigningKey::from_bytes(&ed_seed).verifying_key().to_bytes();
+    #[cfg(not(test))]
+    let (xmss_seed_hex, xmss_pk): (Option<String>, Option<[u8; 32]>) = {
+        if pq { return Err("legacy hybrid admin key generation disabled".into()); }
+        (None, None)
+    };
+    #[cfg(test)]
     let (xmss_seed_hex, xmss_pk) = if pq {
         let xs = random_bytes_32()?;
         let (_, xpk) = lean_xmss::key_gen(&xs);
@@ -55,7 +61,11 @@ pub(crate) fn run_admin_keygen(out: &Path, pq: bool, force: bool) -> Result<Valu
     } else {
         (None, None)
     };
-    let kf = AdminKeyFile { ed25519_seed_hex: hex::encode(ed_seed.as_slice()), xmss_seed_hex };
+    let kf = AdminKeyFile {
+        ed25519_seed_hex: hex::encode(ed_seed.as_slice()),
+        xmss_seed_hex,
+        xmss_log_lifetime: None,
+    };
     let serialized = Zeroizing::new(serde_json::to_string_pretty(&kf).map_err(|e| e.to_string())?);
     write_private_file_atomic(out, serialized.as_bytes())?;
     Ok(json!({

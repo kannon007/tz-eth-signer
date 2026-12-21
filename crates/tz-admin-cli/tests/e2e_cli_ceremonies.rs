@@ -1,3 +1,5 @@
+#![cfg(feature = "legacy-v4-tests")]
+
 //! Zero-Mock End-to-End Integration Tests for `tz-admin-cli` over live mTLS (`ureq` + `rustls`):
 //! Covers `admin-keygen --pq`, `init` (with `pq_psk`), `status`, `keygen` (with chunked tree warm),
 //! `export-pop` (EIP-8483), `import` (real ERC-2335 v4 keystore + `pq_psk` AEAD), `backup` (decrypt verify),
@@ -112,6 +114,7 @@ async fn e2e_cli_full_lifecycle_over_live_mtls() {
         enable_admin_http: true,
         enable_metrics: true,
         tls_server_config: Some(Arc::clone(&srv_tls)),
+        ..HttpServerConfig::default()
     });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

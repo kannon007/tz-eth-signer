@@ -1846,6 +1846,7 @@ dependencies = [
  "hex",
  "hmac",
  "lean_xmss",
+ "lean_xmss_v25",
  "optee-teec",
  "pbkdf2",
  "postcard",

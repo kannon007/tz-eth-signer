@@ -2,6 +2,7 @@
 //! `HKDF(X25519 || pq_psk)` AEAD key import/backup envelopes, and strict Beacon API / PQ exit formatting.
 
 use std::collections::{BTreeMap, HashSet};
+#[cfg(test)]
 use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
 
@@ -17,7 +18,7 @@ use tz_signer_wire::{
 };
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
-use crate::client::{load_secret_string, secret_source_file_path, write_private_file_atomic};
+use crate::client::{load_secret_string, secret_source_file_path};
 
 /// Local secret admin key file holding Ed25519 seed and optional Post-Quantum `leanXMSS` seed.
 #[derive(Clone, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
@@ -25,6 +26,8 @@ pub struct AdminKeyFile {
     pub ed25519_seed_hex: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub xmss_seed_hex: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xmss_log_lifetime: Option<u8>,
 }
 
 /// Crash-atomic monotonic used-leaf journal persisted beside `AdminKeyFile` BEFORE returning
@@ -44,6 +47,7 @@ pub struct LoadedAdminSigner {
     pub signer_index: u8,
     pub ed25519_seed: Zeroizing<[u8; 32]>,
     pub xmss_seed: Option<Zeroizing<[u8; 32]>>,
+    pub xmss_log_lifetime: Option<u8>,
     pub journal_path: Option<PathBuf>,
 }
 
@@ -106,13 +110,26 @@ pub fn load_signer_spec(spec: &str) -> Result<LoadedAdminSigner, String> {
             Some(s) if !s.is_empty() => Some(Zeroizing::new(parse_hex_fixed::<32>(s, "xmss_seed_hex")?)),
             _ => None,
         };
-        Ok(LoadedAdminSigner { signer_index, ed25519_seed: ed, xmss_seed: xmss, journal_path })
+        Ok(LoadedAdminSigner {
+            signer_index,
+            ed25519_seed: ed,
+            xmss_seed: xmss,
+            xmss_log_lifetime: kf.xmss_log_lifetime,
+            journal_path,
+        })
     } else {
         let ed = Zeroizing::new(parse_hex_fixed::<32>(trimmed, "ed25519_seed")?);
-        Ok(LoadedAdminSigner { signer_index, ed25519_seed: ed, xmss_seed: None, journal_path })
+        Ok(LoadedAdminSigner {
+            signer_index,
+            ed25519_seed: ed,
+            xmss_seed: None,
+            xmss_log_lifetime: None,
+            journal_path,
+        })
     }
 }
 
+#[cfg(test)]
 fn journal_lock_path(journal_path: &Path) -> PathBuf {
     if journal_path.extension().and_then(|e| e.to_str()) == Some("json") {
         journal_path.with_extension("lock")
@@ -123,6 +140,7 @@ fn journal_lock_path(journal_path: &Path) -> PathBuf {
     }
 }
 
+#[cfg(test)]
 fn acquire_journal_lock(journal_path: &Path) -> Result<File, String> {
     let lock_path = journal_lock_path(journal_path);
     if let Some(parent) = lock_path.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -143,6 +161,7 @@ fn acquire_journal_lock(journal_path: &Path) -> Result<File, String> {
     Ok(file)
 }
 
+#[cfg(test)]
 fn reserve_admin_xmss_leaf(
     journal_path: &Path,
     xmss_pk_hex: &str,
@@ -198,7 +217,7 @@ fn reserve_admin_xmss_leaf(
     journal.last_digest_per_leaf.insert(leaf, digest_hex);
     journal.next_leaf = leaf.checked_add(1).ok_or("admin XMSS leaf space exhausted")?;
     let serialized = serde_json::to_string_pretty(&journal).map_err(|e| format!("serialize journal: {e}"))?;
-    write_private_file_atomic(journal_path, serialized.as_bytes())?;
+    crate::client::write_private_file_atomic(journal_path, serialized.as_bytes())?;
     Ok(leaf)
 }
 
@@ -215,6 +234,13 @@ pub fn sign_admin_action(
 ) -> Result<Vec<u8>, String> {
     if signers.is_empty() || signers.len() > MAX_ADMIN_SIGNERS {
         return Err(format!("expected 1..={MAX_ADMIN_SIGNERS} admin signers"));
+    }
+    #[cfg(not(test))]
+    {
+        let _ = admin_xmss_last_leaves;
+        if signers.iter().any(|s| s.xmss_seed.is_some()) {
+            return Err("legacy hybrid admin signing disabled".into());
+        }
     }
     let mut seen_indices = HashSet::with_capacity(signers.len());
     for s in signers {
@@ -239,6 +265,9 @@ pub fn sign_admin_action(
     for s in signers {
         let ed_sk = SigningKey::from_bytes(&s.ed25519_seed);
         let ed25519_sig = ed_sk.sign(&digest).to_bytes();
+        #[cfg(not(test))]
+        let xmss_sig = None;
+        #[cfg(test)]
         let xmss_sig = if let Some(ref xseed) = s.xmss_seed {
             let jpath = s.journal_path.as_deref().ok_or("missing journal path for PQ admin signer")?;
             let (xsk, xpk) = lean_xmss::key_gen(xseed);

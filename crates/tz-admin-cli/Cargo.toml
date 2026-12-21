@@ -7,6 +7,13 @@ repository.workspace = true
 description = "V4 clap CLI for TrustZone Post-Quantum signer governance, /dev/tee0 pq_psk init, ERC-2335 & AEAD import, EIP-8483 PoP, backup, EpochLease, and DR"
 
 [features]
+experimental-suites = [
+    "tz-signer-core/experimental-suites",
+    "tz-signer-http/experimental-suites",
+    "dep:lean_xmss_v25",
+]
+v25-dev-unlocked = ["experimental-suites", "tz-signer-core/v25-dev-unlocked"]
+legacy-v4-tests = []
 default = []
 optee = ["dep:optee-teec", "tz-signer-http/optee"]
 
@@ -14,7 +21,7 @@ optee = ["dep:optee-teec", "tz-signer-http/optee"]
 tz-signer-wire = { workspace = true }
 tz-signer-core = { workspace = true }
 tz-signer-http = { path = "../tz-signer-http" }
-lean_xmss = { workspace = true }
+lean_xmss_v25 = { path = "../lean_xmss_v25", optional = true, default-features = false }
 ed25519-dalek = { workspace = true }
 x25519-dalek = { workspace = true }
 sha2 = { workspace = true }
@@ -39,6 +46,7 @@ unicode-normalization = "0.1"
 optee-teec = { version = "0.10.0", optional = true }
 
 [dev-dependencies]
+lean_xmss = { workspace = true }
 tz-signer-core = { workspace = true, features = ["test-utils"] }
 rcgen = { version = "0.13", default-features = false, features = ["crypto", "pem", "ring"] }
 tempfile = "3"

@@ -15,6 +15,12 @@ use tz_signer_wire::{
     decode_frame, ValidatorSlotId, XmssWitness, CMD_ADMIN, CMD_DERIVE_R0,
     CMD_EXPORT_PUBLIC_LEAVES, CMD_FINALIZE_TREE, CMD_GET_PUBKEYS, CMD_GET_STATUS, CMD_INIT,
 };
+#[cfg(feature = "experimental-suites")]
+use tz_signer_wire::{
+    CMD_ADMIN_V25, CMD_EIP8559_EXPORT_V25, CMD_EIP8559_IMPORT_V25, CMD_FINALIZE_BATCH_V25,
+    CMD_FINALIZE_TREE_V25, CMD_GENERATE_VALIDATOR_V25, CMD_GET_PUBKEYS_V25, CMD_INIT_V25,
+    CMD_SIGN_BATCH_V25, CMD_SIGN_V25, CMD_STATUS_V25,
+};
 use zeroize::Zeroizing;
 
 static PRIVATE_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -68,6 +74,28 @@ impl UreqAdminTransport {
             CMD_EXPORT_PUBLIC_LEAVES => ("POST", "/api/v1/tz/export-leaves"),
             CMD_FINALIZE_TREE => ("POST", "/api/v1/tz/finalize-tree"),
             CMD_DERIVE_R0 => ("POST", "/api/v1/tz/derive-r0"),
+            #[cfg(feature = "experimental-suites")]
+            CMD_INIT_V25 => ("POST", "/api/v1/tz/v25/init"),
+            #[cfg(feature = "experimental-suites")]
+            CMD_ADMIN_V25 => ("POST", "/api/v1/tz/v25/admin"),
+            #[cfg(feature = "experimental-suites")]
+            CMD_STATUS_V25 => ("GET", "/api/v1/tz/v25/status"),
+            #[cfg(feature = "experimental-suites")]
+            CMD_GET_PUBKEYS_V25 => ("GET", "/api/v1/tz/v25/pubkeys"),
+            #[cfg(feature = "experimental-suites")]
+            CMD_GENERATE_VALIDATOR_V25 => ("POST", "/api/v1/tz/v25/generate"),
+            #[cfg(feature = "experimental-suites")]
+            CMD_FINALIZE_TREE_V25 => ("POST", "/api/v1/tz/v25/finalize-tree"),
+            #[cfg(feature = "experimental-suites")]
+            CMD_FINALIZE_BATCH_V25 => ("POST", "/api/v1/tz/v25/finalize-batch"),
+            #[cfg(feature = "experimental-suites")]
+            CMD_SIGN_BATCH_V25 => ("POST", "/api/v1/tz/v25/sign-batch"),
+            #[cfg(feature = "experimental-suites")]
+            CMD_SIGN_V25 => ("POST", "/api/v1/tz/v25/sign"),
+            #[cfg(feature = "experimental-suites")]
+            CMD_EIP8559_EXPORT_V25 => ("POST", "/api/v1/tz/v25/eip8559/export"),
+            #[cfg(feature = "experimental-suites")]
+            CMD_EIP8559_IMPORT_V25 => ("POST", "/api/v1/tz/v25/eip8559/import"),
             other => return Err(TeeError(format!("unsupported HTTP proxy cmd 0x{other:04x}"))),
         };
         Ok((method, format!("{}{path}", self.base_url)))

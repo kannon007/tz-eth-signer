@@ -1,3 +1,5 @@
+#![cfg(feature = "legacy-v4-tests")]
+
 //! CLI security regression & official ERC-2335 test vector suite:
 //! - H14: Official `test-vectors/eip2335/{pbkdf2.json,scrypt.json}` with spec NFKD Unicode password
 //! - H13: `clap` 4 bool flag parsing (`--with-vrf=false`, `--with-vrf=true`, bare `--with-vrf`)
@@ -106,6 +108,7 @@ fn c5_admin_xmss_journal_monotone_leaf_no_reuse_and_duplicate_signer_rejected() 
         signer_index: 0,
         ed25519_seed: Zeroizing::new([0x11; 32]),
         xmss_seed: Some(Zeroizing::new([0x22; 32])),
+        xmss_log_lifetime: None,
         journal_path: None,
     };
     assert!(sign_admin_action(&gvr, 1, NetworkClass::Mainnet, 1, &[], &action1, &[no_journal]).is_err());

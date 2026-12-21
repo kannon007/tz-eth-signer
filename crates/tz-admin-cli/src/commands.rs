@@ -30,6 +30,8 @@ use crate::client::{
 use crate::commands_ops::{
     run_admin_keygen, run_backup, run_import, run_presigned_exit, run_skip_ahead_recover, run_warm,
 };
+#[cfg(feature = "experimental-suites")]
+use crate::commands_v25::execute_v25;
 
 pub fn execute(cmd: Command, override_transport: Option<&dyn TeeTransport>) -> Result<Value, String> {
     match cmd {
@@ -207,10 +209,23 @@ pub fn execute(cmd: Command, override_transport: Option<&dyn TeeTransport>) -> R
                 curr_fork_version, fork_epoch, cache_dir.as_ref(), out.as_ref(), &auth,
             )
         }
+        #[cfg(feature = "experimental-suites")]
+        cmd @ (Command::V25Status { .. }
+        | Command::V25Pubkeys { .. }
+        | Command::V25Init(_)
+        | Command::V25Generate(_)
+        | Command::V25Promote(_)
+        | Command::V25Register(_)
+        | Command::V25SignPop(_)
+        | Command::V25Disable(_)
+        | Command::V25ResetDpa(_)
+        | Command::V25RotatePolicy(_)
+        | Command::V25ExportEip8559(_)
+        | Command::V25ImportEip8559(_)) => execute_v25(cmd, override_transport),
     }
 }
 
-fn open_if_none(args: &TransportArgs, override_tr: Option<&dyn TeeTransport>) -> Result<Option<Box<dyn TeeTransport>>, String> {
+pub(crate) fn open_if_none(args: &TransportArgs, override_tr: Option<&dyn TeeTransport>) -> Result<Option<Box<dyn TeeTransport>>, String> {
     if override_tr.is_some() { return Ok(None); }
     if args.tee && args.http_url.is_some() { return Err("specify --tee OR --http-url, not both".into()); }
     if args.tee {
@@ -328,7 +343,7 @@ pub(crate) fn parse_network(s: &str) -> Result<NetworkClass, String> {
         _ => Err(format!("invalid --network '{s}' (mainnet|testnet)")),
     }
 }
-fn parse_preset(s: &str) -> Result<NetworkPreset, String> {
+pub(crate) fn parse_preset(s: &str) -> Result<NetworkPreset, String> {
     match s.to_ascii_lowercase().as_str() {
         "mainnet" => Ok(NetworkPreset::Mainnet), "minimal" => Ok(NetworkPreset::Minimal),
         _ => Err(format!("invalid --preset '{s}' (mainnet|minimal)")),

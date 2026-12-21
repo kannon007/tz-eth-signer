@@ -5,6 +5,12 @@ use std::path::PathBuf;
 use clap::{ArgAction, Args, Parser, Subcommand};
 use tz_signer_http::transport::DEFAULT_TA_UUID;
 
+#[cfg(feature = "experimental-suites")]
+use crate::cli_v25::{
+    V25ExportEip8559Args, V25GenerateArgs, V25ImportEip8559Args, V25InitArgs, V25PromoteArgs,
+    V25RegisterArgs, V25RotatePolicyArgs, V25SignPopArgs, V25SlotAdminArgs,
+};
+
 #[derive(Debug, Parser)]
 #[command(name = "tz-admin-cli", version, about = "V4 TrustZone Post-Quantum Signer Admin CLI")]
 pub struct Cli {
@@ -170,4 +176,44 @@ pub enum Command {
     Status {
         #[command(flatten)] transport: TransportArgs,
     },
+    /// Query experimental v0.25 boot state, governance nonce/leaves, 48-slot status, ceremony, and telemetry.
+    #[cfg(feature = "experimental-suites")]
+    V25Status {
+        #[command(flatten)] transport: TransportArgs,
+    },
+    /// Query experimental v0.25 48-slot validator public keys.
+    #[cfg(feature = "experimental-suites")]
+    V25Pubkeys {
+        #[command(flatten)] transport: TransportArgs,
+    },
+    /// Clean-slate V5 `CMD_INIT_V25` bootstrap or S1..S5 stage resume (self-signed over `TZ-INIT-ID-V5`).
+    #[cfg(feature = "experimental-suites")]
+    V25Init(V25InitArgs),
+    /// Provision a V5 validator slot (`log_lifetime` 0..=16 pruned or 32 streaming ceremony).
+    #[cfg(feature = "experimental-suites")]
+    V25Generate(V25GenerateArgs),
+    /// Promote a finalized v0.25 2^32 production ceremony into active signing state.
+    #[cfg(feature = "experimental-suites")]
+    V25Promote(V25PromoteArgs),
+    /// Register a v0.25 validator public key with a domain-bound EIP-8483 proof of possession.
+    #[cfg(feature = "experimental-suites")]
+    V25Register(V25RegisterArgs),
+    /// Sign Secure-World EIP-8483 Proof-of-Possession (Validator 80 B / Builder 40 B `pq_data`).
+    #[cfg(feature = "experimental-suites")]
+    V25SignPop(V25SignPopArgs),
+    /// Permanently tombstone (disable) a V5 validator slot.
+    #[cfg(feature = "experimental-suites")]
+    V25Disable(V25SlotAdminArgs),
+    /// Reset a V5 validator slot sticky 3-strike DPA lockout counter.
+    #[cfg(feature = "experimental-suites")]
+    V25ResetDpa(V25SlotAdminArgs),
+    /// Rotate V5 governance admin policy, consensus policy, EpochLease, or Fixed/Orbit slot mode.
+    #[cfg(feature = "experimental-suites")]
+    V25RotatePolicy(V25RotatePolicyArgs),
+    /// Export EIP-8559 v6 slashing/leaf handover file (with optional permanent `--freeze-for-handover`).
+    #[cfg(feature = "experimental-suites")]
+    V25ExportEip8559(V25ExportEip8559Args),
+    /// Import EIP-8559 v6 handover file with monotonic union anti-rollback (never auto-unlocks disabled/DPA slots).
+    #[cfg(feature = "experimental-suites")]
+    V25ImportEip8559(V25ImportEip8559Args),
 }
