@@ -1,0 +1,15 @@
+[package]
+name = "tz-v5"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.96"
+license = "MIT OR Apache-2.0"
+
+[workspace]
+
+[features]
+default = []
+experimental-suites = ["dep:sha2"]
+
+[dependencies]
+sha2 = { version = "0.10.9", default-features = false, optional = true }

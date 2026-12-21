@@ -3,16 +3,30 @@
 
 extern crate alloc;
 
+#[cfg(feature = "experimental-suites")]
+pub mod admin_auth_v25;
 pub mod batch_wire;
 pub mod bounded;
 pub mod codec;
 pub mod commands;
 pub mod pq;
+#[cfg(feature = "experimental-suites")]
+pub mod pq_v25;
+#[cfg(feature = "experimental-suites")]
+pub mod pq_v25_ext;
 pub mod types;
 
-pub use codec::{decode_frame, encode_frame, WireError, MAX_WIRE_MESSAGE_SIZE, WIRE_MAGIC, WIRE_VERSION};
+#[cfg(feature = "experimental-suites")]
+pub use admin_auth_v25::*;
+pub use codec::{
+    decode_frame, encode_frame, WireError, MAX_WIRE_MESSAGE_SIZE, WIRE_MAGIC, WIRE_VERSION,
+};
 pub use commands::*;
 pub use pq::*;
+#[cfg(feature = "experimental-suites")]
+pub use pq_v25::*;
+#[cfg(feature = "experimental-suites")]
+pub use pq_v25_ext::*;
 pub use types::*;
 
 #[cfg(test)]
@@ -95,20 +109,16 @@ mod tests {
 
     #[test]
     fn bounded_wire_rejects_oom_amplifiers_and_boxes_xmss() {
-        // Boxing SignBatchItem::Xmss keeps enum size well under 1 KiB (was ~1.66 KiB).
         assert!(core::mem::size_of::<SignBatchItem>() < 1024);
 
-        // 65-item SignBatchRequest exceeds MAX_BATCH_SIZE=64 at decode time.
         let mut raw_batch = alloc::vec![b'T', b'Z', b'V', b'4', WIRE_VERSION];
         raw_batch.push(65u8);
         assert_eq!(decode_frame::<SignBatchRequest>(&raw_batch), Err(WireError::CodecError));
 
-        // 8-signer AdminPolicy exceeds MAX_ADMIN_SIGNERS=7 at decode time.
         let mut raw_admin = alloc::vec![b'T', b'Z', b'V', b'4', WIRE_VERSION, 1u8, 8u8];
         raw_admin.extend_from_slice(&[0u8; 32]);
         assert_eq!(decode_frame::<AdminPolicy>(&raw_admin), Err(WireError::CodecError));
 
-        // 65-bundle ImportEncryptedKeys exceeds MAX_IMPORT_BUNDLES=64 at decode time.
         let bad_imp = AdminAction::ImportEncryptedKeys {
             bundles: (0..65)
                 .map(|_| EncryptedKeyBundle {
@@ -121,7 +131,6 @@ mod tests {
         let encoded_imp = encode_frame(&bad_imp).unwrap();
         assert_eq!(decode_frame::<AdminAction>(&encoded_imp), Err(WireError::CodecError));
 
-        // 65-entry fee_recipient_allowlist exceeds MAX_FEE_RECIPIENT_ALLOWLIST=64.
         let bad_pol = PolicyConfig {
             preset: NetworkPreset::Mainnet,
             capella_fork_version: None,
@@ -137,7 +146,6 @@ mod tests {
         let encoded_pol = encode_frame(&bad_pol).unwrap();
         assert_eq!(decode_frame::<PolicyConfig>(&encoded_pol), Err(WireError::CodecError));
 
-        // > MAX_WIRE_TRANSACTIONS_PER_PAYLOAD empty transactions in ExecutionPayloadGloas rejected!
         let bad_payload = ExecutionPayloadGloas {
             parent_hash: [0; 32],
             fee_recipient: [0; 20],
@@ -162,7 +170,6 @@ mod tests {
         let encoded_pl = encode_frame(&bad_payload).unwrap();
         assert_eq!(decode_frame::<ExecutionPayloadGloas>(&encoded_pl), Err(WireError::CodecError));
 
-        // Cumulative > MAX_TOTAL_INTERCHANGE_ENTRIES across validators rejected at decode time!
         let bad_ic = InterchangeData {
             format_version: 5,
             genesis_validators_root: [0; 32],
@@ -181,4 +188,3 @@ mod tests {
         assert_eq!(decode_frame::<InterchangeData>(&encoded_ic), Err(WireError::CodecError));
     }
 }
-
