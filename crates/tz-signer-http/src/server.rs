@@ -37,20 +37,33 @@ pub struct HttpServerConfig {
     pub enable_admin_http: bool,
     pub enable_metrics: bool,
     pub tls_server_config: Option<Arc<ServerConfig>>,
+    #[cfg(feature = "experimental-suites")]
+    pub enable_v25_dev_routes: bool,
 }
 
 impl Default for HttpServerConfig {
     fn default() -> Self {
-        Self { enable_admin_http: false, enable_metrics: true, tls_server_config: None }
+        Self {
+            enable_admin_http: false,
+            enable_metrics: true,
+            tls_server_config: None,
+            #[cfg(feature = "experimental-suites")]
+            enable_v25_dev_routes: false,
+        }
     }
 }
 
 #[derive(Clone)]
-struct AppState {
-    scheduler: Arc<GroupCommitScheduler>,
+pub(crate) struct AppState {
+    pub(crate) scheduler: Arc<GroupCommitScheduler>,
     enable_metrics: bool,
 }
 
+/// Builds the Consensus HTTP router for `--bind`.
+///
+/// P2-3 Security Boundary: NEVER mounts `/api/v1/tz/*` admin routes on `--bind` (all `/api/v1/tz/*`
+/// requests return `404 Not Found`). Experimental `/api/v1/v25/*` JSON routes are mounted ONLY
+/// when `cfg.enable_v25_dev_routes` is explicitly set under `--features experimental-suites`.
 pub fn build_router(scheduler: Arc<GroupCommitScheduler>, cfg: &HttpServerConfig) -> Router {
     let state = AppState {
         scheduler,
@@ -60,23 +73,48 @@ pub fn build_router(scheduler: Arc<GroupCommitScheduler>, cfg: &HttpServerConfig
         .route("/upcheck", get(handle_upcheck))
         .route("/api/v1/eth2/publicKeys", get(handle_bls_pubkeys))
         .route("/api/v1/eth2/sign/{pubkey}", post(handle_bls_sign))
-        .route("/api/v1/pq/publicKeys", get(handle_pq_pubkeys))
-        .route("/api/v1/pq/sign/{pubkey}", post(handle_pq_sign))
-        .route("/api/v1/pq/vrf/{pubkey}", post(handle_pq_vrf))
-        .route("/api/v1/pq/pop", post(handle_pq_pop))
         .route("/metrics", get(handle_metrics));
 
-    if cfg.enable_admin_http {
+    if tz_signer_core::production_pq_enabled() {
         router = router
-            .route("/api/v1/tz/status", get(|State(st): State<AppState>| async move { proxy_cmd(&st, CMD_GET_STATUS, Bytes::new()).await }))
-            .route("/api/v1/tz/pubkeys", get(|State(st): State<AppState>| async move { proxy_cmd(&st, CMD_GET_PUBKEYS, Bytes::new()).await }))
-            .route("/api/v1/tz/init", post(|State(st): State<AppState>, b: Bytes| async move { proxy_cmd(&st, CMD_INIT, b).await }))
-            .route("/api/v1/tz/admin", post(|State(st): State<AppState>, b: Bytes| async move { proxy_cmd(&st, CMD_ADMIN, b).await }))
+            .route("/api/v1/pq/publicKeys", get(handle_pq_pubkeys))
+            .route("/api/v1/pq/sign/{pubkey}", post(handle_pq_sign))
+            .route("/api/v1/pq/vrf/{pubkey}", post(handle_pq_vrf))
+            .route("/api/v1/pq/pop", post(handle_pq_pop));
+    }
+
+    #[cfg(feature = "experimental-suites")]
+    if cfg.enable_v25_dev_routes {
+        router = crate::v25_routes::mount_v25_consensus_routes(router);
+    }
+
+    router.layer(DefaultBodyLimit::max(MAX_BODY_BYTES)).with_state(state)
+}
+
+/// Builds the dedicated Admin mTLS router for `--admin-bind` hosting all `/api/v1/tz/*` routes.
+pub fn build_admin_router(scheduler: Arc<GroupCommitScheduler>, cfg: &HttpServerConfig) -> Router {
+    let state = AppState {
+        scheduler,
+        enable_metrics: cfg.enable_metrics,
+    };
+    let mut router = Router::new()
+        .route("/api/v1/tz/status", get(|State(st): State<AppState>| async move { proxy_cmd(&st, CMD_GET_STATUS, Bytes::new()).await }))
+        .route("/api/v1/tz/pubkeys", get(|State(st): State<AppState>| async move { proxy_cmd(&st, CMD_GET_PUBKEYS, Bytes::new()).await }))
+        .route("/api/v1/tz/init", post(|State(st): State<AppState>, b: Bytes| async move { proxy_cmd(&st, CMD_INIT, b).await }))
+        .route("/api/v1/tz/admin", post(|State(st): State<AppState>, b: Bytes| async move { proxy_cmd(&st, CMD_ADMIN, b).await }));
+
+    if tz_signer_core::production_pq_enabled() {
+        router = router
             .route("/api/v1/tz/export-leaves", post(|State(st): State<AppState>, b: Bytes| async move { proxy_cmd(&st, CMD_EXPORT_PUBLIC_LEAVES, b).await }))
             .route("/api/v1/tz/finalize-tree", post(|State(st): State<AppState>, b: Bytes| async move { proxy_cmd(&st, CMD_FINALIZE_TREE, b).await }))
             .route("/api/v1/tz/derive-r0", post(|State(st): State<AppState>, b: Bytes| async move { proxy_cmd(&st, CMD_DERIVE_R0, b).await }))
             .route("/api/v1/tz/warm/{slot_id}", post(handle_tz_warm))
             .route("/api/v1/tz/witness/{slot_id}/{leaf_index}", get(handle_tz_witness));
+    }
+
+    #[cfg(feature = "experimental-suites")]
+    if tz_signer_core::production_pq_enabled() || cfg.enable_v25_dev_routes {
+        router = crate::v25_routes::mount_v25_admin_routes(router);
     }
 
     router.layer(DefaultBodyLimit::max(MAX_BODY_BYTES)).with_state(state)
@@ -273,7 +311,7 @@ async fn handle_metrics(State(st): State<AppState>) -> Response {
     (StatusCode::OK, [(header::CONTENT_TYPE, "text/plain; version=0.0.4; charset=utf-8")], body).into_response()
 }
 
-async fn proxy_cmd(st: &AppState, cmd_id: u32, body: Bytes) -> Response {
+pub(crate) async fn proxy_cmd(st: &AppState, cmd_id: u32, body: Bytes) -> Response {
     let frame = Zeroizing::new(body.to_vec());
     match st.scheduler.invoke_raw_zeroized(cmd_id, frame).await {
         Ok(raw) => (StatusCode::OK, [(header::CONTENT_TYPE, "application/octet-stream")], raw).into_response(),
@@ -319,10 +357,10 @@ async fn handle_tz_witness(State(st): State<AppState>, Path((slot_id, leaf_index
     }
 }
 
-fn json_err(status: StatusCode, msg: String) -> Response {
+pub(crate) fn json_err(status: StatusCode, msg: String) -> Response {
     (status, Json(ErrorBodyDto { error: msg })).into_response()
 }
-fn ta_err_response(err: TaError) -> Response {
+pub(crate) fn ta_err_response(err: TaError) -> Response {
     json_err(StatusCode::from_u16(ta_error_http_status(err)).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR), format!("{err:?}"))
 }
 fn schedule_err_response(err: ScheduleError) -> Response {

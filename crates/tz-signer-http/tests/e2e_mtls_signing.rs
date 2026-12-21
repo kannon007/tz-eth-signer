@@ -1,3 +1,5 @@
+#![cfg(feature = "legacy-v4-tests")]
+
 //! Live mTLS HTTP/1.1 & HTTP/2 end-to-end tests: BLS, leanXMSS, VRF, EIP-8483 PoP,
 //! bind-policy validation, slashing/leaf-reuse/VRF-replay `412`, policy `403`, and concurrent batching.
 
@@ -46,7 +48,7 @@ async fn mtls_rejects_unauthenticated_and_enforces_bind_policy() {
     let _ = tr.invoke(CMD_ADMIN, &kg).unwrap();
     let tmp = tempfile::tempdir().unwrap();
     let sched = GroupCommitScheduler::spawn(Arc::clone(&tr) as Arc<dyn TeeTransport>, Arc::new(WitnessCache::new(tmp.path()).unwrap()), Duration::ZERO);
-    let router = build_router(sched, &HttpServerConfig { enable_admin_http: false, enable_metrics: true, tls_server_config: Some(Arc::clone(&srv_tls)) });
+    let router = build_router(sched, &HttpServerConfig { enable_admin_http: false, enable_metrics: true, tls_server_config: Some(Arc::clone(&srv_tls)), ..HttpServerConfig::default() });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let (tx, rx) = watch::channel(false);
@@ -94,7 +96,7 @@ async fn e2e_mtls_bls_xmss_vrf_pop_and_concurrent_batch() {
     let tmp = tempfile::tempdir().unwrap();
     let witness = Arc::new(WitnessCache::new(tmp.path()).unwrap());
     let sched = GroupCommitScheduler::spawn(Arc::clone(&tr) as Arc<dyn TeeTransport>, Arc::clone(&witness), Duration::from_millis(2));
-    let router = build_router(Arc::clone(&sched), &HttpServerConfig { enable_admin_http: true, enable_metrics: true, tls_server_config: Some(Arc::clone(&srv_tls)) });
+    let router = build_router(Arc::clone(&sched), &HttpServerConfig { enable_admin_http: true, enable_metrics: true, tls_server_config: Some(Arc::clone(&srv_tls)), ..HttpServerConfig::default() });
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

@@ -27,7 +27,7 @@ fn build_msg_template(pp: &[u8; XMSS_PP_LEN], leaf_index: u32, message: &Bytes32
     input[0..16].copy_from_slice(pp);
     input[16..32].copy_from_slice(&addr);
     input[32..64].copy_from_slice(message);
-    keccak256::final_state(&input)
+    tz_signer_core::crypto::keccak_sponge::final_state(&input)
 }
 
 fn grind_range(
@@ -48,7 +48,7 @@ fn grind_range(
         for (i, v) in values[..n].iter_mut().enumerate() {
             *v = base.wrapping_add(u128::from(pos + i as u32));
         }
-        keccak256::digest_halves_from(template, 8, &values[..n], &mut digests[..n]);
+        for i in 0..n { digests[i] = tz_signer_core::crypto::keccak_sponge::digest_128_from_final(template, 8, values[i]); }
         if let Some(hit) = digests[..n].iter().position(|&d| xmss::is_codeword(d)) {
             return Some(pos + hit as u32);
         }

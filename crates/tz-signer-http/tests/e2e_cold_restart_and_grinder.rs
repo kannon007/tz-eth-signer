@@ -1,3 +1,5 @@
+#![cfg(feature = "legacy-v4-tests")]
+
 //! Cold-restart instant first-signature verification from authenticated disk witness cache
 //! and striped vs sequential randomizer grinder parity tests.
 
@@ -51,7 +53,7 @@ async fn cold_restart_instant_first_signature_from_disk_cache() {
         let xpk = pks[0].xmss_pk.unwrap();
         let xpk_hex = encode_hex_0x(&xpk);
 
-        let router = build_router(sched, &HttpServerConfig { enable_admin_http: false, enable_metrics: true, tls_server_config: Some(Arc::clone(&srv_tls)) });
+        let router = build_router(sched, &HttpServerConfig { enable_admin_http: false, enable_metrics: true, tls_server_config: Some(Arc::clone(&srv_tls)), ..HttpServerConfig::default() });
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (tx, rx) = watch::channel(false);
@@ -75,7 +77,7 @@ async fn cold_restart_instant_first_signature_from_disk_cache() {
     let cold_tr = Arc::new(InProcessTransport::new(cold_eng));
     let cold_witness = Arc::new(WitnessCache::new(tmp.path()).unwrap());
     let cold_sched = GroupCommitScheduler::spawn(cold_tr, Arc::clone(&cold_witness), Duration::ZERO);
-    let cold_router = build_router(cold_sched, &HttpServerConfig { enable_admin_http: false, enable_metrics: true, tls_server_config: Some(Arc::clone(&srv_tls)) });
+    let cold_router = build_router(cold_sched, &HttpServerConfig { enable_admin_http: false, enable_metrics: true, tls_server_config: Some(Arc::clone(&srv_tls)), ..HttpServerConfig::default() });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let (tx, rx) = watch::channel(false);

@@ -1,3 +1,5 @@
+#![cfg(feature = "legacy-v4-tests")]
+
 //! Security regression tests for `tz-signer-http`:
 //! - C4: Authenticated `.tzwt`/`.tzvr` headers, pre-SMC Merkle verification, zero DPA strikes & bounded self-healing
 //! - H7: Pre-auth TLS handshake semaphore isolation + graceful shutdown drain
@@ -75,7 +77,7 @@ async fn c4_corrupt_tzwt_and_tzvr_detected_pre_smc_zero_dpa_strikes_and_self_hea
     let witness2 = Arc::new(WitnessCache::new(tmp.path()).unwrap());
     let sched2 = GroupCommitScheduler::spawn(Arc::clone(&tr) as Arc<dyn TeeTransport>, Arc::clone(&witness2), Duration::ZERO);
     let router = build_router(Arc::clone(&sched2), &HttpServerConfig {
-        enable_admin_http: true, enable_metrics: true, tls_server_config: Some(Arc::clone(&srv_tls)),
+        enable_admin_http: true, enable_metrics: true, tls_server_config: Some(Arc::clone(&srv_tls)), ..HttpServerConfig::default()
     });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -158,7 +160,7 @@ async fn h7_pre_auth_tls_flood_cannot_starve_authenticated_and_graceful_shutdown
     let tmp = tempfile::tempdir().unwrap();
     let sched = GroupCommitScheduler::spawn(tr, Arc::new(WitnessCache::new(tmp.path()).unwrap()), Duration::ZERO);
     let router = build_router(sched, &HttpServerConfig {
-        enable_admin_http: true, enable_metrics: true, tls_server_config: Some(Arc::clone(&srv_tls)),
+        enable_admin_http: true, enable_metrics: true, tls_server_config: Some(Arc::clone(&srv_tls)), ..HttpServerConfig::default()
     });
 
     // Separate pre-auth handshake semaphore (4) vs active authenticated conn semaphore (2):

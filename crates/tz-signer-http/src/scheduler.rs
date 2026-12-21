@@ -179,6 +179,9 @@ impl GroupCommitScheduler {
         self.enqueue(|reply| PendingSign::Bls { pubkey, payload, expected, reply }).await
     }
     pub async fn sign_xmss(&self, xmss_pk: Bytes32, duty: PqDutyPayload, expected: Option<Root>) -> Result<SignOutcome, ScheduleError> {
+        if !tz_signer_core::production_pq_enabled() {
+            return Err(ScheduleError::Ta(TaError::InvalidScheme));
+        }
         self.enqueue(|reply| PendingSign::Xmss {
             xmss_pk, duty, expected,
             witness_retries: MAX_WITNESS_SELF_HEAL_RETRIES,
@@ -187,6 +190,9 @@ impl GroupCommitScheduler {
         }).await
     }
     pub async fn reveal_vrf(&self, xmss_pk: Bytes32, fork_info: ForkInfo, slot: u64) -> Result<SignOutcome, ScheduleError> {
+        if !tz_signer_core::production_pq_enabled() {
+            return Err(ScheduleError::Ta(TaError::InvalidScheme));
+        }
         self.enqueue(|reply| PendingSign::Vrf {
             xmss_pk, fork_info, slot, witness_retries: MAX_WITNESS_SELF_HEAL_RETRIES, reply,
         }).await
@@ -199,6 +205,9 @@ impl GroupCommitScheduler {
     }
 
     pub async fn warm_validator_trees(&self, slot_id: ValidatorSlotId, bottom_trees: &[u16], vrf_chunks: &[u64]) -> Result<(), ScheduleError> {
+        if !tz_signer_core::production_pq_enabled() {
+            return Err(ScheduleError::Ta(TaError::InvalidScheme));
+        }
         warm_validator_trees_impl(self, slot_id, bottom_trees, vrf_chunks, None).await
     }
 
@@ -209,11 +218,17 @@ impl GroupCommitScheduler {
         vrf_chunks: &[u64],
         cancel: Option<Arc<AtomicBool>>,
     ) -> Result<(), ScheduleError> {
+        if !tz_signer_core::production_pq_enabled() {
+            return Err(ScheduleError::Ta(TaError::InvalidScheme));
+        }
         warm_validator_trees_impl(self, slot_id, bottom_trees, vrf_chunks, cancel).await
     }
 
     /// Returns a cryptographically verified `XmssWitness` (self-healing once on corrupt disk file).
     pub async fn get_verified_xmss_witness(&self, slot_id: ValidatorSlotId, leaf_index: u32) -> Result<XmssWitness, ScheduleError> {
+        if !tz_signer_core::production_pq_enabled() {
+            return Err(ScheduleError::Ta(TaError::InvalidScheme));
+        }
         if self.meta_dirty.load(Ordering::Acquire) || self.meta.read().unwrap_or_else(|e| e.into_inner()).status.is_none() {
             let _ = self.refresh_metadata().await?;
         }

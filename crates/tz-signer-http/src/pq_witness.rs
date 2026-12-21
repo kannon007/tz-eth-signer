@@ -34,6 +34,8 @@ pub struct WitnessCache {
     cache_dir: PathBuf,
     xmss: RwLock<HashMap<XmssCacheKey, Arc<XmssTreeFile>>>,
     vrf: RwLock<HashMap<(ValidatorSlotId, u64), Arc<VrfTreeFile>>>,
+    #[cfg(feature = "experimental-suites")]
+    v25: Arc<crate::v25_witness::V25WitnessCache>,
     pub mem_hits: AtomicU64,
     pub disk_cold_loads: AtomicU64,
 }
@@ -42,16 +44,22 @@ impl WitnessCache {
     pub fn new(cache_dir: impl Into<PathBuf>) -> Result<Self, WitnessError> {
         let dir = cache_dir.into();
         fs::create_dir_all(&dir)?;
+        #[cfg(feature = "experimental-suites")]
+        let v25 = Arc::new(crate::v25_witness::V25WitnessCache::new(dir.join("v25"))?);
         Ok(Self {
             cache_dir: dir,
             xmss: RwLock::new(HashMap::new()),
             vrf: RwLock::new(HashMap::new()),
+            #[cfg(feature = "experimental-suites")]
+            v25,
             mem_hits: AtomicU64::new(0),
             disk_cold_loads: AtomicU64::new(0),
         })
     }
 
     pub fn cache_dir(&self) -> &Path { &self.cache_dir }
+    #[cfg(feature = "experimental-suites")]
+    pub fn v25(&self) -> &Arc<crate::v25_witness::V25WitnessCache> { &self.v25 }
     pub fn top_path(&self, slot_id: ValidatorSlotId) -> PathBuf {
         self.cache_dir.join(format!("slot_{:04}_top.tzwt", slot_id.0))
     }
