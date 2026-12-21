@@ -1,34 +1,56 @@
-//! OP-TEE `TEE_STORAGE_PRIVATE_RPMB` (`CFG_REE_FS=n`) backend for crash-atomic A/B ping-pong
-//! `RpmbStorage`.
+//! OP-TEE `TEE_STORAGE_PRIVATE_RPMB` (`CFG_REE_FS=n`) backend for crash-atomic V4 A/B ping-pong
+//! slots and V5 raw multi-object persistence + F4 mutual-exclusion probes.
 
 use alloc::vec::Vec;
 
 use optee_utee::{
     DataFlag, ErrorKind, GenericObject, ObjectStorageConstants, PersistentObject, Whence,
 };
-use tz_signer_core::{SecureStorage, StorageSlot};
+use tz_signer_core::{RawObjectState, SecureStorage, StorageSlot};
 
+#[cfg(not(feature = "v25-dev-unlocked"))]
+use crate::rpmb_ab::Side;
 use crate::rpmb_ab::{
-    AbError, AbStorage, RawReadOutcome, RawSlotBackend, Side, ZeroizingBuf,
-    MAX_RPMB_ENVELOPE_BYTES, RPMB_IO_CHUNK_BYTES,
+    AbError, AbStorage, RawReadOutcome, RawSlotBackend, ZeroizingBuf, MAX_RPMB_ENVELOPE_BYTES,
+    RPMB_IO_CHUNK_BYTES,
+};
+use crate::rpmb_v5::{
+    delete_raw_object_optee, is_corrupt_kind, read_raw_object_optee, rpmb_frames_for_len,
+    write_all_chunked, write_raw_object_optee,
 };
 
-fn is_corrupt_kind(kind: ErrorKind) -> bool {
-    matches!(kind, ErrorKind::CorruptObject | ErrorKind::CorruptObject2)
-}
-
-fn write_all_chunked(
-    obj: &mut PersistentObject,
-    data: &[u8],
-) -> core::result::Result<(), ErrorKind> {
-    for chunk in data.chunks(RPMB_IO_CHUNK_BYTES) {
-        obj.write(chunk).map_err(|e| e.kind())?;
-    }
-    Ok(())
-}
-
 /// Raw OP-TEE persistent-object backend strictly bound to `ObjectStorageConstants::PrivateRpmb`.
-pub struct OpteeRpmbBackend;
+pub struct OpteeRpmbBackend {
+    rpmb_frames_written: u64,
+}
+
+impl OpteeRpmbBackend {
+    pub const fn new() -> Self {
+        Self {
+            rpmb_frames_written: 0,
+        }
+    }
+
+    pub const fn rpmb_frames_written(&self) -> u64 {
+        self.rpmb_frames_written
+    }
+
+    pub fn read_raw_v5(&self, object_id: &[u8]) -> core::result::Result<RawObjectState, ErrorKind> {
+        read_raw_object_optee(object_id)
+    }
+
+    pub fn write_raw_v5(
+        &mut self,
+        object_id: &[u8],
+        data: &[u8],
+    ) -> core::result::Result<(), ErrorKind> {
+        write_raw_object_optee(object_id, data, &mut self.rpmb_frames_written)
+    }
+
+    pub fn delete_raw_v5(&mut self, object_id: &[u8]) -> core::result::Result<(), ErrorKind> {
+        delete_raw_object_optee(object_id, &mut self.rpmb_frames_written)
+    }
+}
 
 impl RawSlotBackend for OpteeRpmbBackend {
     type Error = ErrorKind;
@@ -43,6 +65,9 @@ impl RawSlotBackend for OpteeRpmbBackend {
     }
 
     fn read_raw(&self, object_id: &[u8]) -> core::result::Result<RawReadOutcome, Self::Error> {
+        #[cfg(feature = "v25-dev-unlocked")]
+        crate::metrics_v5::sample_stack();
+
         let mut obj = match PersistentObject::open(
             ObjectStorageConstants::PrivateRpmb,
             object_id,
@@ -84,6 +109,9 @@ impl RawSlotBackend for OpteeRpmbBackend {
     }
 
     fn write_raw(&mut self, object_id: &[u8], data: &[u8]) -> core::result::Result<(), Self::Error> {
+        #[cfg(feature = "v25-dev-unlocked")]
+        crate::metrics_v5::sample_stack();
+
         // Target is ALWAYS the INACTIVE A/B object (`*_a` or `*_b`), leaving the active generation
         // untouched throughout write + truncate.
         match PersistentObject::open(
@@ -100,7 +128,6 @@ impl RawSlotBackend for OpteeRpmbBackend {
                     // Strictly propagate truncate errors — never discard!
                     obj.truncate(new_len).map_err(|e| e.kind())?;
                 }
-                Ok(())
             }
             Err(e) if e.kind() == ErrorKind::ItemNotFound || is_corrupt_kind(e.kind()) => {
                 // Create (or overwrite corrupt inactive side) without touching the active side.
@@ -123,28 +150,33 @@ impl RawSlotBackend for OpteeRpmbBackend {
                     obj.seek(offset, Whence::DataSeekSet).map_err(|e| e.kind())?;
                     write_all_chunked(&mut obj, &data[first_chunk..])?;
                 }
-                Ok(())
             }
-            Err(e) => Err(e.kind()),
+            Err(e) => return Err(e.kind()),
         }
+
+        self.rpmb_frames_written = self
+            .rpmb_frames_written
+            .saturating_add(rpmb_frames_for_len(data.len()));
+        Ok(())
     }
 }
 
-/// SecureStorage implementation backed exclusively by crash-atomic A/B `TEE_STORAGE_PRIVATE_RPMB`.
-///
-/// Persists 3 logical slots across 6 ping-pong RPMB objects:
-/// - `tz_signer_vault_v4_{a,b}`: cold chain-locked vault, admin quorum, validator seeds, VRF roots.
-/// - `tz_signer_sdir_v4_{a,b}`: append-only dual-key directory.
-/// - `tz_signer_swm_v4_{a,b}`: hot fixed `84 B`/validator ledger (ONLY slot written on `CMD_SIGN_BATCH`).
+/// `SecureStorage` implementation backed exclusively by `TEE_STORAGE_PRIVATE_RPMB`:
+/// - V4 A/B ping-pong slots (`tz_signer_{vault,sdir,swm}_v4_{a,b}`).
+/// - Raw named object I/O for V5 multi-object persistence and bidirectional F4 probes.
+/// - Deterministic 256-byte RPMB data-frame write counter telemetry.
 pub struct RpmbStorage {
     inner: AbStorage<OpteeRpmbBackend>,
 }
 
 impl RpmbStorage {
     pub fn new() -> Self {
-        Self { inner: AbStorage::new(OpteeRpmbBackend) }
+        Self {
+            inner: AbStorage::new(OpteeRpmbBackend::new()),
+        }
     }
 
+    #[cfg(not(feature = "v25-dev-unlocked"))]
     pub fn slot_state(&self, slot: StorageSlot) -> (u64, Option<Side>) {
         self.inner.slot_state(slot)
     }
@@ -163,5 +195,31 @@ impl SecureStorage for RpmbStorage {
         data: &[u8],
     ) -> core::result::Result<(), Self::Error> {
         self.inner.commit_slot(slot, data)
+    }
+
+    fn read_raw_object(
+        &self,
+        object_id: &[u8],
+    ) -> core::result::Result<RawObjectState, Self::Error> {
+        self.inner.backend().read_raw_v5(object_id)
+    }
+
+    fn write_raw_object(
+        &mut self,
+        object_id: &[u8],
+        data: &[u8],
+    ) -> Option<core::result::Result<(), Self::Error>> {
+        Some(self.inner.backend_mut().write_raw_v5(object_id, data))
+    }
+
+    fn delete_raw_object(
+        &mut self,
+        object_id: &[u8],
+    ) -> Option<core::result::Result<(), Self::Error>> {
+        Some(self.inner.backend_mut().delete_raw_v5(object_id))
+    }
+
+    fn rpmb_write_counter(&self) -> Option<u64> {
+        Some(self.inner.backend().rpmb_frames_written())
     }
 }

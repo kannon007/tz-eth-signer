@@ -40,6 +40,10 @@ fn peek_small_varint(bytes: &[u8]) -> usize {
 /// For `CMD_ADMIN`, inspects ONLY the 1-byte `AdminAction` discriminant in `env.raw_action`
 /// (preserving the invariant of zero unauthenticated `AdminAction` deserialization).
 pub fn min_output_capacity(cmd_id: u32, input_frame: &[u8], slot_count: usize) -> usize {
+    #[cfg(feature = "experimental-suites")]
+    if let Some(cap) = crate::attest_v25::min_output_capacity_v25(cmd_id, input_frame, slot_count) {
+        return cap;
+    }
     match cmd_id {
         CMD_INIT => 256,
         CMD_FINALIZE_TREE => match decode_frame::<FinalizeTreeRequest>(input_frame) {
@@ -99,6 +103,10 @@ pub fn min_output_capacity(cmd_id: u32, input_frame: &[u8], slot_count: usize) -
 /// Always called after `dispatch_command` returns (even if `p1_out` is too short) so every
 /// committed RPMB governance transition is recorded on UART1.
 pub fn log_public_attestation(cmd_id: u32, input_framed: &[u8], output_framed: &[u8]) {
+    #[cfg(feature = "experimental-suites")]
+    if crate::attest_v25::log_public_attestation_v25(cmd_id, input_framed, output_framed) {
+        return;
+    }
     match cmd_id {
         CMD_INIT => {
             if let Ok(TaResult::Ok(resp)) = decode_frame::<TaResult<InitResponse>>(output_framed) {

@@ -9,6 +9,8 @@ description = "OP-TEE V4 Trusted Application (S-EL0, no_std) for Arm TrustZone D
 [workspace]
 
 [features]
+experimental-suites = ["tz-signer-core/experimental-suites", "tz-signer-wire/experimental-suites"]
+v25-dev-unlocked = ["experimental-suites", "tz-signer-core/v25-dev-unlocked"]
 default = []
 
 [dependencies]
