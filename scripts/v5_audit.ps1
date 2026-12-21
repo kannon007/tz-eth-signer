@@ -11,19 +11,21 @@ New-Item -ItemType Directory -Force $out | Out-Null
 function Invoke-CargoCapture {
     param([string]$Name, [string[]]$Arguments)
     $path = Join-Path $out $Name
+    $errPath = Join-Path $out ($Name + '.stderr')
     $old = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     Push-Location $repoRoot
     try {
-        & cargo +1.96.0 @Arguments *> $path
+        & cargo +1.96.0 @Arguments 1> $path 2> $errPath
         $code = $LASTEXITCODE
     } finally {
         Pop-Location
         $ErrorActionPreference = $old
     }
     if ($code -ne 0) {
-        $tail = (Get-Content -LiteralPath $path -Tail 40 -ErrorAction SilentlyContinue) -join "`n"
-        throw "cargo command failed for $Name (exit $code):`n$tail"
+        $errTail = (Get-Content -LiteralPath $errPath -Tail 40 -ErrorAction SilentlyContinue) -join "`n"
+        $outTail = (Get-Content -LiteralPath $path -Tail 40 -ErrorAction SilentlyContinue) -join "`n"
+        throw "cargo command failed for $Name (exit $code):`n$errTail`n$outTail"
     }
     return (Get-Content -LiteralPath $path -Raw)
 }
