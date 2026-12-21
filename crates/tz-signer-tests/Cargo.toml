@@ -8,11 +8,11 @@ repository.workspace = true
 description = "Zero-mock verification & Amendment 1 benchmark suite for tz-eth-signer V4 (840/840 SSZ, 38/38 EIP-3076, 81/81 BLS, upstream leanVM leanXMSS parity, VRF, adversarial security, 4-metric benchmarks)"
 
 [dependencies]
+lean_xmss = { workspace = true, optional = true }
 tz-signer-wire = { workspace = true }
 tz-signer-core = { workspace = true, features = ["test-utils"] }
 tz-signer-http = { path = "../tz-signer-http" }
 keccak256 = { workspace = true }
-lean_xmss = { workspace = true }
 ed25519-dalek = { workspace = true }
 postcard = { workspace = true }
 serde = { version = "1.0", features = ["derive"] }
@@ -22,3 +22,17 @@ hex = "0.4"
 rayon = "1.10"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 zeroize = { workspace = true }
+
+[features]
+legacy-v4-bench = ["dep:lean_xmss"]
+experimental-suites = ["tz-signer-core/experimental-suites"]
+v25-dev-unlocked = ["experimental-suites", "tz-signer-core/v25-dev-unlocked"]
+legacy-v4-tests = []
+default = []
+
+[dev-dependencies]
+lean_xmss = { workspace = true }
+
+[[bin]]
+name = "bench_amendment1"
+required-features = ["legacy-v4-bench"]

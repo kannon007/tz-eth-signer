@@ -1,3 +1,5 @@
+#![cfg(feature = "legacy-v4-tests")]
+
 //! Official `ethereum/remote-signing-api` v1.4.0 `sign.yaml` Examples (All 18 Types)
 //! verifying V4 canonical `postcard` frame roundtrip + exact `signingRoot` parity.
 

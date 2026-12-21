@@ -39,6 +39,7 @@ pub(crate) fn commit_staged<S: SecureStorage>(
     storage.commit_slot(StorageSlot::Vault, vault.encode_vault()?.as_slice()).map_err(|_| TaError::StorageError)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn execute_admin<S: SecureStorage, E: EntropySource>(
     vault: &mut VaultState,
     ledger: &mut HotLedger,
@@ -71,6 +72,9 @@ pub fn execute_admin<S: SecureStorage, E: EntropySource>(
 
     let response = match action {
         AdminAction::GenerateKey { scheme_id, with_vrf, inline_finalize_top } => {
+            if !crate::production_pq_enabled() && (scheme_id != tz_signer_wire::SCHEME_BLS || with_vrf) {
+                return Err(TaError::InvalidScheme);
+            }
             validate_scheme_id(scheme_id)?;
             let info = stage_generate_key(&mut staged_vault, &mut staged_ledger, entropy, scheme_id, with_vrf, inline_finalize_top)?;
             dirty_sdir = true;
@@ -88,6 +92,9 @@ pub fn execute_admin<S: SecureStorage, E: EntropySource>(
                 if !seen_ephemeral.insert(b.ephemeral_x25519_pk) {
                     return Err(TaError::CryptoError);
                 }
+                if !crate::production_pq_enabled() && b.scheme_id != tz_signer_wire::SCHEME_BLS {
+                    return Err(TaError::InvalidScheme);
+                }
                 validate_scheme_id(b.scheme_id)?;
                 let pt = staged_vault.import_x25519_sk.decrypt_pq_envelope(
                     IMPORT_KEY_DOMAIN_PREFIX, &staged_vault.pq_psk, &b.ephemeral_x25519_pk,
@@ -97,7 +104,8 @@ pub fn execute_admin<S: SecureStorage, E: EntropySource>(
                 let (secret, rem) = postcard::take_from_bytes::<KeyImportSecret>(pt.as_slice())
                     .map_err(|_| TaError::InvalidFrame)?;
                 if !rem.is_empty() { return Err(TaError::InvalidFrame); }
-                imported.push(stage_import_key(&mut staged_vault, &mut staged_ledger, b.scheme_id, &secret)?);
+                let info = stage_import_key(&mut staged_vault, &mut staged_ledger, b.scheme_id, &secret)?;
+                imported.push(info);
             }
             dirty_sdir = true;
             dirty_swm = true;
@@ -218,11 +226,17 @@ pub fn execute_admin<S: SecureStorage, E: EntropySource>(
             AdminResponse::PolicyUpdated
         }
         AdminAction::SignEip8483Pop { slot_id, witness, c_offset } => {
+            if !crate::production_pq_enabled() {
+                return Err(TaError::InvalidScheme);
+            }
             return exec_sign_eip8483_pop(
                 vault, ledger, r0_counts, storage, staged_vault, staged_ledger, slot_id, &witness, c_offset,
             );
         }
         AdminAction::SignPreSignedExit { slot_id, fork_info, voluntary_exit, xmss_witness } => {
+            if !crate::production_pq_enabled() && xmss_witness.is_some() {
+                return Err(TaError::InvalidScheme);
+            }
             return exec_sign_presigned_exit(
                 vault, ledger, r0_counts, storage, staged_vault, staged_ledger, slot_id, &fork_info, &voluntary_exit, xmss_witness.as_ref(),
             );
@@ -237,6 +251,10 @@ pub fn execute_admin<S: SecureStorage, E: EntropySource>(
                 crate::ledger::SlashingError::CapacityExceeded => TaError::CapacityExceeded,
                 _ => TaError::PolicyViolation,
             })?;
+            // Never commit an invalid or ambiguous history to a live validator.
+            if res.contains_slashable_data {
+                return Err(TaError::PolicyViolation);
+            }
             for (pk, bls_rec) in merged {
                 if let Some(&slot_id) = staged_vault.bls_index.get(&pk) {
                     staged_ledger.records[usize::from(slot_id.0)].bls = bls_rec;

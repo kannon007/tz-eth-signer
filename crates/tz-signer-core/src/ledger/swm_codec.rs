@@ -90,10 +90,12 @@ impl SlotLedgerRecord {
             return Err(LedgerError::CorruptedLedger);
         }
         let (highest_source_epoch, highest_target_epoch) = if (flags & FLAG_HAS_BLS_ATT) != 0 {
-            (
-                Some(u64::from_le_bytes(b[0..8].try_into().unwrap())),
-                Some(u64::from_le_bytes(b[8..16].try_into().unwrap())),
-            )
+            let source = u64::from_le_bytes(b[0..8].try_into().unwrap());
+            let target = u64::from_le_bytes(b[8..16].try_into().unwrap());
+            if !crate::valid_vote(source, target) {
+                return Err(LedgerError::CorruptedLedger);
+            }
+            (Some(source), Some(target))
         } else {
             if b[0..16].iter().any(|&x| x != 0) { return Err(LedgerError::CorruptedLedger); }
             (None, None)

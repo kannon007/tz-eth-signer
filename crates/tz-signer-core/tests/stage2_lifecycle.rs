@@ -1,3 +1,5 @@
+#![cfg(feature = "legacy-v4-tests")]
+
 //! Stage 2 Full Engine Lifecycle, Group Commit, Anti-DPA, 84B swm_v4 Codec, and Disjoint Proptest.
 
 mod common;

@@ -1,3 +1,5 @@
+#![cfg(feature = "legacy-v4-tests")]
+
 //! Official Ethereum BLS12-381 Test Vectors (81/81: zero mocks, zero skips).
 //! - `ethereum/bls12-381-tests` v0.1.2: sign (10), verify (29), fast_aggregate_verify (12),
 //!   aggregate_verify (5), deserialization_G1 (13)

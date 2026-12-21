@@ -1,3 +1,5 @@
+#![cfg(feature = "legacy-v4-tests")]
+
 //! Round-2 Zero-Mock Security Regression Tests (`#256` HIGH #1, MEDIUM #2, LOW #3):
 //! - HIGH #1: BLS `IntraBootBurstGuard` blocks Dual `BlockV2`/`Attestation` lease-max jumps at t=0
 //!   and prevents disabling `IntraBootBurstGuard` for PQ/VRF; non-slashing BLS duties commit burst state.

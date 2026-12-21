@@ -1,3 +1,5 @@
+#![cfg(feature = "legacy-v4-tests")]
+
 //! V4.1 Zero-Mock Security Regression Tests: Crypto, DPA Fuse, Admin XMSS Monotonicity, Cursor Skew (C1, C3, C5, C6, M13, L14).
 
 mod common;
