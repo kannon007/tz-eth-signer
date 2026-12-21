@@ -2,7 +2,7 @@
 
 2026-12-21 · Clean-Slate V5 落地对齐版 · 基线 `4d4047d` + Commits 1–8
 
-**决策**　保留默认生产 V4.1 BLS 服务路径（`TA_FEATURES=""`，G1 零泄露）。V5 Clean-Slate 48 槽引擎（`tz-v5` + `leanXMSS` v0.25/`bindings-v0.26.0` + `BootSeal`/`ManifestV5`/`AnchorV5`/`SwmTableV5` + `ERC-8517` + `EIP-8483`/`8559` + P2-3 双层 mTLS + 混合 PQ 治理）已在 `feat/v5-clean-slate` 完成实现并通过宿主全量门禁与隔离 3 阶段 QEMU ARMv8 OP-TEE 实机验收（G1–G5）。生产 PQ 默认关闭（`tz_v5::production_pq_enabled() == false`）。取消 v3 的全顺序选叶：固定叶必须精确命中，允许自由选择时才使用顺序游标；单钥单写者，无法证明历史完整就停签；目标网络、映射和套件未共同冻结（G6）前禁止签真实生产职责。
+**决策**　保留 V5 默认 BLS-only 生产配置（`TA_FEATURES=""`，`HARNESS_FEATURES=""`，G1 零泄露）。V5 Clean-Slate 48 槽引擎（`tz-v5` + `leanXMSS` v0.25/`bindings-v0.26.0` + `BootSeal`/`ManifestV5`/`AnchorV5`/`SwmTableV5` + `ERC-8517` + `EIP-8483`/`8559` + P2-3 双层 mTLS + 混合 PQ 治理）已完成实现并通过宿主全量门禁与隔离 3 阶段 QEMU ARMv8 OP-TEE 实机验收（G1–G5）。生产 PQ 默认关闭（`tz_v5::production_pq_enabled() == false`）。取消 v3 的全顺序选叶：固定叶必须精确命中，允许自由选择时才使用顺序游标；单钥单写者，无法证明历史完整就停签；目标网络、映射和套件未共同冻结（G6）前禁止签真实生产职责。
 
 [执行记录](AI_DEV_PLAN_V5.md)、[P0 修复与协议规范](V5_P0_REMEDIATION_SPEC.md)、[验收证据索引](V5_AUDIT_REPORT.md) 与 [实机验收报告](../audit/v5_validation_report.md) 记录已验证构建、遥测与 QEMU 证据。
 
@@ -15,7 +15,7 @@
 |[EIP-8558 Orbit Draft](https://eips.ethereum.org/EIPS/eip-8558)|共识接受任意叶，签名者保证新鲜。退出、预注册也消耗叶。|
 |[EIP-8483 注册](https://eips.ethereum.org/EIPS/eip-8483)|Validator `80 B` / Builder `40 B` `pq_data`（前 `40 B` 为 `P \|\| root` 公钥），`2,264 B` PoP 可用任意未使用叶。按 `EIP-8483-V25-POP-V1` 合约域、32B BE `chain_id`、GVR、角色、BLS 公钥、`erc8517_account` 和 `pq_data` 重建消息，通过 `AnchorV5` 预烧实际 PoP 叶，不可假设叶 0。|
 |[EIP-8559 v6](https://eips.ethereum.org/EIPS/eip-8559)|交换保护历史，闭区间 `[first, last]` 单调并集防回滚，绝不自动解锁墓碑或 DPA 锁定槽位；`--freeze-for-handover` 写入永久 `gen == 0` 撤权锚。|
-|[ERC-8517 派生](crates/tz-signer-core/src/crypto/erc8517.rs)|强化 5 级路径 `m/5326'/3600'/chain_id'/role'/account'`（HKDF-SHA256，`Zeroizing` 清零），目录层禁止同链同角色同账号重复派生。|
+|[ERC-8517 派生](../crates/tz-signer-core/src/crypto/erc8517.rs)|强化 5 级路径 `m/5326'/3600'/chain_id'/role'/account'`（HKDF-SHA256，`Zeroizing` 清零），目录层禁止同链同角色同账号重复派生。|
 |[leanVM bindings-v0.26.0 / 5693a0f](https://github.com/leanEthereum/leanVM/commit/5693a0f899bf77f02e59c567e88c8ac22302555a) · [lean-xmss 3b90ffe (`#68` `pruning-160`)](https://github.com/ethereum/lean-xmss/commit/3b90ffe0b12ca3686240cb4024d1c30a3e7bc345)|`P \|\| root` 共 `40 B`，签名 `2,264 B = 4 + (1+80+32)×20`，内嵌大端 `u32` 叶号；5 组上游向量已锁定并校验于 `test-vectors/MANIFEST.json`（`test-vectors/lean_xmss/`）。|
 |[ethereum/pm #2342 议程](https://github.com/ethereum/pm/issues/2342)|devnet 协议仍在演进，不能在目标网冻结前将快照、注册合约与实验参数拼为生产配置。|
 
