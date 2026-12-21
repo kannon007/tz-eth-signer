@@ -24,12 +24,12 @@ use crate::ceremony::{
     load_signer_spec, parse_admin_key_spec, parse_hex_fixed, sign_admin_action,
 };
 use crate::cli::{AdminAuthArgs, Command, TransportArgs};
-use crate::client::{
-    load_secret_hex32, write_private_file_atomic, TlsClientPaths, UreqAdminTransport,
-};
+use crate::client::{write_private_file_atomic, TlsClientPaths, UreqAdminTransport};
+use crate::commands_import::{run_import, ImportSecrets};
 use crate::commands_ops::{
-    run_admin_keygen, run_backup, run_import, run_presigned_exit, run_skip_ahead_recover, run_warm,
+    run_admin_keygen, run_backup, run_presigned_exit, run_skip_ahead_recover, run_warm,
 };
+use crate::secret_input::load_optional_secret_hex32;
 #[cfg(feature = "experimental-suites")]
 use crate::commands_v25::execute_v25;
 
@@ -38,12 +38,12 @@ pub fn execute(cmd: Command, override_transport: Option<&dyn TeeTransport>) -> R
         Command::AdminKeygen { out, pq, force } => run_admin_keygen(&out, pq, force),
         Command::Init {
             gvr, gfv, chain_id, network, preset, threshold, admin_keys, min_epoch, max_epoch,
-            fee_recipients, allow_any_fee_recipient, max_gas_limit, capella_fork_version, pq_psk,
-            allow_unsafe_remote_psk_for_tests, transport,
+            fee_recipients, allow_any_fee_recipient, max_gas_limit, capella_fork_version,
+            pq_psk_file, pq_psk_stdin, allow_unsafe_remote_psk_for_tests, transport,
         } => {
-            if pq_psk.is_some() && !transport.tee && !allow_unsafe_remote_psk_for_tests {
+            if (pq_psk_file.is_some() || pq_psk_stdin) && !transport.tee && !allow_unsafe_remote_psk_for_tests {
                 return Err(
-                    "refusing to transmit --pq-psk over remote HTTP/TLS (violates Invariant I2); use --tee (/dev/tee0) or omit --pq-psk for in-TA generation".into(),
+                    "refusing to transmit --pq-psk-file/--pq-psk-stdin over remote HTTP/TLS (violates Invariant I2); use --tee (/dev/tee0) or omit for in-TA generation".into(),
                 );
             }
             let owned = open_if_none(&transport, override_transport)?;
@@ -71,7 +71,7 @@ pub fn execute(cmd: Command, override_transport: Option<&dyn TeeTransport>) -> R
                 },
                 epoch_lease: EpochLease { min_epoch, max_epoch },
                 region_bounds: LeafRegionBounds::default_regions(),
-                pq_psk: pq_psk.as_deref().map(|s| load_secret_hex32(s, "pq-psk").map(|z| *z)).transpose()?,
+                pq_psk: load_optional_secret_hex32(pq_psk_file.as_deref(), pq_psk_stdin, "pq-psk")?.map(|z| *z),
             };
             let resp: InitResponse = invoke_ta_typed(tr, CMD_INIT, &req)
                 .map_err(|e| e.to_string())?.map_err(|e| format!("CMD_INIT failed: {e:?}"))?;
@@ -165,15 +165,18 @@ pub fn execute(cmd: Command, override_transport: Option<&dyn TeeTransport>) -> R
             Ok(val)
         }
         Command::Import {
-            keystore, password, bls_sk, xmss_seed, vrf_seed, vrf_chunk_idx, backup,
-            backup_x25519_sk, backup_pq_psk, pq_psk, auth, transport,
+            keystore, password_file, password_stdin, bls_sk_file, xmss_seed_file, vrf_seed_file,
+            vrf_chunk_idx, backup, backup_x25519_sk_file, backup_pq_psk_file, pq_psk_file,
+            pq_psk_stdin, auth, transport,
         } => {
             let owned = open_if_none(&transport, override_transport)?;
             let tr = override_transport.unwrap_or_else(|| owned.as_deref().unwrap());
-            run_import(
-                tr, keystore, password, bls_sk, xmss_seed, vrf_seed, vrf_chunk_idx, backup,
-                backup_x25519_sk, backup_pq_psk, pq_psk, &auth,
-            )
+            let secrets = ImportSecrets {
+                keystore, password_file, password_stdin, bls_sk_file, xmss_seed_file,
+                vrf_seed_file, vrf_chunk_idx, backup, backup_x25519_sk_file, backup_pq_psk_file,
+                pq_psk_file, pq_psk_stdin,
+            };
+            run_import(tr, secrets, &auth)
         }
         Command::Backup { recipient_x25519_pk, out, auth, transport } => {
             let owned = open_if_none(&transport, override_transport)?;

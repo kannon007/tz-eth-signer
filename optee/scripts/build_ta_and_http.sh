@@ -18,7 +18,7 @@ BUILD_HARNESS="${BUILD_HARNESS:-0}"
 # `TA_FEATURES=experimental-suites` (or `experimental-suites,v25-dev-unlocked`
 # for isolated dev QEMU acceptance) is strictly opt-in.
 TA_FEATURES="${TA_FEATURES:-}"
-HARNESS_FEATURES="${HARNESS_FEATURES:-experimental-suites}"
+HARNESS_FEATURES="${HARNESS_FEATURES-experimental-suites}"
 export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-1700000000}"
 REPRO_RUSTFLAGS="--remap-path-prefix=${WORK_DIR}=/src --remap-path-prefix=${VENDOR_DIR}=/vendor --remap-path-prefix=${CARGO_HOME:-/opt/teaclave/cargo}=/cargo"
 
@@ -48,36 +48,34 @@ tar -C "${SRC_ROOT}" \
     --exclude='__pycache__' \
     -cf - "${TAR_ITEMS[@]}" | tar -C "${WORK_DIR}" -xf -
 
-if [ "${BUILD_HARNESS}" = "1" ] && [ -n "${LEANVM_LOCAL:-}" ] && [ -f "${WORK_DIR}/optee/qemu-harness/Cargo.toml" ]; then
-    python3 - "${WORK_DIR}/optee/qemu-harness/Cargo.toml" "${LEANVM_LOCAL}" <<'PY'
-import pathlib, sys, re
-p = pathlib.Path(sys.argv[1])
-root = sys.argv[2]
-s = p.read_text()
-s = re.sub(r'^keccak256\s*=.*$', f'keccak256 = {{ path = "{root}/crates/keccak256" }}', s, flags=re.M)
-s = re.sub(r'^lean_xmss\s*=.*$', f'lean_xmss = {{ path = "{root}/crates/lean_xmss" }}', s, flags=re.M)
-p.write_text(s)
-PY
-    # The HTTP daemon and admin CLI build from the workspace root as well.  Rewrite
-    # the shared reference dependencies there so later stages do not reopen the
-    # pinned Git transport after the harness has already been made reproducible
-    # from the mounted snapshot.
-    python3 - "${WORK_DIR}/Cargo.toml" "${LEANVM_LOCAL}" <<'PY'
-import pathlib, sys, re
-p = pathlib.Path(sys.argv[1])
-root = sys.argv[2]
-s = p.read_text()
-s = re.sub(r'^keccak256\s*=.*$', f'keccak256 = {{ path = "{root}/crates/keccak256" }}', s, flags=re.M)
-s = re.sub(r'^lean_xmss\s*=.*$', f'lean_xmss = {{ path = "{root}/crates/lean_xmss" }}', s, flags=re.M)
-p.write_text(s)
-PY
-    # Existing lockfiles retain the Git source identity.  They must be
-    # regenerated after the manifest rewrite so Cargo resolves the mounted
-    # snapshot instead of contacting Git again.
-    rm -f "${WORK_DIR}/optee/qemu-harness/Cargo.lock" "${WORK_DIR}/Cargo.lock"
-    if grep -RIl 'leanEthereum/leanVM.git' "${WORK_DIR}/optee/qemu-harness/Cargo.toml" "${WORK_DIR}/Cargo.toml"; then
-        echo 'ERROR: leanVM Git dependency remained after local snapshot rewrite' >&2
+if [ -n "${LEANVM_LOCAL:-}" ]; then
+    if [ ! -f "${LEANVM_LOCAL}/crates/lean_xmss/Cargo.toml" ] || [ ! -f "${LEANVM_LOCAL}/crates/keccak256/Cargo.toml" ]; then
+        echo "ERROR: explicit LEANVM_LOCAL is invalid: ${LEANVM_LOCAL}" >&2
         exit 42
+    fi
+    if [ "${BUILD_HARNESS}" = "1" ] && [ -f "${WORK_DIR}/optee/qemu-harness/Cargo.toml" ]; then
+        python3 - "${WORK_DIR}/optee/qemu-harness/Cargo.toml" "${LEANVM_LOCAL}" <<'PY'
+import pathlib, sys, re
+p = pathlib.Path(sys.argv[1])
+root = sys.argv[2]
+s = p.read_text()
+s = re.sub(r'^keccak256\s*=.*$', f'keccak256 = {{ path = "{root}/crates/keccak256" }}', s, flags=re.M)
+s = re.sub(r'^lean_xmss\s*=.*$', f'lean_xmss = {{ path = "{root}/crates/lean_xmss" }}', s, flags=re.M)
+p.write_text(s)
+PY
+        rm -f "${WORK_DIR}/optee/qemu-harness/Cargo.lock"
+    fi
+    if [ -f "${WORK_DIR}/Cargo.toml" ]; then
+        python3 - "${WORK_DIR}/Cargo.toml" "${LEANVM_LOCAL}" <<'PY'
+import pathlib, sys, re
+p = pathlib.Path(sys.argv[1])
+root = sys.argv[2]
+s = p.read_text()
+s = re.sub(r'^keccak256\s*=.*$', f'keccak256 = {{ path = "{root}/crates/keccak256" }}', s, flags=re.M)
+s = re.sub(r'^lean_xmss\s*=.*$', f'lean_xmss = {{ path = "{root}/crates/lean_xmss" }}', s, flags=re.M)
+p.write_text(s)
+PY
+        rm -f "${WORK_DIR}/Cargo.lock"
     fi
 fi
 

@@ -1866,7 +1866,6 @@ dependencies = [
  "tz-signer-wire",
  "unicode-normalization",
  "ureq",
- "x25519-dalek",
  "zeroize",
 ]
 
@@ -1946,7 +1945,6 @@ dependencies = [
  "tz-signer-core",
  "tz-signer-http",
  "tz-signer-wire",
- "zeroize",
 ]
 
 [[package]]

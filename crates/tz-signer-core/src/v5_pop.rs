@@ -143,6 +143,11 @@ pub fn execute_sign_eip8483_pop_v5<S: SecureStorage>(
         Some(full)
     } else {
         if req.upper_path.is_some() {
+            let mut next_cold = cold.clone();
+            if let Some(cs) = next_cold.slot_mut(req.slot_id) {
+                cs.dpa_strikes = cs.dpa_strikes.saturating_add(1);
+            }
+            store.commit_snapshot(storage, Some(staged_vault), None, None, Some(next_cold))?;
             return Err(TaError::InvalidWitness);
         }
         None

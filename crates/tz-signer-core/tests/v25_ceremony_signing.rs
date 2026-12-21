@@ -298,3 +298,101 @@ fn ceremony_promote_power_loss_idempotency_seed_wipe_u32_max_and_dpa_recovery() 
         Err(TaError::ValidatorDisabled)
     );
 }
+
+#[test]
+fn pruned_slot_3strike_dpa_lockout_persists_and_recovers_via_reset() {
+    let admin = SigningKey::from_bytes(&[0x59; 32]);
+    let lease = EpochLease { min_epoch: 0, max_epoch: 500 };
+    let mut eng = init_v5_engine_with(MemoryStorage::new(), &admin, CHAIN_ID, V5Mode::Orbit, lease);
+    let mut nonce = 0u64;
+    let slot = 1u8;
+
+    let info = gen_pop_register_pruned(
+        &mut eng,
+        &admin,
+        &mut nonce,
+        slot,
+        4,
+        V5Mode::Orbit,
+        Erc8517Role::Builder,
+        Some(1),
+        None,
+    );
+    let pk = info.xmss_pk.unwrap();
+
+    // Legitimate pruned signing (`upper_path: None`) succeeds with 0 strikes.
+    let s1 = eng
+        .handle_sign_v25(&SignV25Request {
+            target: ValidatorTargetV25::Slot(slot),
+            leaf_index: Some(1),
+            duty: make_block_duty(10, 0x21),
+            upper_path: None,
+        })
+        .unwrap();
+    assert_eq!(s1.leaf_index, 1);
+    assert_eq!(eng.handle_status_v25().unwrap().slots[0].dpa_strikes, 0);
+
+    // 3 consecutive explicit invalid `upper_path` submissions record strikes 1 -> 2 -> 3.
+    let bad_upper = Some(vec![[0xA5; 20]; tz_signer_wire::pq_v25::V25_UPPER_PATH_LEN]);
+    for expected in 1..=3u8 {
+        assert_eq!(
+            eng.handle_sign_v25(&SignV25Request {
+                target: ValidatorTargetV25::Slot(slot),
+                leaf_index: Some(2),
+                duty: make_block_duty(11, 0x22),
+                upper_path: bad_upper.clone(),
+            }),
+            Err(TaError::InvalidWitness)
+        );
+        assert_eq!(eng.handle_status_v25().unwrap().slots[0].dpa_strikes, expected);
+    }
+
+    // Cold reopen confirms DPA lockout persists via Anchor_v5 and rejects 4th valid call.
+    let mut eng = SignerEngine::open(
+        eng.storage().clone(),
+        DeterministicTestRng::new([0x5A; 32]),
+        TestMonotonicClock::new(0),
+    )
+    .unwrap();
+    assert_eq!(eng.handle_status_v25().unwrap().slots[0].dpa_strikes, 3);
+    assert_eq!(eng.handle_get_status().unwrap().locked_dpa_count, 1);
+    assert_eq!(
+        eng.handle_sign_v25(&SignV25Request {
+            target: ValidatorTargetV25::Slot(slot),
+            leaf_index: Some(2),
+            duty: make_block_duty(11, 0x22),
+            upper_path: None,
+        }),
+        Err(TaError::ValidatorLockedDpa)
+    );
+
+    // ResetDpaLockout clears strikes and allows 5th valid sign to succeed & verify.
+    nonce += 1;
+    let reset_f = make_v5_admin_frame(
+        &admin,
+        nonce,
+        &AdminActionV25::ResetDpaLockout(ResetDpaLockoutV25 { slot_id: slot }),
+    );
+    assert_eq!(
+        eng.handle_admin_v25(&reset_f).unwrap(),
+        AdminResponseV25::DpaLockoutReset { slot_id: slot }
+    );
+    assert_eq!(eng.handle_status_v25().unwrap().slots[0].dpa_strikes, 0);
+    assert_eq!(eng.handle_get_status().unwrap().locked_dpa_count, 0);
+
+    let recovered = eng
+        .handle_sign_v25(&SignV25Request {
+            target: ValidatorTargetV25::Slot(slot),
+            leaf_index: Some(2),
+            duty: make_block_duty(11, 0x22),
+            upper_path: None,
+        })
+        .unwrap();
+    assert_eq!(recovered.leaf_index, 2);
+    assert!(tz_signer_core::crypto::xmss_v25::verify(
+        &pk,
+        &recovered.signing_message.try_to_array().unwrap(),
+        &recovered.signature
+    )
+    .is_ok());
+}

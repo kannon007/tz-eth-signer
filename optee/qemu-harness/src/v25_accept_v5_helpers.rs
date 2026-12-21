@@ -11,9 +11,11 @@ use tz_signer_wire::admin_auth_v25::{
 };
 use tz_signer_wire::pq_v25::{
     Erc8517Role, GenerateValidatorRequestV25, LeanXmssV25PublicKey, V25ConsensusDuty, V5Mode,
-    ValidatorPubkeyInfoV25, V25_MESSAGE_LEN, V25_SIGNATURE_LEN,
+    ValidatorPubkeyInfoV25, V25_MESSAGE_LEN, V25_SIGNATURE_LEN, V25_UPPER_PATH_LEN,
 };
-use tz_signer_wire::pq_v25_ext::{Eip8483PqDataV25, SignEip8483PopV25};
+use tz_signer_wire::pq_v25_ext::{
+    Eip8483PqDataV25, ResetDpaLockoutV25, SignEip8483PopV25, SignV25Request, ValidatorTargetV25,
+};
 use tz_signer_wire::*;
 
 use crate::att_data;
@@ -328,4 +330,90 @@ pub fn provision_pruned_slot(
         }
     );
     info
+}
+
+/// Real 3-strike DPA lockout on a pruned slot (`0 -> 1 -> 2 -> 3`, persisted via `Anchor_v5`),
+/// 4th valid call rejected with `ValidatorLockedDpa`, M-of-N `ResetDpaLockout` recovery, and
+/// 5th valid call verified with `lean_xmss_v25::verify`.
+#[allow(clippy::too_many_arguments)]
+pub fn verify_pruned_3strike_dpa_and_recovery(
+    tee: &mut TeeClient,
+    admins: &mut [HybridAdmin],
+    quorum: &[usize],
+    nonce: &mut u64,
+    slot_id: u8,
+    xmss_pk: &LeanXmssV25PublicKey,
+    next_leaf: u32,
+    block_slot: u64,
+) {
+    let slot_strikes = |st: &pq_v25_ext::StatusResponseV25| {
+        st.slots
+            .iter()
+            .find(|s| s.slot_id == slot_id)
+            .expect("slot present in CMD_STATUS_V25")
+            .dpa_strikes
+    };
+    assert_eq!(slot_strikes(&tee.status_v25().expect("pre-DPA status")), 0);
+
+    // Strikes 1..=3: explicitly supplied invalid upper_path on pruned slot commits DPA strikes.
+    let bad_upper = Some(vec![[0xA5; 20]; V25_UPPER_PATH_LEN]);
+    for expected in 1..=3u8 {
+        assert_eq!(
+            tee.sign_single_v25(&SignV25Request {
+                target: ValidatorTargetV25::Slot(slot_id),
+                leaf_index: Some(next_leaf),
+                duty: make_blk_duty(block_slot, 0x52),
+                upper_path: bad_upper.clone(),
+            }),
+            Err(TaError::InvalidWitness)
+        );
+        let st = tee.status_v25().expect("post-strike CMD_STATUS_V25");
+        assert_eq!(slot_strikes(&st), expected);
+    }
+    let locked_compat: StatusResponse = tee
+        .call_empty(CMD_GET_STATUS, 8192)
+        .expect("CMD_GET_STATUS locked_dpa_count check");
+    assert_eq!(locked_compat.locked_dpa_count, 1);
+
+    // 4th call with a VALID request MUST be rejected with ValidatorLockedDpa (leaf not burned).
+    assert_eq!(
+        tee.sign_single_v25(&SignV25Request {
+            target: ValidatorTargetV25::Slot(slot_id),
+            leaf_index: Some(next_leaf),
+            duty: make_blk_duty(block_slot, 0x52),
+            upper_path: None,
+        }),
+        Err(TaError::ValidatorLockedDpa)
+    );
+
+    // Hybrid PQ M-of-N admin invokes ResetDpaLockout -> strikes == 0, locked_dpa == false.
+    *nonce += 1;
+    let dpa_env = make_hybrid_admin_env_v25(
+        admins,
+        quorum,
+        *nonce,
+        &AdminActionV25::ResetDpaLockout(ResetDpaLockoutV25 { slot_id }),
+        true,
+    );
+    assert_eq!(
+        tee.admin_v25(&dpa_env).expect("ResetDpaLockout"),
+        AdminResponseV25::DpaLockoutReset { slot_id }
+    );
+    assert_eq!(slot_strikes(&tee.status_v25().expect("post-reset status")), 0);
+    let unlocked_compat: StatusResponse = tee
+        .call_empty(CMD_GET_STATUS, 8192)
+        .expect("CMD_GET_STATUS post-reset locked_dpa_count check");
+    assert_eq!(unlocked_compat.locked_dpa_count, 0);
+
+    // 5th call with the VALID request SUCCEEDS and produces a verified leanXMSS v0.25 signature.
+    let recovered = tee
+        .sign_single_v25(&SignV25Request {
+            target: ValidatorTargetV25::Slot(slot_id),
+            leaf_index: Some(next_leaf),
+            duty: make_blk_duty(block_slot, 0x52),
+            upper_path: None,
+        })
+        .expect("post-ResetDpaLockout valid sign must succeed");
+    assert_eq!(recovered.leaf_index, next_leaf);
+    verify_v25_sig(xmss_pk, next_leaf, &recovered.signature, &recovered.signing_message);
 }

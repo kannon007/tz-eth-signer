@@ -23,7 +23,6 @@ tz-signer-core = { workspace = true }
 tz-signer-http = { path = "../tz-signer-http" }
 lean_xmss_v25 = { path = "../lean_xmss_v25", optional = true, default-features = false }
 ed25519-dalek = { workspace = true }
-x25519-dalek = { workspace = true }
 sha2 = { workspace = true }
 subtle = { workspace = true }
 zeroize = { workspace = true }

@@ -16,7 +16,8 @@ use crate::tee::{admin_keys, make_fork_info, TeeClient};
 use crate::v25_accept::{make_v4_init_req, sign_and_verify_bls_block};
 use crate::v25_accept_v5_helpers::{
     make_att_duty, make_blk_duty, make_exit_duty, make_hybrid_admin_env_v25, make_hybrid_admins,
-    make_hybrid_init_v25_req, provision_pruned_slot, verify_v25_sig, V5AcceptState,
+    make_hybrid_init_v25_req, provision_pruned_slot, verify_pruned_3strike_dpa_and_recovery,
+    verify_v25_sig, V5AcceptState,
 };
 use crate::v25_harness::hex_prefixed;
 
@@ -259,6 +260,19 @@ pub fn run_v5_boot1(state_path: &str) {
         .expect("Slot 1 Builder sign");
     verify_v25_sig(&xmss_pk1, 1, &b1.signature, &b1.signing_message);
 
+    // Live 3-strike DPA lockout (0->1->2->3) -> 4th valid reject ValidatorLockedDpa ->
+    // ResetDpaLockout -> 5th valid sign verified with lean_xmss_v25::verify on Slot 1!
+    verify_pruned_3strike_dpa_and_recovery(
+        &mut tee,
+        &mut admins,
+        &quorum,
+        &mut nonce,
+        1,
+        &xmss_pk1,
+        2,
+        11,
+    );
+
     nonce += 1;
     let rot_env = make_hybrid_admin_env_v25(
         &mut admins,
@@ -274,16 +288,6 @@ pub fn run_v5_boot1(state_path: &str) {
         true,
     );
     assert_eq!(tee.admin_v25(&rot_env).expect("RotatePolicyV25"), AdminResponseV25::PolicyRotated);
-
-    nonce += 1;
-    let dpa_env = make_hybrid_admin_env_v25(
-        &mut admins,
-        &quorum,
-        nonce,
-        &AdminActionV25::ResetDpaLockout(ResetDpaLockoutV25 { slot_id: 1 }),
-        true,
-    );
-    assert_eq!(tee.admin_v25(&dpa_env).expect("ResetDpaLockout"), AdminResponseV25::DpaLockoutReset { slot_id: 1 });
 
     nonce += 1;
     let dis_env = make_hybrid_admin_env_v25(
@@ -414,6 +418,7 @@ pub fn run_v5_boot1(state_path: &str) {
             "b17_31_capacity_exceeded": true,
             "u32_max_leaf_rejected": true,
             "slot1_builder_rotate_dpa_disable_ok": true,
+            "live_3strike_dpa_lockout_and_reset_recovery_verified": true,
             "slot2_fixed_mode_exit_verified": true,
             "slot3_b32_ceremony_subchunks": 3,
             "premature_promote_refused": true,

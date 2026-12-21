@@ -65,8 +65,9 @@ pub enum Command {
         #[arg(long, default_value_t = false)] allow_any_fee_recipient: bool,
         #[arg(long, default_value_t = 60_000_000)] max_gas_limit: u64,
         #[arg(long)] capella_fork_version: Option<String>,
-        #[arg(long)] pq_psk: Option<String>,
-        /// Unsafe test-only override allowing `--pq-psk` without `--tee` (NEVER use in production).
+        #[arg(long)] pq_psk_file: Option<PathBuf>,
+        #[arg(long, default_value_t = false, conflicts_with = "pq_psk_file")] pq_psk_stdin: bool,
+        /// Unsafe test-only override allowing `--pq-psk-file`/`--pq-psk-stdin` without `--tee` (NEVER use in production).
         #[arg(long, default_value_t = false)] allow_unsafe_remote_psk_for_tests: bool,
         #[command(flatten)] transport: TransportArgs,
     },
@@ -119,15 +120,19 @@ pub enum Command {
     /// Import ERC-2335 BLS keystore, pq_psk-wrapped PQ/Dual key bundle, or restore encrypted vault `--backup`.
     Import {
         #[arg(long)] keystore: Option<PathBuf>,
-        #[arg(long)] password: Option<String>,
-        #[arg(long)] bls_sk: Option<String>,
-        #[arg(long)] xmss_seed: Option<String>,
-        #[arg(long)] vrf_seed: Option<String>,
+        #[arg(long)] password_file: Option<PathBuf>,
+        #[arg(long, default_value_t = false, conflicts_with = "password_file")] password_stdin: bool,
+        #[arg(long)] bls_sk_file: Option<PathBuf>,
+        #[arg(long)] xmss_seed_file: Option<PathBuf>,
+        #[arg(long)] vrf_seed_file: Option<PathBuf>,
         #[arg(long, default_value_t = 0)] vrf_chunk_idx: u64,
         #[arg(long)] backup: Option<PathBuf>,
-        #[arg(long)] backup_x25519_sk: Option<String>,
-        #[arg(long)] backup_pq_psk: Option<String>,
-        #[arg(long)] pq_psk: String,
+        #[arg(long)] backup_x25519_sk_file: Option<PathBuf>,
+        #[arg(long)] backup_pq_psk_file: Option<PathBuf>,
+        #[arg(long, required_unless_present = "pq_psk_stdin", conflicts_with = "pq_psk_stdin")]
+        pq_psk_file: Option<PathBuf>,
+        #[arg(long, default_value_t = false, conflicts_with_all = ["pq_psk_file", "password_stdin"])]
+        pq_psk_stdin: bool,
         #[command(flatten)] auth: AdminAuthArgs,
         #[command(flatten)] transport: TransportArgs,
     },

@@ -206,7 +206,8 @@ fn stage_pq_v5_item(
         Some(full)
     } else {
         if upper_path.is_some() {
-            return Err((TaError::InvalidWitness, false));
+            cold_slot.dpa_strikes = cold_slot.dpa_strikes.saturating_add(1);
+            return Err((TaError::InvalidWitness, true));
         }
         None
     };
