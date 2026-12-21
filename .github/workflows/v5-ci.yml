@@ -129,6 +129,8 @@ jobs:
           build_sh = (root / "optee/scripts/build_ta_and_http.sh").read_text(encoding="utf-8")
           if 'TA_FEATURES="${TA_FEATURES:-}"' not in build_sh:
               violations.append('build_ta_and_http.sh must default TA_FEATURES="${TA_FEATURES:-}"')
+          if 'HARNESS_FEATURES="${HARNESS_FEATURES:-}"' not in build_sh:
+              violations.append('build_ta_and_http.sh must default HARNESS_FEATURES="${HARNESS_FEATURES:-}"')
 
           if violations:
               sys.exit("\n".join(violations))

@@ -16,6 +16,31 @@ TA_VERSION="${TA_VERSION:-1}"
 TA_ONLY="${TA_ONLY:-0}"
 BUILD_HARNESS="${BUILD_HARNESS:-0}"
 TA_FEATURES="${TA_FEATURES:-}"
+REQUIRE_PROD_TA_SIGN_KEY="${REQUIRE_PROD_TA_SIGN_KEY:-0}"
+
+if [ "${REQUIRE_PROD_TA_SIGN_KEY}" = "1" ]; then
+    if [ -z "${TA_SIGN_KEY:-}" ]; then
+        echo "ERROR: REQUIRE_PROD_TA_SIGN_KEY=1 requires an explicit offline TA_SIGN_KEY (refusing OP-TEE default_ta.pem)" >&2
+        exit 2
+    fi
+    if [ ! -f "${TA_SIGN_KEY}" ]; then
+        echo "ERROR: REQUIRE_PROD_TA_SIGN_KEY=1: TA_SIGN_KEY file not found: ${TA_SIGN_KEY}" >&2
+        exit 2
+    fi
+    TA_SIGN_KEY_RESOLVED="$(readlink -f "${TA_SIGN_KEY}" 2>/dev/null || printf '%s' "${TA_SIGN_KEY}")"
+    case "${TA_SIGN_KEY}" in
+        default_ta.pem|*/default_ta.pem)
+            echo "ERROR: REQUIRE_PROD_TA_SIGN_KEY=1 refuses OP-TEE development key default_ta.pem (${TA_SIGN_KEY})" >&2
+            exit 2
+            ;;
+    esac
+    case "${TA_SIGN_KEY_RESOLVED}" in
+        default_ta.pem|*/default_ta.pem)
+            echo "ERROR: REQUIRE_PROD_TA_SIGN_KEY=1 refuses OP-TEE development key default_ta.pem (${TA_SIGN_KEY})" >&2
+            exit 2
+            ;;
+    esac
+fi
 
 OUT_NORM="${OUT_DIR//\\//}"
 OUT_NORM="${OUT_NORM%/}"
@@ -43,6 +68,7 @@ DOCKER_ARGS=(
     -e "TA_ONLY=${TA_ONLY}"
     -e "BUILD_HARNESS=${BUILD_HARNESS}"
     -e "TA_FEATURES=${TA_FEATURES}"
+    -e "REQUIRE_PROD_TA_SIGN_KEY=${REQUIRE_PROD_TA_SIGN_KEY}"
 )
 
 if [ "${HARNESS_FEATURES+x}" = "x" ]; then

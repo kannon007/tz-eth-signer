@@ -160,6 +160,9 @@ $buildSh = Get-Content -LiteralPath (Join-Path $repoRoot 'optee\scripts\build_ta
 if ($buildSh -notmatch 'TA_FEATURES="\$\{TA_FEATURES:-\}"') {
     throw 'optee/scripts/build_ta_and_http.sh must default TA_FEATURES="${TA_FEATURES:-}"'
 }
+if ($buildSh -notmatch 'HARNESS_FEATURES="\$\{HARNESS_FEATURES:-\}"') {
+    throw 'optee/scripts/build_ta_and_http.sh must default HARNESS_FEATURES="${HARNESS_FEATURES:-}"'
+}
 
 Write-Host '=== [4/5] Prototype removal, dead-symbol & panic-free invariants ==='
 foreach ($removedDir in @('offline-v5', 'tools')) {

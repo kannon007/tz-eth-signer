@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build V4 `tz-signer-ta` (AArch64 OP-TEE S-EL0 no_std TA, stripped & signed),
+# Build `tz-signer-ta` (AArch64 OP-TEE S-EL0 no_std TA, stripped & signed),
 # optional `optee/qemu-harness` (Stage-3 direct `/dev/tee0` verification runner),
 # `tz-signer-http` (AArch64 Normal World daemon with real libteec + rustls mTLS), and
 # `tz-admin-cli` (AArch64 standalone admin CLI with real libteec + rustls mTLS)
@@ -14,11 +14,13 @@ TA_UUID="7a519e32-1220-49f0-a831-012209abcdef"
 TA_VERSION="${TA_VERSION:-1}"
 TA_ONLY="${TA_ONLY:-0}"
 BUILD_HARNESS="${BUILD_HARNESS:-0}"
-# Production BLS-only TA builds MUST NOT include `experimental-suites` by default.
-# `TA_FEATURES=experimental-suites` (or `experimental-suites,v25-dev-unlocked`
-# for isolated dev QEMU acceptance) is strictly opt-in.
+REQUIRE_PROD_TA_SIGN_KEY="${REQUIRE_PROD_TA_SIGN_KEY:-0}"
+# Production BLS-only TA and harness builds MUST NOT include `experimental-suites`
+# by default. `TA_FEATURES=experimental-suites` / `HARNESS_FEATURES=experimental-suites`
+# (or `experimental-suites,v25-dev-unlocked` for isolated dev QEMU acceptance) are
+# strictly opt-in.
 TA_FEATURES="${TA_FEATURES:-}"
-HARNESS_FEATURES="${HARNESS_FEATURES-experimental-suites}"
+HARNESS_FEATURES="${HARNESS_FEATURES:-}"
 export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-1700000000}"
 REPRO_RUSTFLAGS="--remap-path-prefix=${WORK_DIR}=/src --remap-path-prefix=${VENDOR_DIR}=/vendor --remap-path-prefix=${CARGO_HOME:-/opt/teaclave/cargo}=/cargo"
 
@@ -28,6 +30,37 @@ export PATH="/opt/teaclave/cargo/bin:${CARGO_HOME}/bin:/opt/teaclave/bin:${PATH}
 export TA_DEV_KIT_DIR="${TA_DEV_KIT_DIR:-/opt/teaclave/optee/optee_os/out/arm-plat-vexpress/export-ta_arm64}"
 export OPTEE_CLIENT_EXPORT="${OPTEE_CLIENT_EXPORT:-/opt/teaclave/optee/optee_client/export_arm64}"
 export CARGO_INCREMENTAL=0
+
+DEFAULT_TA_KEY="${TA_DEV_KIT_DIR}/keys/default_ta.pem"
+DEV_SIGNED_DEFAULT_KEY=0
+if [ -n "${TA_SIGN_KEY:-}" ]; then
+    if [ ! -f "${TA_SIGN_KEY}" ]; then
+        echo "ERROR: TA_SIGN_KEY file not found: ${TA_SIGN_KEY}" >&2
+        exit 2
+    fi
+    TA_SIGN_KEY_RESOLVED="$(readlink -f "${TA_SIGN_KEY}" 2>/dev/null || printf '%s' "${TA_SIGN_KEY}")"
+    case "${TA_SIGN_KEY}" in
+        default_ta.pem|*/default_ta.pem) DEV_SIGNED_DEFAULT_KEY=1 ;;
+    esac
+    case "${TA_SIGN_KEY_RESOLVED}" in
+        default_ta.pem|*/default_ta.pem) DEV_SIGNED_DEFAULT_KEY=1 ;;
+    esac
+    if [ -f "${DEFAULT_TA_KEY}" ] && cmp -s "${TA_SIGN_KEY}" "${DEFAULT_TA_KEY}"; then
+        DEV_SIGNED_DEFAULT_KEY=1
+    fi
+    if [ "${REQUIRE_PROD_TA_SIGN_KEY}" = "1" ] && [ "${DEV_SIGNED_DEFAULT_KEY}" = "1" ]; then
+        echo "ERROR: REQUIRE_PROD_TA_SIGN_KEY=1 refuses OP-TEE development key default_ta.pem (${TA_SIGN_KEY})" >&2
+        exit 2
+    fi
+    SIGN_KEY_PATH="${TA_SIGN_KEY}"
+else
+    if [ "${REQUIRE_PROD_TA_SIGN_KEY}" = "1" ]; then
+        echo "ERROR: REQUIRE_PROD_TA_SIGN_KEY=1 requires an explicit offline TA_SIGN_KEY (refusing OP-TEE default_ta.pem)" >&2
+        exit 2
+    fi
+    SIGN_KEY_PATH="${DEFAULT_TA_KEY}"
+    DEV_SIGNED_DEFAULT_KEY=1
+fi
 
 echo "=== Syncing clean Rust sources (excluding target/) into fast ext4 workspace ${WORK_DIR} ==="
 mkdir -p "${WORK_DIR}" "${OUT_DIR}/ta" "${OUT_DIR}/bin"
@@ -112,7 +145,7 @@ else
 fi
 BUILT_ARTIFACTS=()
 
-echo "=== [1/4] Building tz-signer-ta (AArch64 OP-TEE S-EL0 no_std V4 BLS+leanXMSS+VRF + PrivateRpmb) ==="
+echo "=== [1/4] Building tz-signer-ta (AArch64 OP-TEE S-EL0 no_std TA, ta_features=${TA_FEATURES:-<none>}, PrivateRpmb) ==="
 # Note on BLST_TEST_NO_STD=1:
 # Upstream `blst 0.3.17` (`build.rs:46-57,226-228`) unconditionally injects
 # `cargo:rustc-cfg=feature="std"` on `aarch64-unknown-linux-gnu` unless
@@ -145,11 +178,8 @@ TA_ELF="${WORK_DIR}/target-ta/aarch64-unknown-linux-gnu/release/tz-signer-ta"
 TA_STRIPPED="${WORK_DIR}/target-ta/tz-signer-ta.stripped"
 TA_SIGNED="${OUT_DIR}/ta/${TA_UUID}.ta"
 
-if [ -n "${TA_SIGN_KEY:-}" ]; then
-    SIGN_KEY_PATH="${TA_SIGN_KEY}"
-else
-    SIGN_KEY_PATH="${TA_DEV_KIT_DIR}/keys/default_ta.pem"
-    echo "[DEV-ONLY WARNING] TA_SIGN_KEY not set; signing TA with OP-TEE public default_ta.pem (NEVER use in Phase-1 production!)" >&2
+if [ "${DEV_SIGNED_DEFAULT_KEY}" = "1" ]; then
+    echo "[NON-PRODUCTION DEV-SIGNED WITH OP-TEE default_ta.pem — DO NOT DEPLOY OR PUBLISH AS PRODUCTION BINARY; SET OFFLINE TA_SIGN_KEY FOR PRODUCTION]" >&2
 fi
 
 aarch64-linux-gnu-objcopy --strip-unneeded "${TA_ELF}" "${TA_STRIPPED}"
@@ -169,8 +199,8 @@ if [ "${BUILD_HARNESS}" = "1" ] && [ -f "${WORK_DIR}/optee/qemu-harness/Cargo.to
     echo "=== [2/4] Building optee/qemu-harness (AArch64 direct /dev/tee0 Stage-3 QEMU verifier) ==="
     HARNESS_LOCK_ARGS=()
     HARNESS_EXTRA_ARGS=()
-    # The harness exposes the v25 commands only when its wire/core
-    # dependencies are built with HARNESS_FEATURES (default: experimental-suites).
+    # The harness exposes experimental v25 commands only when HARNESS_FEATURES
+    # is explicitly opted in (default: empty / BLS-only).
     if [ -n "${HARNESS_FEATURES}" ]; then
         HARNESS_EXTRA_ARGS+=(--features "${HARNESS_FEATURES}")
     fi
@@ -265,6 +295,9 @@ fi
 echo "=== SHA-256 ARTIFACT CHECKSUMS ==="
 sha256sum "${BUILT_ARTIFACTS[@]}"
 echo "=== DETERMINISTIC TA DIGESTS (RSASSA-PSS SIGNATURE-INDEPENDENT) ==="
+if [ "${DEV_SIGNED_DEFAULT_KEY}" = "1" ]; then
+    echo "  [NON-PRODUCTION DEV-SIGNED WITH OP-TEE default_ta.pem — DO NOT DEPLOY OR PUBLISH AS PRODUCTION BINARY; SET OFFLINE TA_SIGN_KEY FOR PRODUCTION]"
+fi
 python3 - "${TA_SIGNED}" "${TA_STRIPPED}" <<'PY'
 import hashlib, pathlib, struct, sys, uuid
 
