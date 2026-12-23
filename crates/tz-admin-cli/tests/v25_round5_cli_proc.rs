@@ -172,7 +172,7 @@ fn p2_1_proc_clap_usage_error_broken_stderr_still_exits_2_and_redacts_url() {
     let stdout = String::from_utf8(output.stdout).expect("utf8 stdout");
     assert!(stdout.starts_with(DIAG_STDOUT_PREFIX), "stdout: {stdout}");
     assert!(stdout.contains("error_code=cli_usage_error "), "stdout: {stdout}");
-    assert!(stdout.contains("category=validation "), "stdout: {stdout}");
+    assert!(stdout.contains("category=cli_usage "), "stdout: {stdout}");
     assert!(!stdout.contains("panicked at"), "stdout: {stdout}");
     assert_no_url_secrets("clap_stdout", &stdout);
 
@@ -204,11 +204,11 @@ fn p2_1_redact_urls_and_structured_diag_byte_cap_unit() {
     assert_eq!(redact_urls_in_text(&at_in_cred), "https://host.example:8443/a/b");
 
     let empty_auth = format!("https://{}:{}@", "alice", "DemoPass");
-    assert_eq!(redact_urls_in_text(&empty_auth), "<redacted-url>");
-    assert_eq!(redact_urls_in_text("https://:8080/path"), "<redacted-url>");
+    assert_eq!(redact_urls_in_text(&empty_auth), "https://<redacted>");
+    assert_eq!(redact_urls_in_text("https://:8080/path"), "https://<redacted>");
     assert_eq!(
         redact_urls_in_text(&format!("example://{}:{}/path", "user", "DemoPass")),
-        "<redacted-url>"
+        "example://<redacted>"
     );
 
     // Multi-byte UTF-8 body (`—` is 3 bytes) must still respect `<= 256` UTF-8 bytes strictly.

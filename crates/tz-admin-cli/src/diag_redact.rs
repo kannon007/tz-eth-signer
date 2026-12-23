@@ -16,7 +16,7 @@ fn is_scheme_char(b: u8) -> bool {
 fn is_url_stop_char(ch: char) -> bool {
     ch.is_whitespace()
         || ch.is_control()
-        || matches!(ch, '\'' | '"' | '`' | ')' | '}' | '>' | ',' | ';')
+        || matches!(ch, '\'' | '"' | '`' | '<' | '>')
 }
 
 fn is_valid_host_port(hp: &str) -> bool {
@@ -28,6 +28,7 @@ fn is_valid_host_port(hp: &str) -> bool {
             return false;
         };
         if ipv6.is_empty()
+            || !ipv6.contains(':')
             || !ipv6
                 .bytes()
                 .all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.')
@@ -49,9 +50,11 @@ fn is_valid_host_port(hp: &str) -> bool {
         None => (hp, None),
     };
     if host.is_empty()
+        || host.starts_with(['.', '-'])
+        || host.ends_with(['.', '-'])
         || !host
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
         || !host.bytes().any(|b| b.is_ascii_alphanumeric())
     {
         return false;
@@ -67,26 +70,46 @@ fn is_valid_host_port(hp: &str) -> bool {
     true
 }
 
-fn sanitize_single_url(scheme: &str, rest: &str) -> String {
-    let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let authority = &rest[..auth_end];
-    let after_auth = &rest[auth_end..];
-    let path_end = after_auth.find(['?', '#']).unwrap_or(after_auth.len());
-    let path = &after_auth[..path_end];
+fn is_valid_path(path: &str) -> bool {
+    if path.is_empty() {
+        return true;
+    }
+    path.starts_with('/')
+        && path
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'.' | b'_' | b'~'))
+}
 
+fn sanitize_single_url(scheme: &str, rest: &str) -> String {
+    let redacted = format!("{scheme}://<redacted>");
+    let before_qf = match rest.find(['?', '#']) {
+        Some(idx) => &rest[..idx],
+        None => rest,
+    };
+    let (authority, raw_path) = match before_qf.find('/') {
+        Some(idx) => (&before_qf[..idx], &before_qf[idx..]),
+        None => (before_qf, ""),
+    };
     let host_port = match authority.rsplit_once('@') {
         Some((_, hp)) => hp,
         None => authority,
     };
     if !is_valid_host_port(host_port) {
-        return "<redacted-url>".to_string();
+        return redacted;
+    }
+    let path = match raw_path.find(';') {
+        Some(idx) => &raw_path[..idx],
+        None => raw_path,
+    };
+    if !is_valid_path(path) {
+        return redacted;
     }
     format!("{scheme}://{host_port}{path}")
 }
 
-/// Redacts embedded credentials (`userinfo@`), query strings (`?...`), and fragments (`#...`)
-/// from every RFC 3986 `scheme://...` URL token in `input`, preserving only `scheme://host[:port]/path`
-/// (or `<redacted-url>` when the authority is empty or malformed).
+/// Redacts embedded credentials (`userinfo@`), query strings (`?...`), matrix params (`;...`),
+/// and fragments (`#...`) from every RFC 3986 `scheme://...` URL token in `input`, preserving
+/// only `scheme://host[:port]/path` (or `scheme://<redacted>` fail-closed when malformed).
 pub fn redact_urls_in_text(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut out = String::with_capacity(input.len());
@@ -110,26 +133,38 @@ pub fn redact_urls_in_text(input: &str) -> String {
         out.push_str(&input[cursor..scheme_start]);
 
         let mut end = sep_idx + 3;
-        let mut bracket_depth: usize = 0;
         for (off, ch) in input[sep_idx + 3..].char_indices() {
-            if ch == '[' {
-                bracket_depth += 1;
-            } else if ch == ']' {
-                if bracket_depth == 0 {
-                    end = sep_idx + 3 + off;
-                    break;
-                }
-                bracket_depth -= 1;
-            } else if is_url_stop_char(ch) {
+            if is_url_stop_char(ch) {
                 end = sep_idx + 3 + off;
                 break;
             }
             end = sep_idx + 3 + off + ch.len_utf8();
         }
 
+        let raw_token = &input[sep_idx + 3..end];
+        let has_sensitive_delim = raw_token.contains(['?', '#', ';', '@']);
         let mut trailing_start = end;
-        while trailing_start > sep_idx + 3 && matches!(bytes[trailing_start - 1], b':' | b'.') {
-            trailing_start -= 1;
+        if has_sensitive_delim {
+            if trailing_start > sep_idx + 3
+                && bytes[trailing_start - 1] == b':'
+                && input[end..].starts_with(' ')
+            {
+                trailing_start -= 1;
+            }
+        } else {
+            while trailing_start > sep_idx + 3 {
+                let last = bytes[trailing_start - 1];
+                let slice = &input[sep_idx + 3..trailing_start];
+                let strip = matches!(last, b':' | b'.' | b')' | b'}')
+                    || (last == b']'
+                        && slice.bytes().filter(|&b| b == b']').count()
+                            > slice.bytes().filter(|&b| b == b'[').count());
+                if strip {
+                    trailing_start -= 1;
+                } else {
+                    break;
+                }
+            }
         }
         let scheme = &input[scheme_start..sep_idx];
         let rest = &input[sep_idx + 3..trailing_start];

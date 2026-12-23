@@ -33,12 +33,9 @@ pub fn is_private_unix_mode(mode: u32) -> bool {
     (mode & 0o077) == 0
 }
 
-fn classify_diag(raw: &str, is_usage_error: bool) -> (&'static str, &'static str) {
+fn classify_runtime_diag(raw: &str) -> (&'static str, &'static str) {
     if raw.contains("F3(RevokedTombstone)") || raw.contains("v25-emergency-recover") {
         return ("handover_freeze_persist_failed", "recovery_required");
-    }
-    if is_usage_error {
-        return ("cli_usage_error", "validation");
     }
     if raw.contains("unsupported URL")
         || raw.contains("HTTP ")
@@ -75,8 +72,15 @@ fn classify_diag(raw: &str, is_usage_error: bool) -> (&'static str, &'static str
 }
 
 /// Formats the fixed low-sensitivity single-line fallback diagnostic record.
+///
+/// `clap` parse/usage errors (`is_usage_error == true`) bypass runtime keyword classification and
+/// always emit `error_code=cli_usage_error category=cli_usage`.
 pub fn format_structured_diag_line(err_msg: &str, is_usage_error: bool) -> String {
-    let (error_code, category) = classify_diag(err_msg, is_usage_error);
+    let (error_code, category) = if is_usage_error {
+        ("cli_usage_error", "cli_usage")
+    } else {
+        classify_runtime_diag(err_msg)
+    };
     let detail = sanitize_low_sensitivity_diag(err_msg);
     format!("{DIAG_STDOUT_PREFIX}error_code={error_code} category={category} detail={detail}\n")
 }
@@ -128,14 +132,21 @@ fn append_diag_log(path: &Path, line: &str) {
     let _ = file.write_all(line.as_bytes()).and_then(|()| file.flush());
 }
 
+/// Panic-free checked single-line write to `stderr` (`write_all` + `flush`).
+/// Returns `Err` on broken pipe / I/O error instead of panicking or silently continuing.
+pub fn write_stderr_line_checked(line: &str) -> Result<(), String> {
+    let mut stderr = io::stderr().lock();
+    stderr
+        .write_all(line.as_bytes())
+        .and_then(|()| stderr.write_all(b"\n"))
+        .and_then(|()| stderr.flush())
+        .map_err(|e| format!("failed to write warning to stderr: {e}"))
+}
+
 /// Best-effort, panic-free single-line write to `stderr` (`write_all` + `flush`).
 /// Silently ignores broken-pipe / I/O errors so non-fatal operator warnings never panic.
 pub fn write_stderr_line_best_effort(line: &str) {
-    let mut stderr = io::stderr().lock();
-    let _ = stderr
-        .write_all(line.as_bytes())
-        .and_then(|()| stderr.write_all(b"\n"))
-        .and_then(|()| stderr.flush());
+    let _ = write_stderr_line_checked(line);
 }
 
 fn emit_fallback_diag<O: Write>(
