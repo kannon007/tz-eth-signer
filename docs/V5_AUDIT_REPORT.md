@@ -1,6 +1,6 @@
 # V5 Clean-Slate 验收证据索引
 
-本文件记录 `v0.5.0-rc.1` Pre-Release（V5 Clean-Slate 分支合入 `main`）已实证取得的证据与明确的物理/发布边界。G6 生产启用门控继续维持关闭（`tz_v5::production_pq_enabled() == false`）。
+本文件记录 `v0.5.0-rc.2` Pre-Release（在 `v0.5.0-rc.1` 基础上新增 `V5_DATA_VERSION = 6`、`DeviceAttestKey` 原子墓碑交接、`HandoverLocked` 5 入口拒签、独立 M-of-N `EmergencySkipAheadRecoverV25` 与规范 EIP-8559 Draft v6 JSON）已实证取得的证据与明确的物理/发布边界。G6 生产启用门控继续维持关闭（`tz_v5::production_pq_enabled() == false`）。
 
 ---
 
@@ -12,48 +12,49 @@
   - 默认 `tz-signer-ta`（`TA_FEATURES=""`）：`0` `tz-v5`、`0` `lean_xmss_v25`、`0` `keccak256_v25`、`0` `tokio/serde_json/axum/rayon/test-utils/std`。
   - 实验 `tz-signer-ta`（`experimental-suites` 及 `experimental-suites,v25-dev-unlocked`）：正向包含 `tz-v5`、`lean_xmss_v25`、`keccak256_v25`，且 `0` `tokio/serde_json/axum/rayon/test-utils/std`。
   - 默认 `optee/qemu-harness`：`0` `tz-v5`、`0` `lean_xmss_v25`、`0` `keccak256_v25`。
-- **源码可复现参考构建（Source-Reproducible Reference Build：V5 默认 BLS-only 配置 `TA_FEATURES=""`、`HARNESS_FEATURES=""`，由 OP-TEE `default_ta.pem` 开发签名 — 严禁用于生产部署）**（单行可复现命令，无需外部 `leanVM` 检出，`.gitattributes` 保证纯 LF，双次独立隔离目录构建完成后已彻底清理）：
-  - **三项生产发布阻断声明**：(a) GitHub Pre-Release `v0.5.0-rc.1` 为**纯源码预发布**（`assets = []`，绝不上传任何 `default_ta.pem` 签名的 `.ta` 或二进制附件）；(b) 下表校验和仅用于验证源码可复现编译出的裸 ELF 载荷（`ta_elf_sha256` / `ta_nosig_sha256` / `ta_shdr_digest`）与主机二进制一致性；(c) 任何生产部署必须离线配置硬件保护的 `TA_SIGN_KEY`（配合 `REQUIRE_PROD_TA_SIGN_KEY=1`，未设或指向 `default_ta.pem` 将以 `exit 2` 阻断）并关闭 `CFG_RPMB_TESTKEY` / `CFG_RPMB_WRITE_KEY` 重新签名。
+- **源码可复现参考构建（Source-Reproducible Reference Build：`0.5.0-rc.2` V5 默认 BLS-only 配置 `TA_FEATURES=""`、`HARNESS_FEATURES=""`，`TA_VERSION=1`，`SOURCE_DATE_EPOCH=1700000000`，由 OP-TEE `default_ta.pem` 开发签名 — 严禁用于生产部署）**（单行可复现命令，无需外部 `leanVM` 检出，`.gitattributes` 保证纯 LF，双次独立隔离目录构建完成后已彻底清理）：
+  - **三项生产发布阻断声明**：(a) GitHub Pre-Release `v0.5.0-rc.2` 为**纯源码预发布**（`assets = []`，绝不上传任何 `default_ta.pem` 签名的 `.ta` 或二进制附件）；(b) 下表校验和仅用于验证源码可复现编译出的裸 ELF 载荷（`ta_elf_sha256` / `ta_nosig_sha256` / `ta_shdr_digest`）与主机二进制一致性；(c) 任何生产部署必须离线配置硬件保护的 `TA_SIGN_KEY`（配合 `REQUIRE_PROD_TA_SIGN_KEY=1`，未设或指向 `default_ta.pem` 均实测以 `exit 2` 阻断）并关闭 `CFG_RPMB_TESTKEY` / `CFG_RPMB_WRITE_KEY` 重新签名。
   ```bash
   OUT_DIR=<isolated-out-dir> BUILD_DIR=<isolated-build-dir> TA_FEATURES="" BUILD_HARNESS=1 TA_ONLY=0 bash ./optee/scripts/run_build_in_docker.sh
   ```
-  - `ta/7a519e32-1220-49f0-a831-012209abcdef.ta`（`632,216` B，参考开发签名 — 严禁生产部署；`optee/scripts/build_ta_and_http.sh` 保留 OP-TEE `sign_encrypt.py` 的 `TEE_ALG_RSASSA_PKCS1_PSS_MGF1_SHA256` / `0x70414930` 每次签名 32B 随机盐，因此仅 512 字节 RSA-4096 签名字段 `[52..564)` 每次重签合法变化，其余全部 `631,704` 字节经连续两次独立构建实测 100% 逐字节可复现，`diff_bytes_outside_sig = 0`）：
-    - 确定性 SHDR `digest`（`SHA-256(shdr[0..20] || shdr_bootstrap_ta[564..584] || elf[584..])`）：`2ad7be7eccb8ee4db0abe74c187fb0c2e02e5d16412a874232f7b50f2e8a1714`
-    - 确定性 stripped ELF 载荷（`[584..632216)`，`631,632` B）：`6fccecaaf0e533e1034abae89dfcb8fa2958dc6b9d9356fce20b3bdaeb0cfabb`（去签名全文件 `[0..52) || [564..632216)` 共 `631,704` B SHA-256：`f53dc2a88a7f1e16c00b00bb4ce9fd671d79257e4ac9a6679bbe78fdcb36e0d1`）
-    - 已签 `.ta` 双次构建样本观测 SHA-256（随 RSASSA-PSS 随机盐合法变化）：Build 1 `76728ed5b2f8b0c09cffb569e742b91dac977171104fbd94330deaf73db1d466` / Build 2 `3c564027bbbf08ebcf98d5608bdd16f67aba5e74c5f87672c1ce778bba3a91d1`
+  - `ta/7a519e32-1220-49f0-a831-012209abcdef.ta`（`628,120` B，参考开发签名 — 严禁生产部署；`optee/scripts/build_ta_and_http.sh` 保留 OP-TEE `sign_encrypt.py` 的 `TEE_ALG_RSASSA_PKCS1_PSS_MGF1_SHA256` / `0x70414930` 每次签名 32B 随机盐，因此仅 512 字节 RSA-4096 签名字段 `[52..564)` 每次重签合法变化，其余全部 `627,608` 字节经连续两次独立构建实测 100% 逐字节可复现，`diff_bytes_outside_sig = 0`）：
+    - 确定性 SHDR `digest`（`SHA-256(shdr[0..20] || shdr_bootstrap_ta[564..584] || elf[584..])`）：`0d47fb51e3bcfb6fb80e56997c3af1634a5571f86b135f2b1bce39e45f54987d`
+    - 确定性 stripped ELF 载荷（`[584..628120)`，`627,536` B）：`5ee4d21e3e8e26f48c4b5f99e3e6a7dee9c5bba99d28355741b9eab6e6eeb86c`（去签名全文件 `[0..52) || [564..628120)` 共 `627,608` B SHA-256：`cd3ef2c819eeefef23a77eb4881692f97358cad6fc50df0776cc68bbe9ee4114`）
+    - 已签 `.ta` 双次构建样本观测 SHA-256（随 RSASSA-PSS 随机盐合法变化）：Build 1 `01abba5736279ae8cb0332ff3d741bb3e103dc0c0a8b1ac7d756111faf710229` / Build 2 `9ada3ea68c68fceb06e9fed558af89f5c766b75363d23bb40ab5cdc2fc0fab58`
     - 独立单行复核命令（对任意新签 `.ta` 提取并校验确定性 SHDR `digest` 与 stripped ELF SHA-256）：
       ```bash
       python3 -c 'import hashlib,pathlib,struct,sys,uuid; d=pathlib.Path(sys.argv[1]).read_bytes(); m,t,n,a,hs,ss=struct.unpack("<IIIIHH",d[:20]); s,e=20+hs,20+hs+ss; bs,elf=d[e:e+20],d[e+20:]; dig=hashlib.sha256(d[:20]+bs+elf).digest(); ver=struct.unpack("<I",bs[16:20])[0]; assert m==0x4f545348 and t==1 and hs==32 and len(elf)==n and d[20:s]==dig; print(f"uuid={uuid.UUID(bytes=bs[:16])} ver={ver} algo=0x{a:08x} sig=[{s}..{e}) ({ss}B) shdr_digest={dig.hex()} elf_sha256={hashlib.sha256(elf).hexdigest()} elf_bytes={n} nosig_sha256={hashlib.sha256(d[:s]+d[e:]).hexdigest()} ta_bytes={len(d)}")' <path/to/7a519e32-1220-49f0-a831-012209abcdef.ta>
       ```
-  - `bin/tz-qemu-harness`: `791,376` B, SHA-256 `17ec788d7c77e96e99140eaaa59ad708e23511078cb674685f3197890beae98a`（`HARNESS_FEATURES=""` 默认 BLS-only，双次构建 100% 逐字节一致）
-  - `bin/tz-signer-http`: `5,190,032` B, SHA-256 `76ca60e102ef7bbf5dbb8a3919e880d80af1faba12f85d32d6f4c72457e66e6f`（双次构建 100% 逐字节一致）
-  - `bin/tz-admin-cli`: `3,610,720` B, SHA-256 `173d1d242d50854e5b4eaef7e0d0af70c61feb974b75ebe97c9eedacab9d748d`（双次构建 100% 逐字节一致）
-  - 完整默认构建日志对 `tz-v5|lean_xmss_v25|keccak256_v25` 严格 **0 命中**，且全部 4 产物经 `strings` 与 `aarch64-linux-gnu-readelf -Ws` 核查均为 **0 命中**。所有隔离构建均在独立临时目录执行并在采集完整校验和后彻底删除，不触碰任何已有部署环境或持久化 RPMB 状态。
+  - `bin/tz-qemu-harness`: SHA-256 `10d6be1a233acbbe9a23e79607dd0d245d32f2523e74cf445091b893aec130c5`（`HARNESS_FEATURES=""` 默认 BLS-only，双次构建 100% 逐字节一致）
+  - `bin/tz-signer-http`: SHA-256 `9e9c160a17cc2a562dab31bf6370a28d17ac78cecbc445d9a5a4de79f493de8c`（双次构建 100% 逐字节一致）
+  - `bin/tz-admin-cli`: SHA-256 `70a9da290cfddd1f055a941d93ae598032c96aa3865a718346c7a1792544b727`（双次构建 100% 逐字节一致）
+  - 完整默认构建日志对 `tz-v5|tz_v5|lean_xmss_v25|keccak256_v25|DeviceAttest|device_attest` 严格 **0 命中**，且全部 4 产物经 `strings` 与 `aarch64-linux-gnu-readelf -Ws` 核查均为 **0 命中**。所有隔离构建均在独立临时目录执行并在采集完整校验和后彻底删除，不触碰任何已有部署环境或持久化 RPMB 状态。
 
 ---
 
 ## G2 密码学互验与 S-EL0 资源实测（PASS）
 
 - **上游精确锁定**：`lean_xmss_v25` 与 `keccak256_v25` 已同步至 `leanEthereum/leanVM` tag `bindings-v0.26.0`（`5693a0f899bf77f02e59c567e88c8ac22302555a`）/ `ethereum/lean-xmss`（`3b90ffe0b12ca3686240cb4024d1c30a3e7bc345`，PR `#68` `pruning-160`）。
-- **5 组上游向量校验**：`test-vectors/MANIFEST.json` 锁定并校验 `test-vectors/lean_xmss/{spec.hex,known_answer.hex,known_answer_rejects.hex,reference.hex,v25_pruned_registration.txt}` 全部字节数与 SHA-256。
-- **真实 AArch64 OP-TEE S-EL0 遥测**（Phase 3c 实测，`12 MiB` heap / `256 KiB` stack，`--wrap=memalign`/`--wrap=free` + AArch64 `sp` 高水位）：
-  - `resident_heap_bytes`: **`10,296` B**（`10.05 KiB`，`< 0.09%` of `12 MiB`）
-  - `peak_heap_bytes`: **`100,281` B**（`97.93 KiB`，`< 0.80%` of `12 MiB`）
-  - `peak_stack_bytes`: **`44,224` B**（`43.19 KiB`，`16.9%` of `256 KiB`）
+- **5 组上游向量校验**：`test-vectors/MANIFEST.json` 锁定并校验 `test-vectors/lean_xmss/{spec.hex,known_answer.hex,known_answer_rejects.hex,reference.hex,v25_pruned_registration.txt}` 全部字节数与 SHA-256；规范 EIP-8559 Draft v6 Hoodi 交接向量（`test-vectors/eip8559/{frozen_handover_v6.json,earlier_unfrozen_v6.json}`）经 `leafcheck.py --json` 实测单文件退出码 `0`/`0`、双文件目录比较退出码 `1`（精确 `1` 条 `old_history`）。
+- **真实 AArch64 OP-TEE S-EL0 遥测**（`v0.5.0-rc.2` Phase 3c 实测，`12 MiB` heap / `256 KiB` stack，`--wrap=memalign`/`--wrap=free` + AArch64 `sp` 高水位）：
+  - `resident_heap_bytes`: **`11,160` B**（`10.90 KiB`，`< 0.09%` of `12 MiB`）
+  - `peak_heap_bytes`: **`101,017` B**（`98.65 KiB`，`< 0.81%` of `12 MiB`）
+  - `peak_stack_bytes`: **`44,928` B**（`43.88 KiB`，`17.1%` of `256 KiB`，距 `64 KiB` 目标余量 `20,608 B`）
   - `last_batch_rpmb_write_delta`（PQ `CMD_SIGN_V25` 与 BLS `CMD_SIGN_BATCH` 均为）：**`19` frames**（`SWM_v5` `4,105 B` = `17` + `ManifestV5` `208 B` = `1` + `AnchorV5` `48 B` = `1`）
 
 ---
 
-## G3–G5 实机 QEMU ARMv8 OP-TEE 3 阶段隔离验收（PASS）
+## G3–G5 实机 QEMU ARMv8 OP-TEE Phase 1a..3e 隔离验收（PASS）
 
-在真实 QEMU ARMv8 + OP-TEE `4.11.0`（`CFG_RPMB_FS=y`、`CFG_REE_FS=n`、`/dev/tee0`）直接由仓内执行隔离 3 阶段全量验收（`verify_v5_p0_qemu.sh --isolated-rpmb <isolated-rpmb-file> --allow-reset-isolated`，耗时 `4m32s`，退出码 `0`，零临时源码副本拷贝、零 TA/core 后门）：
+在真实 QEMU ARMv8 + OP-TEE `4.11.0`（`CFG_RPMB_FS=y`、`CFG_REE_FS=n`、`/dev/tee0`）直接由仓内执行隔离 Phase 1a..3e + 双向 F4 全量验收（`verify_v5_p0_qemu.sh --isolated-rpmb <isolated-rpmb-file>`，耗时 `6m36s`，退出码 `0`，零临时源码副本拷贝、零 TA/core 后门）：
 
-- **Phase 1a（V5 默认 BLS-only TA `TA_FEATURES=""`，618 KiB）**：11/11 `CMD_*_V25` 全部返回 `InvalidFrame`，默认 BLS 签名健康（`write_counter=56`）。
-- **Phase 2a（实验锁定 TA `experimental-suites`，614 KiB）**：11/11 `CMD_*_V25` + 4 个旧 PQ 入口全部返回 `InvalidScheme`，默认 BLS 签名健康。
-- **Phase 3a（F4 双向互斥，dev-unlocked TA `682 KiB` 对 Phase 1a V4 RPMB `write_counter=56`）**：立即硬停 `MixedLegacyV4`，所有 init/admin/pubkeys/sign 均返回 `StorageError`。
+- **Phase 1a（V5 默认 BLS-only TA `TA_FEATURES=""`，`627,536 B` ELF）**：11/11 `CMD_*_V25` 全部返回 `InvalidFrame`，默认 BLS 签名健康（`write_counter=56`）。
+- **Phase 2a（实验锁定 TA `experimental-suites`，`627,536 B` ELF）**：11/11 `CMD_*_V25` + 4 个旧 PQ 入口全部返回 `InvalidScheme`，默认 BLS 签名健康。
+- **Phase 3a（F4 双向互斥，dev-unlocked TA `741,984 B` ELF 对 Phase 1a V4 RPMB `write_counter=56`）**：立即硬停 `MixedLegacyV4`，所有 init/admin/pubkeys/sign 均返回 `StorageError`。
 - **Phase 3b（纯净 V5 `B0` Boot 1）**：拒 V4 `CMD_INIT`（`InvalidScheme`）；分步 `BootSeal S1..S5`（`P1 -> P2 -> P3SwmPending -> P4BootSealBPending -> P5Sealed`）2-of-3 混合 PQ 治理（`v25_admin_nonce=13`、`admin_xmss_last_leaves=[13, 13, null]`）；`b=17..31` 返回 `CapacityExceeded`；`ERC-8517` 路径冲突返回 `PolicyViolation`；4 槽并存（Slot 0 `b=6` `Mode::Orbit` + 80 B PoP `pop_leaf=3` + 原生 BLS+PQ 共存 + 拒 `u32::MAX`；Slot 1 `b=4` Builder + 40 B PoP + `RotatePolicyV25` + **实机 3 次 DPA 锁死 `dpa_strikes==3` / 第 4 次合法请求拒返 `ValidatorLockedDpa` -> M-of-N `ResetDpaLockout` -> 第 5 次合法 XMSS 签发验真 `"live_3strike_dpa_lockout_and_reset_recovery_verified": true`** + `DisableValidator` 墓碑；Slot 2 `b=4` `Mode::Fixed` + `VoluntaryExit`；Slot 3 `b=32` 流式仪式 subchunks `0..2` + 提前 promote 被拒）。
-- **Phase 3c（冷重启 1 -> Boot 2，`write_counter=517`）**：Slot 3 `b=32` 从 RPMB 续跑（`subchunks 3..=4 -> next_subchunk=5`）；Slot 1 墓碑与罚没重放持久保留；采集稳态 S-EL0 遥测；实测 `CMD_EIP8559_IMPORT_V25`、非冻结导出与 `--freeze-for-handover`（`AnchorV5.gen==0`、`ANCHOR_FLAG_REVOKED`、回执 `0x545a414e00000000000000004ca47e289b619d1edc7f14121f76ed829395766c3526df793fe9467d97ca937701000000`），冻结后立刻拒签。
-- **Phase 3d（冷重启 2 -> Boot 3 Revoked，`write_counter=604`）**：`boot_state="F3"`、`storage_fault="Some(RevokedTombstone)"`，PQ/BLS/管理永久拒签。
+- **Phase 3c（冷重启 1 -> Boot 2，`write_counter=517`）**：Slot 3 `b=32` 从 RPMB 续跑（`subchunks 3..=4 -> next_subchunk=5`）；Slot 1 墓碑与罚没重放持久保留；采集稳态 S-EL0 遥测；暴露 Board A `device_attest_pk_a`（`0xb4be...1aaa`）与 `import_x25519_pk_a`；实测 `CMD_EIP8559_IMPORT_V25`、非冻结导出与 `--freeze-for-handover`（`AnchorV5.gen==0`、`ANCHOR_FLAG_REVOKED`、回执 `0x545a414e00000000000000002c76be9fa686774d87d38b3cb3ff2801ee313721b3381eeff7ec1c53ab7ab95d01000000` 及 64B Ed25519 `DeviceAttest` 证明），冻结后立刻拒签。
+- **Phase 3d（冷重启 2 -> Boot 3 Revoked，`write_counter=715`）**：`boot_state="F3"`、`storage_fault="Some(RevokedTombstone)"`，PQ/BLS/管理永久拒签。
+- **Phase 3e（替代板 Board B 独立空盘 RPMB + 冷重启，`write_counter=274`）**：生成独立 `device_attest_pk_b`（`0x92b3...7597` `!= device_attest_pk_a`）；`ImportValidatorV25` 启动即处于 `HandoverLocked` 并拒签；拒收未冻结包与篡改包；Board A 合法墓碑解锁 Slot 0（`UnlockedByTombstone`），拒签旧叶 `[1, 2]` 并成功签发验真叶 `3`；Slot 1 拒空跳过区间，通过 `[0, 7]` `EmergencySkipAheadRecoverV25` 解锁（`UnlockedByEmergencySkip`），拒签叶 `7` 并成功签发验真叶 `8`；Board B 冷重启后持久保持 `P5Sealed`、`UnlockedByTombstone`（拒 `[2, 3]`、签 `4`）与 `UnlockedByEmergencySkip`（拒 `[7, 8]`、签 `9`）。
 - **Phase 1b & 2b（反向 F4 拒开）**：默认 TA 与实验锁定 TA 面对 V5 生产态 RPMB（`write_counter=517`）均在会话打开阶段返回 `TEE_ERROR_STORAGE_NOT_AVAILABLE`（`0xF0100003`）。
 
 ### 诚实的物理边界说明

@@ -162,7 +162,7 @@ tz-signer-http \
 | Status | Exact Causes | Operator Action |
 | :--- | :--- | :--- |
 | **`412 Precondition Failed`** | `SlashingViolation` (BLS or PQ Gasper FFG surround/double vote or dual `BlockProposal` regression), `LeafReuseViolation`, `VrfReplayViolation`. | **Never override blindly.** Indicates a genuine slashing/replay attempt or duplicate CL client conflict. Inspect CL logs and `tz-admin-cli status --tee`. |
-| **`403 Forbidden`** | `PolicyViolation` (`fee_recipient`, `max_gas_limit`, `allow_voluntary_exit`, `allow_builder_request_auth`, GVR/slot-epoch mismatch), `LeaseViolation`, `BurstRateExceeded`, `ValidatorDisabled`, `ValidatorLockedDpa`, `UnauthorizedAdmin`. | Inspect `tz-admin-cli status --tee` to distinguish expired `EpochLease` (run `update-lease`), 3-strike DPA lockout (run `reset-dpa-lockout`), tombstoned slot, or CL policy config mismatch. |
+| **`403 Forbidden`** | `PolicyViolation` (`fee_recipient`, `max_gas_limit`, `allow_voluntary_exit`, `allow_builder_request_auth`, GVR/slot-epoch mismatch), `LeaseViolation`, `BurstRateExceeded`, `ValidatorDisabled`, `ValidatorLockedDpa`, `ValidatorHandoverLocked`, `UnauthorizedAdmin`. | Inspect `tz-admin-cli status --tee` (or `v25-status --tee` for V5) to distinguish expired `EpochLease` (run `update-lease`), 3-strike DPA lockout (run `reset-dpa-lockout`), `HandoverLocked` imported V5 slot (complete `v25-import-eip8559 --require-tombstone` or dead-board `v25-emergency-recover`), tombstoned slot, or CL policy config mismatch. |
 | **`409 Conflict`** | `CursorMismatch` (exhausted scheduler cursor-skew retries; `0` DPA strikes) or `AlreadyInitialized`. | Safe to retry the request if a concurrent `CMD_ADMIN` cursor advance occurred. |
 | **`400 Bad Request`** | `InvalidFrame`, `InvalidWitness`, `InvalidScheme`, `InvalidAdminNonce`, `BatchLimitExceeded`, malformed JSON/hex, or `signingRoot` mismatch. | Check client payload format; corrupt local `.tzwt`/`.tzvr` files are evicted and self-healed automatically (max 1 retry/request) before reaching the TA. |
 | **`404 Not Found`** | `UnknownValidator`. | Confirm pubkey via `GET /api/v1/eth2/publicKeys` or `GET /api/v1/pq/publicKeys`. |
@@ -232,3 +232,55 @@ tz-admin-cli skip-ahead-recover \
 ```
 *(Warning: `skip-ahead-recover` updates the vault-wide `EpochLease` for all slots and does not advance BLS EIP-3076 watermarks; import EIP-3076 interchange data before resuming BLS duties.)*
 4. Re-warm the active bottom trees and VRF chunk with `tz-admin-cli warm --tee --slot-id 0 --cache-dir /var/lib/tz-signer/witness-cache --bottom-tree ... --vrf-chunk ...`, then start `tz-signer-http`.
+
+---
+
+## 5. Experimental V5 (`v0.5.0-rc.2`) Device-Attested Handover & Emergency Recovery
+
+> Applies only to isolated non-default verification builds (`--features experimental-suites,v25-dev-unlocked`). Default production builds (`TA_FEATURES=""`) remain strictly BLS-only, and `V5_DATA_VERSION = 6` fails closed on legacy `v0.5.0-rc.1` (`v5`) RPMB disks (clean re-init required).
+
+### Complete V5 `tz-admin-cli` Subcommands (`14` Subcommands)
+`v25-status`, `v25-pubkeys`, `v25-init`, `v25-generate`, `v25-promote`, `v25-register`, `v25-sign-pop`, `v25-disable`, `v25-reset-dpa`, `v25-rotate-policy`, `v25-export-eip8559`, `v25-import-eip8559`, `v25-import-validator`, `v25-emergency-recover`.
+
+### Planned Board A -> Board B Handover (Zero Split-Brain Tombstone Proof)
+1. **Verify board identities**: Run `tz-admin-cli v25-status --tee` on both boards and record Board A's `device_attest_pk` and Board B's `import_x25519_pk` + `has_import_pq_psk`. Each board generates a unique hardware-RNG Ed25519 `DeviceAttestKey` during `BootSeal S2` (`v25-init` accepts optional mode-`0600` `--pq-psk-file` or `--pq-psk-stdin`).
+2. **Atomically freeze & export from Board A**:
+   ```bash
+   tz-admin-cli v25-export-eip8559 \
+     --tee --slot-id 0 --freeze-for-handover \
+     --out ./handover_slot0_v6.json \
+     --signer 0:file:./admin0.json --signer 1:file:./admin1.json
+   ```
+   Board A persists permanent `AnchorV5(gen == 0, ANCHOR_FLAG_REVOKED)` and locks itself into `F3(RevokedTombstone)` **before** signing the 64-byte `DeviceAttest` Ed25519 `handover_attestation_sig`. The emitted file uses canonical EIP-8559 Draft v6 JSON `{metadata, data[]}` (`interchange_format_version: "6"`, zero `closed_intervals` key) validated by `leafcheck.py`.
+3. **Import validator seed into Board B (starts unconditionally `HandoverLocked`)**:
+   ```bash
+   tz-admin-cli v25-import-validator \
+     --tee --slot-id 0 --log-lifetime 32 --mode orbit --role validator \
+     --expected-source-device-pk 0x<board_a_device_attest_pk> \
+     --xmss-seed-file /run/secrets/validator_xmss_seed \
+     --pq-psk-file /run/secrets/tz_v5_pq_psk \
+     --signer 0:file:./admin0.json --signer 1:file:./admin1.json
+   ```
+   Until unlocked, Board B refuses all 5 signing/export entrypoints (`CMD_SIGN_V25`, `CMD_SIGN_BATCH_V25`, BLS sign, `SignEip8483Pop`, `CMD_EIP8559_EXPORT_V25`) with `TaError::ValidatorHandoverLocked` (HTTP `403`).
+4. **Verify tombstone & unlock Board B (`UnlockedByTombstone`)**:
+   ```bash
+   tz-admin-cli v25-import-eip8559 \
+     --tee --slot-id 0 --file ./handover_slot0_v6.json \
+     --expected-source-device-pk 0x<board_a_device_attest_pk> \
+     --require-tombstone \
+     --signer 0:file:./admin0.json --signer 1:file:./admin1.json
+   ```
+   Legacy `rc.1` flat JSON files, unfrozen files, tampered receipts, or mismatched `source_device_pk` fail closed with `0` RPMB writes.
+
+### Dead-Board Disaster Recovery (No Source Tombstone Available)
+Only when Board A is physically destroyed and permanently unrecoverable, unlock a `HandoverLocked` slot via the independent M-of-N emergency channel (`UnlockedByEmergencySkip`; never unlocks tombstoned or 3-strike DPA-locked slots):
+
+```bash
+tz-admin-cli v25-emergency-recover \
+  --tee --slot-id 0 \
+  --skip-range 0:1023 \
+  --min-epoch 20100 --max-epoch 40000 \
+  --min-block-slot 643200 --min-source-epoch 20098 --min-target-epoch 20099 \
+  --confirm-dead-board-no-tombstone \
+  --signer 0:file:./admin0.json --signer 1:file:./admin1.json
+```
