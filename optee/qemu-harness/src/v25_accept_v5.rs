@@ -16,8 +16,8 @@ use crate::tee::{admin_keys, make_fork_info, TeeClient};
 use crate::v25_accept::{make_v4_init_req, sign_and_verify_bls_block};
 use crate::v25_accept_v5_helpers::{
     make_att_duty, make_blk_duty, make_exit_duty, make_hybrid_admin_env_v25, make_hybrid_admins,
-    make_hybrid_init_v25_req, provision_pruned_slot, verify_pruned_3strike_dpa_and_recovery,
-    verify_v25_sig, V5AcceptState,
+    make_hybrid_init_v25_req, provision_pruned_slot, record_accepted_leaves,
+    verify_pruned_3strike_dpa_and_recovery, verify_v25_sig, V5AcceptState,
 };
 use crate::v25_harness::hex_prefixed;
 
@@ -43,7 +43,7 @@ pub fn run_v5_f4_refuse_v4_disk(state_path: &str) {
         Err(TaError::StorageError)
     );
     let dummy_admin = make_hybrid_admin_env_v25(
-        &mut admins, &[0, 1], 1, &AdminActionV25::ResetDpaLockout(ResetDpaLockoutV25 { slot_id: 0 }), false,
+        &mut admins, &[0, 1], 1, &AdminActionV25::ResetDpaLockout(ResetDpaLockoutV25 { slot_id: 0 }),
     );
     assert_eq!(tee.admin_v25(&dummy_admin), Err(TaError::StorageError));
 
@@ -103,14 +103,15 @@ pub fn run_v5_boot1(state_path: &str) {
         20,
         InitStageV25::FullBootstrap,
         expected_init_id,
-        false,
+        true,
     );
     assert_eq!(tee.init_v25(&dup_init), Err(TaError::AlreadyInitialized));
 
+    let mut last_accepted_leaves = vec![Some(0), Some(0), None];
     let st_sealed = tee.status_v25().expect("post-seal CMD_STATUS_V25");
     assert_eq!(st_sealed.boot_state, BootStateV25::P5Sealed);
     assert_eq!(st_sealed.v25_admin_nonce, 0);
-    assert_eq!(st_sealed.admin_xmss_last_leaves, vec![Some(0), Some(0), None]);
+    assert_eq!(st_sealed.admin_xmss_last_leaves, last_accepted_leaves);
     assert_ne!(st_sealed.device_attest_pk.expect("Board A device_attest_pk"), [0u8; 32]);
     assert_ne!(st_sealed.import_x25519_pk.expect("Board A import_x25519_pk"), [0u8; 32]);
 
@@ -122,8 +123,8 @@ pub fn run_v5_boot1(state_path: &str) {
         &quorum,
         1,
         &AdminActionV25::ResetDpaLockout(ResetDpaLockoutV25 { slot_id: 0 }),
-        false,
     );
+    admins[1].next_leaf = replay_admins[1].next_leaf;
     assert_eq!(tee.admin_v25(&replay_env), Err(TaError::UnauthorizedAdmin));
     for bad_b in [17u8, 31u8] {
         let bad_env = make_hybrid_admin_env_v25(
@@ -137,7 +138,6 @@ pub fn run_v5_boot1(state_path: &str) {
                 role: Erc8517Role::Validator,
                 erc8517_account: None,
             }),
-            false,
         );
         assert_eq!(tee.admin_v25(&bad_env), Err(TaError::CapacityExceeded));
     }
@@ -147,6 +147,7 @@ pub fn run_v5_boot1(state_path: &str) {
     let info0 = provision_pruned_slot(
         &mut tee, &mut admins, &quorum, &mut nonce, 0, 6, V5Mode::Orbit, Erc8517Role::Validator, Some(0), Some(3),
     );
+    record_accepted_leaves(&mut last_accepted_leaves, &admins, &quorum);
     let bls_pk0 = info0.bls_pk.expect("Slot 0 BLS pk");
     let xmss_pk0 = info0.xmss_pk.clone().expect("Slot 0 XMSS pk");
 
@@ -161,7 +162,6 @@ pub fn run_v5_boot1(state_path: &str) {
             role: Erc8517Role::Validator,
             erc8517_account: Some(0),
         }),
-        false,
     );
     assert_eq!(tee.admin_v25(&col_env), Err(TaError::PolicyViolation));
 
@@ -234,34 +234,44 @@ pub fn run_v5_boot1(state_path: &str) {
     assert_eq!(guards.results[3], SignBatchItemResultV25::Error(TaError::LeafReuseViolation));
     assert_eq!(guards.results[4], SignBatchItemResultV25::Error(TaError::InvalidWitness));
 
-    // 5. Slot 1: pruned Builder (b=4, Mode::Orbit, ERC-8517 account 1, 40B PoP, Rotate, ResetDpa, Disable).
+    // 5. Slot 1: pruned Builder (b=4, Mode::Orbit, ERC-8517 account 1, 40B PoP, duty isolation,
+    //    VoluntaryExit signing + 3-strike DPA lockout/recovery, Rotate, Disable).
     let info1 = provision_pruned_slot(
         &mut tee, &mut admins, &quorum, &mut nonce, 1, 4, V5Mode::Orbit, Erc8517Role::Builder, Some(1), None,
     );
+    record_accepted_leaves(&mut last_accepted_leaves, &admins, &quorum);
     assert!(info1.bls_pk.is_none());
     let xmss_pk1 = info1.xmss_pk.clone().expect("Slot 1 XMSS pk");
+    for forbidden_duty in [make_blk_duty(10, 0x51), make_att_duty(32, 0, 1, 0x52)] {
+        assert_eq!(
+            tee.sign_single_v25(&SignV25Request {
+                target: ValidatorTargetV25::Slot(1),
+                leaf_index: Some(1),
+                duty: forbidden_duty,
+                upper_path: None,
+            }),
+            Err(TaError::PolicyViolation)
+        );
+    }
+    let st_b1_pre = tee.status_v25().expect("Builder pre-exit status");
+    assert_eq!(st_b1_pre.slots.iter().find(|s| s.slot_id == 1).unwrap().next_leaf, 1);
+
     let b1 = tee
         .sign_single_v25(&SignV25Request {
             target: ValidatorTargetV25::Slot(1),
             leaf_index: Some(1),
-            duty: make_blk_duty(10, 0x51),
+            duty: make_exit_duty(1, 1),
             upper_path: None,
         })
-        .expect("Slot 1 Builder sign");
+        .expect("Slot 1 Builder VoluntaryExit sign");
     verify_v25_sig(&xmss_pk1, 1, &b1.signature, &b1.signing_message);
 
     // Live 3-strike DPA lockout (0->1->2->3) -> 4th valid reject ValidatorLockedDpa ->
     // ResetDpaLockout -> 5th valid sign verified with lean_xmss_v25::verify on Slot 1!
     verify_pruned_3strike_dpa_and_recovery(
-        &mut tee,
-        &mut admins,
-        &quorum,
-        &mut nonce,
-        1,
-        &xmss_pk1,
-        2,
-        11,
+        &mut tee, &mut admins, &quorum, &mut nonce, 1, &xmss_pk1, 2, make_exit_duty(1, 2),
     );
+    record_accepted_leaves(&mut last_accepted_leaves, &admins, &quorum);
 
     nonce += 1;
     let rot_env = make_hybrid_admin_env_v25(
@@ -275,9 +285,9 @@ pub fn run_v5_boot1(state_path: &str) {
             slot_mode_override: Some((1, V5Mode::Fixed)),
             directory_generation: 20,
         }),
-        true,
     );
     assert_eq!(tee.admin_v25(&rot_env).expect("RotatePolicyV25"), AdminResponseV25::PolicyRotated);
+    record_accepted_leaves(&mut last_accepted_leaves, &admins, &quorum);
 
     nonce += 1;
     let dis_env = make_hybrid_admin_env_v25(
@@ -285,14 +295,14 @@ pub fn run_v5_boot1(state_path: &str) {
         &quorum,
         nonce,
         &AdminActionV25::DisableValidator(DisableValidatorV25 { slot_id: 1 }),
-        true,
     );
     assert_eq!(tee.admin_v25(&dis_env).expect("DisableValidator"), AdminResponseV25::ValidatorDisabled { slot_id: 1 });
+    record_accepted_leaves(&mut last_accepted_leaves, &admins, &quorum);
     assert_eq!(
         tee.sign_single_v25(&SignV25Request {
             target: ValidatorTargetV25::Slot(1),
             leaf_index: None,
-            duty: make_exit_duty(1, 1),
+            duty: make_exit_duty(3, 1),
             upper_path: None,
         }),
         Err(TaError::ValidatorDisabled)
@@ -302,6 +312,7 @@ pub fn run_v5_boot1(state_path: &str) {
     let info2 = provision_pruned_slot(
         &mut tee, &mut admins, &quorum, &mut nonce, 2, 4, V5Mode::Fixed, Erc8517Role::Validator, Some(2), Some(2),
     );
+    record_accepted_leaves(&mut last_accepted_leaves, &admins, &quorum);
     let xmss_pk2 = info2.xmss_pk.clone().expect("Slot 2 XMSS pk");
     let fixed_sig = tee
         .sign_single_v25(&SignV25Request {
@@ -336,12 +347,12 @@ pub fn run_v5_boot1(state_path: &str) {
             role: Erc8517Role::Validator,
             erc8517_account: Some(3),
         }),
-        true,
     );
     assert_eq!(
         tee.generate_validator_v25_cmd(&cer_env).expect("start b=32 ceremony"),
         AdminResponseV25::CeremonyInitialized { slot_id: cer_slot }
     );
+    record_accepted_leaves(&mut last_accepted_leaves, &admins, &quorum);
     let sub0 = tee
         .commit_v25_production_subchunk(ValidatorSlotId(u16::from(cer_slot)), 0, 0)
         .expect("CMD_FINALIZE_TREE_V25 subchunk 0");
@@ -371,20 +382,17 @@ pub fn run_v5_boot1(state_path: &str) {
         &quorum,
         nonce + 1,
         &AdminActionV25::PromoteProductionCeremony(PromoteProductionCeremonyV25 { slot_id: cer_slot }),
-        false,
     );
     assert_eq!(tee.admin_v25(&prem_env), Err(TaError::PolicyViolation));
 
     let st_end = tee.status_v25().expect("end-of-boot1 status");
     assert_eq!(st_end.v25_admin_nonce, nonce);
-    assert_eq!(
-        st_end.admin_xmss_last_leaves,
-        vec![Some(admins[0].next_leaf - 1), Some(admins[1].next_leaf - 1), None]
-    );
+    assert_eq!(st_end.admin_xmss_last_leaves, last_accepted_leaves);
     assert_eq!(st_end.active_slot_count, 3);
 
     let persisted = V5AcceptState {
         admins,
+        last_accepted_leaves,
         v25_nonce: nonce,
         bls_pk0: bls_pk0.to_vec(),
         xmss_pk0: xmss_pk0.as_bytes().to_vec(),

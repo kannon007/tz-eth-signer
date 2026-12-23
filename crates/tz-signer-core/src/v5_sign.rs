@@ -3,8 +3,8 @@
 
 use alloc::vec::Vec;
 use tz_signer_wire::pq_v25::{
-    LeanXmssV25Message, LeanXmssV25PublicKey, SignBatchItemResultV25, SignBatchRequestV25,
-    SignBatchResponseV25, V25ConsensusDuty, V25_UPPER_PATH_LEN,
+    Erc8517Role, LeanXmssV25Message, LeanXmssV25PublicKey, SignBatchItemResultV25,
+    SignBatchRequestV25, SignBatchResponseV25, V25ConsensusDuty, V25_UPPER_PATH_LEN,
 };
 use tz_signer_wire::pq_v25_ext::{SignV25Request, SignV25Response, ValidatorTargetV25};
 use tz_signer_wire::{TaError, ValidatorSlotId, MAX_BATCH_SIZE};
@@ -16,6 +16,7 @@ use crate::crypto::xmss_v25;
 use crate::fork::pq_consensus::{check_epoch_lease, IntraBootBurstGuard};
 use crate::ledger::storage::SecureStorage;
 use crate::v25_duty::map_v25_duty;
+use crate::v5_commit::advance_cursors_past_closed;
 use crate::v5_pop::slot_coverage_end;
 use crate::v5_store::V5CleanSlateStore;
 use crate::v5_types::{ColdV5, SDirV5, VaultV5};
@@ -64,31 +65,32 @@ fn plan_pq_leaf(
     closed: &Closed,
     requested_leaf: Option<u32>,
 ) -> Result<(State, u32), TaError> {
-    if mode == Mode::Orbit {
-        if let Some(req_leaf) = requested_leaf {
-            if u64::from(req_leaf) >= cov_end
-                || u64::from(req_leaf) < state.next
-                || closed.contains(req_leaf)
-            {
-                return Err(TaError::LeafReuseViolation);
+    match mode {
+        Mode::Orbit => {
+            if let Some(req_leaf) = requested_leaf {
+                if u64::from(req_leaf) >= cov_end
+                    || u64::from(req_leaf) < state.next
+                    || closed.contains(req_leaf)
+                {
+                    return Err(TaError::LeafReuseViolation);
+                }
             }
-            while let Some(&(_, b)) = closed
-                .as_slice()
-                .iter()
-                .find(|&&(a, b)| a <= state.next && state.next < b)
-            {
-                state.next = b;
+            advance_cursors_past_closed(Mode::Orbit, &mut state, closed);
+            if let Some(req_leaf) = requested_leaf {
+                if u64::from(req_leaf) != state.next {
+                    return Err(TaError::CursorMismatch);
+                }
             }
-            if u64::from(req_leaf) != state.next {
-                return Err(TaError::CursorMismatch);
-            }
-        } else {
-            while let Some(&(_, b)) = closed
-                .as_slice()
-                .iter()
-                .find(|&&(a, b)| a <= state.next && state.next < b)
-            {
-                state.next = b;
+        }
+        Mode::Fixed => {
+            if matches!(duty, Duty::Exit | Duty::PreRegister | Duty::Bid) {
+                if let Some(req_leaf) = requested_leaf {
+                    let cur = if matches!(duty, Duty::Bid) { state.bid } else { state.general };
+                    if u64::from(req_leaf) >= cov_end || u64::from(req_leaf) < cur || closed.contains(req_leaf) {
+                        return Err(TaError::LeafReuseViolation);
+                    }
+                }
+                advance_cursors_past_closed(Mode::Fixed, &mut state, closed);
             }
         }
     }
@@ -147,6 +149,11 @@ fn stage_pq_v5_item(
     }
     if !entry.xmss_finalized {
         return Err((TaError::ValidatorPendingRoot, false));
+    }
+    if entry.role == Erc8517Role::Builder
+        && !matches!(duty, V25ConsensusDuty::VoluntaryExit { .. })
+    {
+        return Err((TaError::PolicyViolation, false));
     }
     let vslot = vault.slot(slot_id).ok_or((TaError::UnknownValidator, false))?;
     let xmss_seed = vslot.xmss_seed.ok_or((TaError::InvalidScheme, false))?;

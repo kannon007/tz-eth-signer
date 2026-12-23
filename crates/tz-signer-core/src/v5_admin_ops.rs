@@ -16,6 +16,7 @@ use tz_v5::policy::{Mode, State, BID};
 
 use crate::crypto::admin_auth_v25::validate_admin_policy_v25;
 use crate::ledger::storage::SecureStorage;
+use crate::v5_commit::advance_cursors_past_closed;
 use crate::v5_store::V5CleanSlateStore;
 use crate::v5_types::{mode_to_tz_v5, VaultV5};
 use crate::vault::{validate_epoch_lease, validate_policy_config};
@@ -76,21 +77,13 @@ pub fn execute_rotate_policy_v5<S: SecureStorage>(
         let expanded = Closed::expand_from_state(old_state, old_mode, &base_closed)
             .ok_or(TaError::CapacityExceeded)?;
         cold_slot.set_closed(&expanded);
-        let new_state = match new_mode {
-            Mode::Orbit => {
-                let prefix_next = expanded
-                    .as_slice()
-                    .first()
-                    .filter(|&&(a, _)| a == 0)
-                    .map_or(0, |&(_, b)| b);
-                State {
-                    block: old_state.block,
-                    vote: old_state.vote,
-                    slot: old_state.slot,
-                    next: prefix_next,
-                    ..State::default()
-                }
-            }
+        let mut new_state = match new_mode {
+            Mode::Orbit => State {
+                block: old_state.block,
+                vote: old_state.vote,
+                slot: old_state.slot,
+                ..State::default()
+            },
             Mode::Fixed => State {
                 block: old_state.block,
                 vote: old_state.vote,
@@ -99,6 +92,7 @@ pub fn execute_rotate_policy_v5<S: SecureStorage>(
                 ..State::default()
             },
         };
+        advance_cursors_past_closed(new_mode, &mut new_state, &expanded);
         entry.mode = new_v5_mode;
         swm.set_slot(slot_id, new_mode, new_state).ok_or(TaError::StorageError)?;
         next_swm = Some(swm);

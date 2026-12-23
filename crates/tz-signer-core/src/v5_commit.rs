@@ -6,11 +6,13 @@ use tz_signer_wire::pq_v25::{CeremonyStatusV25, LeanXmssV25PublicKey};
 use tz_signer_wire::pq_v25_ext::{StatusResponseV25, TaTelemetryV25, ValidatorSlotSummaryV25};
 use tz_signer_wire::pq_v25_handover::SlotHandoverStateV25;
 use tz_signer_wire::TaError;
-use tz_v5::boot_classify::DiskClassification;
+use tz_v5::boot_classify::{DiskClassification, PostSealFault};
 use tz_v5::boot_seal::{
     AnchorV5, ManifestV5, ACTIVE_SIDE_BOOT_SEAL_BIT, ACTIVE_SIDE_COLD_BIT, ACTIVE_SIDE_SDIR_BIT,
     ACTIVE_SIDE_SWM_BIT, ACTIVE_SIDE_VAULT_BIT,
 };
+use tz_v5::handover::Closed;
+use tz_v5::policy::{Mode, State, ATT, BID, SLOT};
 use tz_v5::swm_table::SwmTableV5;
 use zeroize::Zeroizing;
 
@@ -20,10 +22,83 @@ use crate::ledger::storage::{
     V5_OBJ_SDIR_A, V5_OBJ_SDIR_B, V5_OBJ_SWM_A, V5_OBJ_SWM_B, V5_OBJ_VAULT_A, V5_OBJ_VAULT_B,
 };
 use crate::v25_state::{V25ProductionCeremony, V25_PCACHE_MAX_LEN};
-use crate::v5_store::{write_and_verify_raw, V5CleanSlateStore};
+use crate::v5_store::{classification_to_wire, write_and_verify_raw, V5CleanSlateStore};
 use crate::v5_types::{sha256_bytes, ColdV5, SDirV5, VaultV5};
 
+/// Advances sequential hot-state cursors past any closed intervals covering them,
+/// maintaining `general <= ATT` and `BID <= bid <= SLOT` for `Mode::Fixed`.
+pub(crate) fn advance_cursors_past_closed(mode: Mode, state: &mut State, closed: &Closed) {
+    match mode {
+        Mode::Orbit => {
+            while let Some(&(_, b)) = closed
+                .as_slice()
+                .iter()
+                .find(|&&(a, b)| a <= state.next && state.next < b)
+            {
+                state.next = b;
+            }
+        }
+        Mode::Fixed => {
+            while state.general < ATT {
+                let Some(&(_, b)) = closed
+                    .as_slice()
+                    .iter()
+                    .find(|&&(a, b)| a <= state.general && state.general < b)
+                else {
+                    break;
+                };
+                state.general = b.min(ATT);
+            }
+            if state.bid < BID {
+                state.bid = BID;
+            }
+            while state.bid < SLOT {
+                let Some(&(_, b)) = closed
+                    .as_slice()
+                    .iter()
+                    .find(|&&(a, b)| a <= state.bid && state.bid < b)
+                else {
+                    break;
+                };
+                state.bid = b.min(SLOT);
+            }
+        }
+    }
+}
+
 impl V5CleanSlateStore {
+    /// Fail-closed in-memory F3 synchronization on uncertain/revoked anchor commits.
+    pub(crate) fn poison_f3(&mut self, fault: PostSealFault, anchor: Option<AnchorV5>) {
+        let c = DiskClassification::F3(fault);
+        let (bs, sf) = classification_to_wire(c);
+        self.classification = c;
+        self.boot_state = bs;
+        self.storage_fault = sf;
+        if let Some(a) = anchor {
+            self.anchor = Some(a);
+        }
+    }
+
+    /// Writes the permanent `gen == 0` revocation tombstone to `V5_OBJ_ANCHOR` and
+    /// immediately locks in-memory state into `F3(RevokedTombstone)` BEFORE readback
+    /// verification so a subsequent readback failure can never leave memory unlocked.
+    pub(crate) fn commit_revocation_anchor<S: SecureStorage>(
+        &mut self,
+        storage: &mut S,
+        tombstone: AnchorV5,
+        raw: &[u8],
+    ) -> Result<(), TaError> {
+        let write_ok = matches!(storage.write_raw_object(V5_OBJ_ANCHOR, raw), Some(Ok(())));
+        if !write_ok {
+            self.poison_f3(PostSealFault::SnapshotOrRollbackMismatch, None);
+            return Err(TaError::StorageError);
+        }
+        self.poison_f3(PostSealFault::RevokedTombstone, Some(tombstone));
+        match storage.read_raw_object(V5_OBJ_ANCHOR) {
+            Ok(RawObjectState::Present(rb)) if rb.as_slice() == raw => Ok(()),
+            _ => Err(TaError::StorageError),
+        }
+    }
     /// Single-anchor atomic commit: writes ONLY changed inactive A/B objects + inactive `ManifestV5`
     /// with read-back verification, then commits `AnchorV5` in one write, then updates RAM.
     pub fn commit_snapshot<S: SecureStorage>(
@@ -111,7 +186,10 @@ impl V5CleanSlateStore {
         let next_anchor = AnchorV5::active(next_gen, sha256_bytes(&manifest_raw))
             .map_err(|_| TaError::StorageError)?;
         let anchor_raw = next_anchor.encode().map_err(|_| TaError::StorageError)?;
-        write_and_verify_raw(storage, V5_OBJ_ANCHOR, &anchor_raw)?;
+        if let Err(e) = write_and_verify_raw(storage, V5_OBJ_ANCHOR, &anchor_raw) {
+            self.poison_f3(PostSealFault::SnapshotOrRollbackMismatch, None);
+            return Err(e);
+        }
 
         if let (Some(b), Some(a)) = (before_writes, storage.rpmb_write_counter()) {
             self.last_batch_rpmb_write_delta = a.saturating_sub(b);

@@ -76,11 +76,25 @@ fn board_a_to_board_b_handover_lock_rejections_tombstone_unlock_and_no_auto_unlo
         .unwrap();
     assert_eq!(sig_a.leaf_index, 1);
 
-    nonce_a += 1;
-    let non_frozen_a = eng_a
+    // Active slot non-frozen export is refused; clone storage, disable slot 0 on clone to obtain
+    // a legal stopped non-frozen export for Board B's negative test, then freeze real Board A.
+    let mut eng_a_stopped = SignerEngine::open(
+        eng_a.storage().clone(),
+        DeterministicTestRng::new([0x12; 32]),
+        TestMonotonicClock::new(0),
+    )
+    .unwrap();
+    eng_a_stopped
+        .handle_admin_v25(&make_v5_admin_frame(
+            &admin,
+            nonce_a + 1,
+            &AdminActionV25::DisableValidator(DisableValidatorV25 { slot_id: 0 }),
+        ))
+        .unwrap();
+    let non_frozen_a = eng_a_stopped
         .handle_eip8559_export_v25(&make_v5_admin_frame(
             &admin,
-            nonce_a,
+            nonce_a + 2,
             &AdminActionV25::Eip8559Export(Eip8559ExportRequestV25 {
                 slot_id: 0,
                 freeze_for_handover: false,

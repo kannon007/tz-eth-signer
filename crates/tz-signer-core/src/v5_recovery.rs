@@ -20,6 +20,7 @@ use crate::crypto::admin_auth::{validate_ed25519_pk, X25519SecretKey};
 use crate::crypto::bls::BlsSecretKey;
 use crate::ledger::storage::SecureStorage;
 use crate::v25_state::V25ProductionCeremony;
+use crate::v5_commit::advance_cursors_past_closed;
 use crate::v5_pop::slot_coverage_end;
 use crate::v5_store::V5CleanSlateStore;
 use crate::v5_types::{
@@ -185,7 +186,7 @@ fn validate_skip_coverage(
     min_epoch: u64,
     spe: u64,
     skip_closed: &Closed,
-) -> Result<u64, TaError> {
+) -> Result<(), TaError> {
     let Some(&(0, prefix_end)) = skip_closed.as_slice().first() else {
         return Err(TaError::PolicyViolation);
     };
@@ -216,7 +217,7 @@ fn validate_skip_coverage(
             return Err(TaError::PolicyViolation);
         }
     }
-    Ok(prefix_end)
+    Ok(())
 }
 
 /// Fail-closed audited emergency skip-ahead recovery for a `HandoverLocked` slot when the
@@ -250,7 +251,20 @@ pub fn execute_emergency_skip_ahead_v5<S: SecureStorage>(
 
     let spe = staged_vault.slots_per_epoch;
     validate_epoch_lease(&req.new_lease, spe)?;
+    let cur_lease = staged_vault.epoch_lease;
+    if req.new_lease.min_epoch < cur_lease.min_epoch
+        || req.new_lease.max_epoch < cur_lease.max_epoch
+    {
+        return Err(TaError::PolicyViolation);
+    }
     if cold_slot.expected_source_device_pk.is_some() && req.new_lease.min_epoch < 1 {
+        return Err(TaError::PolicyViolation);
+    }
+    if entry.role == Erc8517Role::Builder
+        && (req.min_block_slot.is_some()
+            || req.min_source_epoch.is_some()
+            || req.min_target_epoch.is_some())
+    {
         return Err(TaError::PolicyViolation);
     }
 
@@ -303,7 +317,7 @@ pub fn execute_emergency_skip_ahead_v5<S: SecureStorage>(
     if skipped_leaf_count < 1 {
         return Err(TaError::PolicyViolation);
     }
-    let prefix_end = validate_skip_coverage(
+    validate_skip_coverage(
         mode,
         vslot.log_lifetime,
         req.new_lease.min_epoch,
@@ -339,14 +353,7 @@ pub fn execute_emergency_skip_ahead_v5<S: SecureStorage>(
     let mut next_state = cur_state;
     next_state.block = merged_block;
     next_state.vote = merged_vote;
-    match mode {
-        Mode::Orbit => {
-            next_state.next = next_state.next.max(prefix_end);
-        }
-        Mode::Fixed => {
-            next_state.general = next_state.general.max(prefix_end.min(ATT));
-        }
-    }
+    advance_cursors_past_closed(mode, &mut next_state, &merged_closed);
 
     let mut next_swm = swm.clone();
     next_swm
@@ -371,7 +378,7 @@ pub fn execute_emergency_skip_ahead_v5<S: SecureStorage>(
         Some(next_swm),
         Some(next_cold),
     )?;
-    store.burst.clear_all();
+    store.burst.reset_slot(ValidatorSlotId(u16::from(req.slot_id)));
     Ok(AdminResponseV25::EmergencyRecovered {
         slot_id: req.slot_id,
         skipped_leaf_count,

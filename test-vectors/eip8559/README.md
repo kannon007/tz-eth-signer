@@ -8,8 +8,9 @@ These files are canonical EIP-8559 Draft v6 (`interchange_format_version: "6"`, 
 
 | File | Description |
 | :--- | :--- |
-| `earlier_unfrozen_v6.json` | Non-frozen snapshot exported after signing PoP leaf `0`, block slot `32` (leaf `1`), and attestation `(0 -> 1)` (leaf `2`). `tz_handover.frozen` is `false` and frozen-only proof fields are omitted. |
-| `frozen_handover_v6.json` | Frozen handover export from the **same** validator key after signing additional block slot `64` (leaf `3`) and attestation `(1 -> 2)` (leaf `4`) with `--freeze-for-handover`. Carries a real 48-byte `AnchorV5(gen == 0, ANCHOR_FLAG_REVOKED)` `revocation_receipt` and a real 64-byte `DeviceAttest` Ed25519 `handover_attestation_sig`. |
+| `earlier_unfrozen_v6.json` | Stopped-slot non-frozen snapshot exported after signing PoP leaf `0`, block slot `32` (leaf `1`), attestation `(0 -> 1)` (leaf `2`), and explicitly stopping the slot via `DisableValidatorV25`. `tz_handover.frozen` is `false` and frozen-only proof fields are omitted. |
+| `frozen_handover_v6.json` | Frozen handover export from the **same** sole active validator key after signing additional block slot `64` (leaf `3`) and attestation `(1 -> 2)` (leaf `4`) with `--freeze-for-handover`. Carries a real 48-byte `AnchorV5(gen == 0, ANCHOR_FLAG_REVOKED)` `revocation_receipt` and a real 64-byte `DeviceAttest` Ed25519 `handover_attestation_sig`. |
+| `builder_stopped_v6.json` | Stopped-slot non-frozen export from an `Erc8517Role::Builder` key after signing 40-byte PoP leaf `0`, two real `VoluntaryExit` duties (leaves `1` and `2`), and stopping the slot via `DisableValidatorV25`. Carries `signed_blocks: []` and `signed_attestations: []`. |
 
 ## Offline Verification Procedure
 
@@ -31,6 +32,9 @@ python3 leafcheck.py --json test-vectors/eip8559/frozen_handover_v6.json
 # Single canonical earlier file: exit 0, findings=[], notes=[], not_read=[]
 python3 leafcheck.py --json test-vectors/eip8559/earlier_unfrozen_v6.json
 
-# Directory comparing both files for the same key: exit 1, exactly 1 old_history finding
+# Single canonical Builder file: exit 0, findings=[], notes=[], not_read=[]
+python3 leafcheck.py --json test-vectors/eip8559/builder_stopped_v6.json
+
+# Directory comparing all vectors: exit 1, exactly 1 old_history finding (same Validator key)
 python3 leafcheck.py --json test-vectors/eip8559/
 ```

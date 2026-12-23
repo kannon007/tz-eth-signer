@@ -1,6 +1,6 @@
 # Clean-Slate V5 执行与验收里程碑记录
 
-本文件追踪 `feat/v5-clean-slate` 分支（基线 `4d4047d` 之上 Commits 1–10）的 Clean-Slate V5 实现与 G1–G6 验收状态。
+本文件追踪 Clean-Slate V5（基线 `4d4047d` 之上 Commits 1–10 及 `v0.5.0-rc.2` Round 1 / Round 2 交接与安全加固提交）的实现与 G1–G6 验收状态。
 
 ## 1. Commits 1–10 交付清单
 
@@ -13,16 +13,17 @@
 - [x] **Commit 7 (`b8f37c3`)**：将 `optee/qemu-harness` 中 `keccak256_v25` 改为可选依赖（满足默认构建 G1 隔离），完成隔离 3 阶段 ARMv8 OP-TEE QEMU 全量验收及 `11/11` supervisor 测试。
 - [x] **Commit 8 (`e7c0dba`)**：新增 `.github/workflows/v5-ci.yml`，扩展 `scripts/v5_audit.ps1` 与 `scripts/v5_gate.ps1`，统一对齐全部 V5 架构、规范与验收文档。
 - [x] **Commits 9–10（审阅收口）**：全面移除 CLI 明文密钥参数（改用 `Zeroizing` `0600` `--*-file`/`--*-stdin`）、加固 `codec.rs`/`bounded.rs` 防 OOM 反序列化与 `tz-signer-tests` 依赖门控、规范 `.gitattributes` 纯 LF 脚本与无外部 `leanVM` 的单行 Docker 4 产物构建、在 QEMU Phase 3b 实机验证 3-strike DPA 锁死与 `ResetDpaLockout` 恢复，并在 CI 中直连 `v5_audit.ps1` + `v5_gate.ps1` 及便携零密钥扫描。
+- [x] **`v0.5.0-rc.2` Round 1 & Round 2 加固（`de4ff69`..`14f967b`）**：落地 `V5_DATA_VERSION = 6`、`DeviceAttestKey` 原子先墓碑后签名交接、`HandoverLocked` 5 入口拒签、独立 M-of-N `EmergencySkipAheadRecoverV25`、规范 EIP-8559 Draft v6 `{metadata, data[]}` JSON 与 Hoodi 3 组向量（含 `builder_stopped_v6.json`，经 `leafcheck.py` 交叉校验），并闭环 Round 2 全部 7 项 P1 与 3 项 P2（`poison_f3` 写锚失败闭锁、单活槽整板冻结边界、`--freeze-for-handover` 强制 `--out` + stderr 兜底、单调 `EpochLease` + 槽级突发重置、QEMU 唯一管理员 XMSS 叶号、Builder 职责隔离与非冻结导出门控、提交范围 `git diff --check`、完整替代板操作手册与 8 文档同步）。
 
 ## 2. G1–G6 门禁状态
 
 | 门禁 | 状态 | 实证摘要 |
 |---|---|---|
-| **G1 构建隔离** | **PASS** | `scripts/v5_audit.ps1` 校验全部 8 棵依赖树；单行无外部 `leanVM` 默认生产 4 产物 AArch64 交叉编译通过（`TA_FEATURES=""`，TA `632,216 B`）；默认产品/TA/harness 零 V5/v25 依赖。 |
-| **G2 密码互验与遥测** | **PASS** | `bindings-v0.26.0` 5 组向量 SHA-256 锁定校验；实机 S-EL0 实测 `resident_heap=10,296 B`、`peak_heap=100,281 B`、`peak_stack=44,224 B`、`rpmb_delta=19 frames`。 |
-| **G3 职责与治理** | **PASS** | 48 槽 `Fixed`/`Orbit`、BLS+PQ 共存共享水位、`ERC-8517`、`EIP-8483`、2-of-3 混合 PQ 治理、P2-3 双层 mTLS、实机 3-strike DPA 锁死/重置恢复全量通过。 |
-| **G4 存储与断电** | **PASS** | 双向 F4 互斥（Phase 3a/1b/2b）、分步 `BootSeal S1..S5`、两次真冷重启（`write_counter=56 -> 517 -> 604`）与 `b=32` 流式续跑实证通过。 |
-| **G5 交接与撤权** | **PASS** | `EIP-8559` 实机导入/导出及 `--freeze-for-handover` 永久 `F3(RevokedTombstone)` 跨冷重启通过；`b=32` 尾部及 `u32::MAX` 路径按无后门边界在同源零 Mock 套件实证。 |
+| **G1 构建隔离** | **PASS** | `scripts/v5_audit.ps1` 校验全部 8 棵依赖树；双次独立无外部 `leanVM` 默认生产 4 产物 AArch64 交叉编译逐字节一致（`TA_FEATURES=""`，TA stripped ELF `627,536 B`，`tz-qemu-harness` `791,376 B`，`tz-signer-http` `5,190,032 B`，`tz-admin-cli` `3,610,720 B`）；默认产品/TA/harness 零 V5/v25/`DeviceAttest` 依赖与符号；`REQUIRE_PROD_TA_SIGN_KEY=1` 3 类负例均 `exit 2`。 |
+| **G2 密码互验与遥测** | **PASS** | `bindings-v0.26.0` 5 组向量 SHA-256 锁定校验；实机 S-EL0 实测 `resident_heap=11,160 B`、`peak_heap=101,017 B`、`peak_stack=44,912 B`（`< 64 KiB` 目标，`20,624 B` 余量）、`rpmb_delta=19 frames`。 |
+| **G3 职责与治理** | **PASS** | 48 槽 `Fixed`/`Orbit`、BLS+PQ 共存共享水位、Builder 职责隔离、`ERC-8517`、`EIP-8483`、2-of-3 混合 PQ 治理（唯一管理员 XMSS 叶号）、P2-3 双层 mTLS、实机 3-strike DPA 锁死/重置恢复全量通过。 |
+| **G4 存储与断电** | **PASS** | 双向 F4 互斥（Phase 3a/1b/2b）、分步 `BootSeal S1..S5`、`V5_DATA_VERSION = 6`、多次真冷重启（Board A `write_counter=56 -> 517 -> 738`，Board B `274`）与 `b=32` 流式续跑实证通过。 |
+| **G5 交接与撤权** | **PASS** | QEMU Phase 3c/3d/3e 实机验通单活槽 `--freeze-for-handover` 永久 `F3(RevokedTombstone)` -> Board B `HandoverLocked` -> `UnlockedByTombstone` & `UnlockedByEmergencySkip` 跨冷重启；`test-vectors/eip8559/` 3 组向量经 `leafcheck.py` 交叉校验；`b=32` 尾部及 `u32::MAX` 路径按无后门边界在同源零 Mock 套件实证。 |
 | **G6 生产启用** | **CLOSED** | `tz_v5::production_pq_enabled() == false`，默认 `TA_FEATURES=""`，保持纯 BLS 生产发布直至目标网络规范冻结与硬件耐久复核完成。 |
 
 ## 3. 可重复验证入口

@@ -5,24 +5,23 @@
 use alloc::vec::Vec;
 use ed25519_dalek::{Signer as _, SigningKey};
 use subtle::ConstantTimeEq;
-use tz_signer_wire::pq_v25::LeanXmssV25PublicKey;
+use tz_signer_wire::pq_v25::{Erc8517Role, LeanXmssV25PublicKey};
 use tz_signer_wire::pq_v25_ext::{
     Eip8559ExportRequestV25, Eip8559ExportResponseV25, Eip8559ImportRequestV25,
     Eip8559ImportResponseV25, Eip8559IntervalV25,
 };
 use tz_signer_wire::TaError;
-use tz_v5::boot_classify::{DiskClassification, PostSealFault};
 use tz_v5::boot_seal::{compute_revocation_anchor, AnchorV5, ANCHOR_FLAG_REVOKED};
 use tz_v5::handover::{
     compute_handover_attestation_digest, revocation_receipt, Closed, HandoverAttestationInput,
     HandoverBundle, EIP8559_VERSION,
 };
-use tz_v5::policy::Mode;
 use zeroize::Zeroizing;
 
 use crate::crypto::admin_auth::{validate_ed25519_pk, verify_ed25519_strict};
-use crate::ledger::storage::{SecureStorage, V5_OBJ_ANCHOR};
-use crate::v5_store::{classification_to_wire, write_and_verify_raw, V5CleanSlateStore};
+use crate::ledger::storage::SecureStorage;
+use crate::v5_commit::advance_cursors_past_closed;
+use crate::v5_store::V5CleanSlateStore;
 use crate::v5_types::{sha256_bytes, HandoverAuditRecord, SlotHandoverState, VaultV5};
 
 /// Exports complete EIP-8559 v6 closed intervals (`U = U_base ∪ hot(state, mode)`) and shared
@@ -58,6 +57,20 @@ pub fn execute_eip8559_export_v5<S: SecureStorage>(
     if cold_slot.is_handover_locked() {
         return Err(TaError::ValidatorHandoverLocked);
     }
+    if !req.freeze_for_handover && !entry.tombstoned {
+        return Err(TaError::PolicyViolation);
+    }
+    if req.freeze_for_handover
+        && sdir
+            .entries
+            .iter()
+            .any(|e| e.slot_id != req.slot_id && !e.tombstoned)
+    {
+        return Err(TaError::PolicyViolation);
+    }
+    if entry.role == Erc8517Role::Builder && (state.block.is_some() || state.vote.is_some()) {
+        return Err(TaError::StorageError);
+    }
     let base_closed = cold_slot.to_closed()?;
 
     let expanded =
@@ -91,14 +104,8 @@ pub fn execute_eip8559_export_v5<S: SecureStorage>(
             .map_err(|_| TaError::StorageError)?;
         let raw = tombstone.encode().map_err(|_| TaError::StorageError)?;
 
-        // Persist permanent tombstone & lock in-memory engine BEFORE signing attestation!
-        write_and_verify_raw(storage, V5_OBJ_ANCHOR, &raw)?;
-        let revoked = DiskClassification::F3(PostSealFault::RevokedTombstone);
-        let (bs, fault) = classification_to_wire(revoked);
-        store.anchor = Some(tombstone);
-        store.classification = revoked;
-        store.boot_state = bs;
-        store.storage_fault = fault;
+        // Persist permanent tombstone & lock in-memory engine BEFORE readback & signing attestation!
+        store.commit_revocation_anchor(storage, tombstone, &raw)?;
 
         let digest = compute_handover_attestation_digest(&HandoverAttestationInput {
             frozen: true,
@@ -283,6 +290,13 @@ pub fn execute_eip8559_import_v5<S: SecureStorage>(
     if !bool::from(req_pk.ct_eq(&expected_pk)) {
         return Err(TaError::PolicyViolation);
     }
+    if entry.role == Erc8517Role::Builder
+        && (req.highest_block_slot.is_some()
+            || req.highest_source_epoch.is_some()
+            || req.highest_target_epoch.is_some())
+    {
+        return Err(TaError::PolicyViolation);
+    }
 
     let highest_vote = match (req.highest_source_epoch, req.highest_target_epoch) {
         (None, None) => None,
@@ -363,11 +377,7 @@ pub fn execute_eip8559_import_v5<S: SecureStorage>(
     let mut next_state = cur_state;
     next_state.block = merged_block;
     next_state.vote = merged_vote;
-    if mode == Mode::Orbit {
-        if let Some(&(0, hi)) = merged_closed.as_slice().first() {
-            next_state.next = next_state.next.max(hi);
-        }
-    }
+    advance_cursors_past_closed(mode, &mut next_state, &merged_closed);
 
     let mut next_swm = swm.clone();
     next_swm

@@ -243,6 +243,45 @@ fn atomic_replace(tmp: &Path, dst: &Path) -> std::io::Result<()> {
     fsync_parent_dir(dst)
 }
 
+/// Pre-checks that `path` is a writable file destination without touching or overwriting `path`:
+/// rejects directories / nameless paths and creates + immediately removes an `O_EXCL` probe file
+/// in the target parent directory so invalid/read-only paths fail BEFORE hardware freeze.
+pub fn probe_private_file_writable(path: &Path) -> Result<(), String> {
+    if path.as_os_str().is_empty() || path.file_name().is_none() {
+        return Err(format!("invalid output file path '{}'", path.display()));
+    }
+    if path.is_dir() {
+        return Err(format!("output path '{}' is a directory", path.display()));
+    }
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    if !parent.is_dir() {
+        return Err(format!(
+            "output parent directory '{}' does not exist or is not a directory",
+            parent.display()
+        ));
+    }
+    let mut rnd = [0u8; 8];
+    getrandom::getrandom(&mut rnd).map_err(|e| format!("CSPRNG failed: {e}"))?;
+    let seq = PRIVATE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let base = path.file_name().and_then(|n| n.to_str()).unwrap_or("out");
+    let probe = parent.join(format!(
+        ".{base}.probe.{}.{seq}.{}",
+        std::process::id(),
+        hex::encode(rnd)
+    ));
+    let mut guard = TempFileGuard::new(probe.clone());
+    let f = create_private_file_excl(&probe)
+        .map_err(|e| format!("output directory '{}' is not writable: {e}", parent.display()))?;
+    drop(f);
+    fs::remove_file(&probe)
+        .map_err(|e| format!("remove writability probe '{}': {e}", probe.display()))?;
+    guard.disarm();
+    Ok(())
+}
+
 /// Atomically writes sensitive files with `O_EXCL` + random temp suffix + mode `0600` on Unix +
 /// RAII temp cleanup + parent-dir `fsync` (and non-destructive atomic replace on Windows).
 pub fn write_private_file_atomic(path: &Path, data: &[u8]) -> Result<(), String> {

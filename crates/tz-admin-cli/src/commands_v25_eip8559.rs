@@ -3,29 +3,69 @@
 //! and `v25-import-eip8559` (canonical `{metadata, data[]}` parser, tombstone verification flags).
 
 use std::fs;
+use std::io;
 
 use serde_json::{json, Value};
 use tz_signer_http::api_types::encode_hex_0x;
 use tz_signer_http::transport::{decode_ta_result, TeeTransport};
-use tz_signer_wire::pq_v25::{AdminActionV25, LeanXmssV25PublicKey, V25_PUBLIC_KEY_LEN};
+use tz_signer_wire::pq_v25::{
+    AdminActionV25, Erc8517Role, LeanXmssV25PublicKey, V25_PUBLIC_KEY_LEN,
+};
 use tz_signer_wire::pq_v25_ext::{
     Eip8559ExportRequestV25, Eip8559ExportResponseV25, Eip8559ImportRequestV25,
     Eip8559ImportResponseV25,
 };
+use tz_signer_wire::pq_v25_handover::SlotHandoverStateV25;
 use tz_signer_wire::{CMD_EIP8559_EXPORT_V25, CMD_EIP8559_IMPORT_V25};
 
 use crate::ceremony::{parse_hex_fixed, random_bytes_32};
 use crate::cli_v25::{V25ExportEip8559Args, V25ImportEip8559Args};
-use crate::client::write_private_file_atomic;
+use crate::client::{probe_private_file_writable, write_private_file_atomic};
 use crate::commands_v25::{build_v25_admin_frame, fetch_v25_status};
 use crate::eip8559_v6_json::{
-    build_eip8559_v6_document, parse_eip8559_v6_json, resolve_eip8559_target,
+    build_eip8559_v6_document_for_role, parse_eip8559_v6_json, persist_eip8559_export_output,
+    resolve_eip8559_target,
 };
 
 pub(crate) fn run_v25_export_eip8559(
     tr: &dyn TeeTransport,
     args: &V25ExportEip8559Args,
 ) -> Result<Value, String> {
+    if args.freeze_for_handover && args.out.is_none() {
+        return Err(
+            "--freeze-for-handover requires --out <path> so the frozen revocation receipt and leaf history are persisted atomically"
+                .into(),
+        );
+    }
+    if let Some(ref out_path) = args.out {
+        probe_private_file_writable(out_path)?;
+    }
+
+    let pre_status = fetch_v25_status(tr)?;
+    let target_slot = pre_status
+        .slots
+        .iter()
+        .find(|s| s.slot_id == args.slot_id)
+        .ok_or_else(|| format!("unknown validator slot_id {} on TA", args.slot_id))?;
+    if !args.freeze_for_handover && !target_slot.tombstoned {
+        return Err(format!(
+            "refusing non-frozen EIP-8559 export for active slot {}: disable the slot first or use --freeze-for-handover",
+            args.slot_id
+        ));
+    }
+    if args.freeze_for_handover
+        && pre_status
+            .slots
+            .iter()
+            .any(|s| s.slot_id != args.slot_id && !s.tombstoned)
+    {
+        return Err(format!(
+            "refusing --freeze-for-handover for slot {} while other active (non-tombstoned) slots exist; disable other slots first",
+            args.slot_id
+        ));
+    }
+    let target_role = target_slot.role;
+
     let transfer_id = match args.transfer_id.as_deref() {
         Some(hex_str) => Some(parse_hex_fixed::<32>(hex_str, "transfer-id")?),
         None if args.freeze_for_handover => Some(*random_bytes_32()?),
@@ -45,11 +85,17 @@ pub(crate) fn run_v25_export_eip8559(
         .map_err(|e| e.to_string())?
         .map_err(|e| format!("CMD_EIP8559_EXPORT_V25 failed: {e:?}"))?;
 
-    let doc = build_eip8559_v6_document(&resp);
+    let doc = build_eip8559_v6_document_for_role(&resp, target_role)?;
     let serialized =
         serde_json::to_string_pretty(&doc).map_err(|e| format!("serialize EIP-8559 v6: {e}"))?;
     if let Some(ref out_path) = args.out {
-        write_private_file_atomic(out_path, serialized.as_bytes())?;
+        persist_eip8559_export_output(
+            out_path,
+            &serialized,
+            resp.frozen,
+            write_private_file_atomic,
+            &mut io::stderr(),
+        )?;
     }
 
     Ok(json!({
@@ -90,7 +136,37 @@ pub(crate) fn run_v25_import_eip8559(
     }
 
     let resolved = resolve_eip8559_target(&parsed, args.slot_id, &known_slots)?;
+    let target_slot = pre_status
+        .slots
+        .iter()
+        .find(|s| s.slot_id == resolved.slot_id)
+        .ok_or_else(|| format!("unknown validator slot_id {} on target TA", resolved.slot_id))?;
     let frozen = resolved.tz_handover.as_ref().is_some_and(|h| h.frozen);
+
+    if target_slot.role == Erc8517Role::Builder
+        && (resolved.highest_block_slot.is_some()
+            || resolved.highest_source_epoch.is_some()
+            || resolved.highest_target_epoch.is_some()
+            || parsed.entries.iter().any(|e| {
+                e.pubkey == resolved.pubkey
+                    && (!e.signed_blocks.is_empty() || !e.signed_attestations.is_empty())
+            }))
+    {
+        return Err(format!(
+            "refusing to import non-empty signed_blocks or signed_attestations into Builder slot {}",
+            resolved.slot_id
+        ));
+    }
+
+    if target_slot.handover_state != SlotHandoverStateV25::HandoverLocked
+        && !target_slot.tombstoned
+        && !args.confirm_signer_stopped
+    {
+        return Err(format!(
+            "refusing EIP-8559 import into active unlocked slot {} without --confirm-signer-stopped",
+            resolved.slot_id
+        ));
+    }
 
     if let Some(ref exp_hex) = args.expected_source_device_pk {
         let exp_pk = parse_hex_fixed::<32>(exp_hex, "expected-source-device-pk")?;

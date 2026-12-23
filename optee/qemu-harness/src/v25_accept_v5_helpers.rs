@@ -24,7 +24,7 @@ use crate::v25_harness::default_v25_policy;
 
 pub const CONTRACT_DOMAIN: Bytes32 = [0x5A; 32];
 
-/// Hybrid PQ (`Ed25519 + leanXMSS v0.25 b=5`) admin identity persisted across cold reboots.
+/// Hybrid PQ (`Ed25519 + leanXMSS v0.25 b=6`) admin identity persisted across cold reboots.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct HybridAdmin {
     pub ed_seed: [u8; 32],
@@ -37,7 +37,7 @@ pub struct HybridAdmin {
 impl HybridAdmin {
     pub fn generate(ed_seed: [u8; 32], xmss_seed: [u8; 32]) -> Self {
         let (pk, cache) =
-            lean_xmss_v25::generate_from_seed_log_lifetime(&xmss_seed, 5).expect("admin b=5 key");
+            lean_xmss_v25::generate_from_seed_log_lifetime(&xmss_seed, 6).expect("admin b=6 key");
         Self {
             ed_seed,
             xmss_seed,
@@ -77,6 +77,7 @@ impl HybridAdmin {
 #[derive(Serialize, Deserialize)]
 pub struct V5AcceptState {
     pub admins: Vec<HybridAdmin>,
+    pub last_accepted_leaves: Vec<Option<u32>>,
     pub v25_nonce: u64,
     pub bls_pk0: Vec<u8>,
     pub xmss_pk0: Vec<u8>,
@@ -84,6 +85,16 @@ pub struct V5AcceptState {
     pub xmss_pk2: Vec<u8>,
     pub ceremony_slot: u8,
     pub ceremony_subchunks: u16,
+}
+
+pub fn record_accepted_leaves(
+    last_accepted: &mut [Option<u32>],
+    admins: &[HybridAdmin],
+    quorum: &[usize],
+) {
+    for &idx in quorum {
+        last_accepted[idx] = Some(admins[idx].next_leaf - 1);
+    }
 }
 
 pub fn make_hybrid_admins() -> Vec<HybridAdmin> {
@@ -148,7 +159,6 @@ pub fn make_hybrid_admin_env_v25(
     quorum_indices: &[usize],
     nonce: u64,
     action: &AdminActionV25,
-    advance_leaves: bool,
 ) -> AdminCommandEnvelopeV25 {
     let raw_action = postcard::to_allocvec(action).expect("encode v25 admin action");
     let digest = compute_admin_signing_digest_v5(
@@ -171,9 +181,7 @@ pub fn make_hybrid_admin_env_v25(
             ed25519_sig: ed_sig,
             xmss_sig: Some(xmss_sig),
         });
-        if advance_leaves {
-            admins[idx].next_leaf = leaf + 1;
-        }
+        admins[idx].next_leaf = leaf + 1;
     }
     AdminCommandEnvelopeV25 {
         nonce,
@@ -255,7 +263,6 @@ pub fn provision_pruned_slot(
             role,
             erc8517_account,
         }),
-        true,
     );
     let info = match tee.admin_v25(&gen_env).expect("GenerateValidator") {
         AdminResponseV25::ValidatorGenerated(i) => i,
@@ -281,7 +288,6 @@ pub fn provision_pruned_slot(
             erc8517_account,
             upper_path: None,
         }),
-        true,
     );
     let (signed_leaf, pop_sig) = match tee.admin_v25(&pop_env).expect("SignEip8483Pop") {
         AdminResponseV25::Eip8483PopSigned {
@@ -321,7 +327,6 @@ pub fn provision_pruned_slot(
             validator: info.clone(),
             proof_of_possession: pop_sig,
         },
-        true,
     );
     assert_eq!(
         tee.admin_v25(&reg_env).expect("RegisterValidator"),
@@ -345,7 +350,7 @@ pub fn verify_pruned_3strike_dpa_and_recovery(
     slot_id: u8,
     xmss_pk: &LeanXmssV25PublicKey,
     next_leaf: u32,
-    block_slot: u64,
+    duty: V25ConsensusDuty,
 ) {
     let slot_strikes = |st: &pq_v25_ext::StatusResponseV25| {
         st.slots
@@ -363,7 +368,7 @@ pub fn verify_pruned_3strike_dpa_and_recovery(
             tee.sign_single_v25(&SignV25Request {
                 target: ValidatorTargetV25::Slot(slot_id),
                 leaf_index: Some(next_leaf),
-                duty: make_blk_duty(block_slot, 0x52),
+                duty: duty.clone(),
                 upper_path: bad_upper.clone(),
             }),
             Err(TaError::InvalidWitness)
@@ -381,7 +386,7 @@ pub fn verify_pruned_3strike_dpa_and_recovery(
         tee.sign_single_v25(&SignV25Request {
             target: ValidatorTargetV25::Slot(slot_id),
             leaf_index: Some(next_leaf),
-            duty: make_blk_duty(block_slot, 0x52),
+            duty: duty.clone(),
             upper_path: None,
         }),
         Err(TaError::ValidatorLockedDpa)
@@ -394,7 +399,6 @@ pub fn verify_pruned_3strike_dpa_and_recovery(
         quorum,
         *nonce,
         &AdminActionV25::ResetDpaLockout(ResetDpaLockoutV25 { slot_id }),
-        true,
     );
     assert_eq!(
         tee.admin_v25(&dpa_env).expect("ResetDpaLockout"),
@@ -411,7 +415,7 @@ pub fn verify_pruned_3strike_dpa_and_recovery(
         .sign_single_v25(&SignV25Request {
             target: ValidatorTargetV25::Slot(slot_id),
             leaf_index: Some(next_leaf),
-            duty: make_blk_duty(block_slot, 0x52),
+            duty,
             upper_path: None,
         })
         .expect("post-ResetDpaLockout valid sign must succeed");

@@ -15,7 +15,8 @@ use crate::tee::{make_fork_info, TeeClient, GVR};
 use crate::v25_accept::sign_and_verify_bls_block;
 use crate::v25_accept_v5_handover::run_board_a_handover_slot_and_freeze;
 use crate::v25_accept_v5_helpers::{
-    make_att_duty, make_blk_duty, make_hybrid_admin_env_v25, verify_v25_sig, V5AcceptState,
+    make_att_duty, make_blk_duty, make_hybrid_admin_env_v25, record_accepted_leaves,
+    verify_v25_sig, V5AcceptState,
 };
 use crate::v25_harness::hex_prefixed;
 
@@ -38,10 +39,7 @@ pub fn run_v5_boot2(state_path: &str) {
     assert_eq!(status.storage_fault, None);
     assert_eq!(status.v25_admin_nonce, st.v25_nonce);
     assert_eq!(status.active_slot_count, 3);
-    assert_eq!(
-        status.admin_xmss_last_leaves,
-        vec![Some(st.admins[0].next_leaf - 1), Some(st.admins[1].next_leaf - 1), None]
-    );
+    assert_eq!(status.admin_xmss_last_leaves, st.last_accepted_leaves);
     let cer = status.active_ceremony.expect("persisted b=32 ceremony");
     assert_eq!(cer.slot_id.0, u16::from(st.ceremony_slot));
     assert_eq!(cer.next_chunk, 0);
@@ -116,7 +114,7 @@ pub fn run_v5_boot2(state_path: &str) {
     assert!(bls_tel.peak_stack_bytes > 0 && bls_tel.peak_stack_bytes < 65_536);
     assert_eq!(bls_tel.last_batch_rpmb_write_delta, 19);
 
-    // 6. Live EIP-8559 import (unsorted/overlapping coalescing) + non-freezing export.
+    // 6. Live EIP-8559 import (unsorted/overlapping coalescing) + stopped-slot export gate.
     st.v25_nonce += 1;
     let imp_env = make_hybrid_admin_env_v25(
         &mut st.admins,
@@ -145,28 +143,45 @@ pub fn run_v5_boot2(state_path: &str) {
             handover_attestation_sig: None,
             require_verified_tombstone: false,
         }),
-        true,
     );
     let imp_resp = tee.eip8559_import_v25(&imp_env).expect("CMD_EIP8559_IMPORT_V25");
+    record_accepted_leaves(&mut st.last_accepted_leaves, &st.admins, &quorum);
     assert_eq!(imp_resp.slot_id, 0);
     assert_eq!(imp_resp.merged_interval_count, 2); // [0,1] and [3,15]
 
-    st.v25_nonce += 1;
-    let exp_env = make_hybrid_admin_env_v25(
+    // Active Slot 0 non-frozen export MUST be rejected with PolicyViolation (0 RPMB writes).
+    let active_exp_env = make_hybrid_admin_env_v25(
         &mut st.admins,
         &quorum,
-        st.v25_nonce,
+        st.v25_nonce + 1,
         &AdminActionV25::Eip8559Export(Eip8559ExportRequestV25 {
             slot_id: 0,
             freeze_for_handover: false,
             transfer_id: None,
         }),
-        true,
     );
-    let exp_resp = tee.eip8559_export_v25(&exp_env).expect("non-freezing EIP-8559 export");
-    assert!(!exp_resp.frozen && exp_resp.revocation_receipt.is_none());
-    assert_eq!(exp_resp.highest_block_slot, Some(260));
-    assert_eq!(exp_resp.closed_intervals.len(), 2);
+    assert_eq!(tee.eip8559_export_v25(&active_exp_env), Err(TaError::PolicyViolation));
+
+    // Disabled Builder Slot 1 non-frozen export succeeds with all 3 watermarks None!
+    st.v25_nonce += 1;
+    let b1_exp_env = make_hybrid_admin_env_v25(
+        &mut st.admins,
+        &quorum,
+        st.v25_nonce,
+        &AdminActionV25::Eip8559Export(Eip8559ExportRequestV25 {
+            slot_id: 1,
+            freeze_for_handover: false,
+            transfer_id: None,
+        }),
+    );
+    let b1_exp = tee.eip8559_export_v25(&b1_exp_env).expect("disabled Builder Slot 1 export");
+    record_accepted_leaves(&mut st.last_accepted_leaves, &st.admins, &quorum);
+    assert!(!b1_exp.frozen && b1_exp.revocation_receipt.is_none());
+    assert!(
+        b1_exp.highest_block_slot.is_none()
+            && b1_exp.highest_source_epoch.is_none()
+            && b1_exp.highest_target_epoch.is_none()
+    );
 
     // 7. Slot 4 handover flow + live --freeze-for-handover: writes permanent gen==0 AnchorV5
     // revocation tombstone + signed DeviceAttest bundle persisted for Board B (Phase 3e).
@@ -280,7 +295,6 @@ pub fn run_v5_boot3_revoked(state_path: &str) {
         &[0, 1],
         st.v25_nonce + 1,
         &AdminActionV25::ResetDpaLockout(ResetDpaLockoutV25 { slot_id: 0 }),
-        false,
     );
     assert_eq!(tee.admin_v25(&admin_env), Err(TaError::StorageError));
 

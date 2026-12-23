@@ -99,29 +99,37 @@ fn strict_eip8559_v6_schema_validation_multikey_and_rejections() {
 
 #[test]
 fn real_hoodi_vectors_offline_verify_and_board_b_cli_handover_and_emergency_recover() {
-    let (gen_earlier, gen_frozen, seed, bls_sk, dev_pk_a) = build_real_hoodi_vectors();
+    let vecs = build_real_hoodi_vectors();
     let vec_dir = repo_root().join("test-vectors").join("eip8559");
     let earlier_path = vec_dir.join("earlier_unfrozen_v6.json");
     let frozen_path = vec_dir.join("frozen_handover_v6.json");
+    let builder_path = vec_dir.join("builder_stopped_v6.json");
 
     if std::env::var_os("TZ_REGEN_EIP8559_VECTORS").is_some() {
         fs::create_dir_all(&vec_dir).unwrap();
-        fs::write(&earlier_path, &gen_earlier).unwrap();
-        fs::write(&frozen_path, &gen_frozen).unwrap();
+        fs::write(&earlier_path, &vecs.earlier_json).unwrap();
+        fs::write(&frozen_path, &vecs.frozen_json).unwrap();
+        fs::write(&builder_path, &vecs.builder_json).unwrap();
     }
 
     let disk_earlier = fs::read_to_string(&earlier_path).unwrap().replace("\r\n", "\n");
     let disk_frozen = fs::read_to_string(&frozen_path).unwrap().replace("\r\n", "\n");
-    assert_eq!(disk_earlier, gen_earlier);
-    assert_eq!(disk_frozen, gen_frozen);
+    let disk_builder = fs::read_to_string(&builder_path).unwrap().replace("\r\n", "\n");
+    assert_eq!(disk_earlier, vecs.earlier_json);
+    assert_eq!(disk_frozen, vecs.frozen_json);
+    assert_eq!(disk_builder, vecs.builder_json);
     assert!(!disk_earlier.contains("closed_intervals"));
     assert!(!disk_frozen.contains("closed_intervals"));
+    assert!(!disk_builder.contains("closed_intervals"));
+    let p_builder = parse_eip8559_v6_json(&disk_builder).unwrap();
+    assert!(p_builder.entries[0].signed_blocks.is_empty());
+    assert!(p_builder.entries[0].signed_attestations.is_empty());
 
     // Offline Ed25519 + tombstone preimage verification on committed frozen_handover_v6.json!
     let p_frozen = parse_eip8559_v6_json(&disk_frozen).unwrap();
     let e = &p_frozen.entries[0];
     let h = e.tz_handover.as_ref().unwrap();
-    assert!(h.frozen && h.source_device_pk == dev_pk_a);
+    assert!(h.frozen && h.source_device_pk == vecs.dev_pk);
     let receipt = h.revocation_receipt.unwrap();
     let anchor = AnchorV5::decode(&receipt).unwrap();
     assert_eq!(anchor.gen, 0);
@@ -158,8 +166,8 @@ fn real_hoodi_vectors_offline_verify_and_board_b_cli_handover_and_emergency_reco
     let seed_path = tmp.path().join("seed.hex");
     let bls_path = tmp.path().join("bls.hex");
     tz_admin_cli::client::write_private_file_atomic(&psk_path, encode_hex_0x(&[0x7B; 32]).as_bytes()).unwrap();
-    tz_admin_cli::client::write_private_file_atomic(&seed_path, encode_hex_0x(&seed).as_bytes()).unwrap();
-    tz_admin_cli::client::write_private_file_atomic(&bls_path, encode_hex_0x(&bls_sk).as_bytes()).unwrap();
+    tz_admin_cli::client::write_private_file_atomic(&seed_path, encode_hex_0x(&vecs.seed).as_bytes()).unwrap();
+    tz_admin_cli::client::write_private_file_atomic(&bls_path, encode_hex_0x(&vecs.bls_sk).as_bytes()).unwrap();
 
     let eng_b = SignerEngine::open(
         MemoryStorage::new(),
@@ -207,7 +215,7 @@ fn real_hoodi_vectors_offline_verify_and_board_b_cli_handover_and_emergency_reco
             mode: "orbit".into(),
             role: "validator".into(),
             erc8517_account: None,
-            expected_source_device_pk: Some(encode_hex_0x(&dev_pk_a)),
+            expected_source_device_pk: Some(encode_hex_0x(&vecs.dev_pk)),
             xmss_seed_file: seed_path,
             bls_sk_file: Some(bls_path),
             pq_psk_file: Some(psk_path.clone()),
@@ -224,8 +232,9 @@ fn real_hoodi_vectors_offline_verify_and_board_b_cli_handover_and_emergency_reco
         assert!(execute(
             Command::V25ImportEip8559(V25ImportEip8559Args {
                 file: earlier_path.clone(), slot_id: Some(2), transfer_id: None,
-                expected_source_device_pk: Some(encode_hex_0x(&dev_pk_a)),
+                expected_source_device_pk: Some(encode_hex_0x(&vecs.dev_pk)),
                 allow_unfrozen_merge: allow_unfrozen, require_tombstone: false,
+                confirm_signer_stopped: false,
                 auth: auth.clone(), transport: dummy_targs(),
             }),
             Some(&tr_b),
@@ -235,8 +244,9 @@ fn real_hoodi_vectors_offline_verify_and_board_b_cli_handover_and_emergency_reco
     let imp_ok = execute(
         Command::V25ImportEip8559(V25ImportEip8559Args {
             file: frozen_path, slot_id: Some(2), transfer_id: None,
-            expected_source_device_pk: Some(encode_hex_0x(&dev_pk_a)),
+            expected_source_device_pk: Some(encode_hex_0x(&vecs.dev_pk)),
             allow_unfrozen_merge: false, require_tombstone: true,
+            confirm_signer_stopped: false,
             auth: auth.clone(), transport: dummy_targs(),
         }),
         Some(&tr_b),
@@ -277,7 +287,7 @@ fn real_hoodi_vectors_offline_verify_and_board_b_cli_handover_and_emergency_reco
     execute(
         Command::V25ImportValidator(V25ImportValidatorArgs {
             slot_id: 5, log_lifetime: 6, mode: "orbit".into(), role: "validator".into(),
-            erc8517_account: None, expected_source_device_pk: Some(encode_hex_0x(&dev_pk_a)),
+            erc8517_account: None, expected_source_device_pk: Some(encode_hex_0x(&vecs.dev_pk)),
             xmss_seed_file: seed2_path, bls_sk_file: None,
             pq_psk_file: Some(psk_path), pq_psk_stdin: false,
             auth: auth.clone(), transport: dummy_targs(),

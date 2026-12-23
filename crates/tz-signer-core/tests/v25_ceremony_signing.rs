@@ -24,13 +24,13 @@ use tz_signer_core::SignerEngine;
 use tz_signer_wire::admin_auth_v25::{AdminActionV25, AdminResponseV25};
 use tz_signer_wire::pq_v25::{
     Erc8517Role, FinalizeBatchRequestV25, FinalizeTreeRequestV25, GenerateValidatorRequestV25,
-    SignBatchItemResultV25, SignBatchItemV25, SignBatchRequestV25, V5Mode,
+    SignBatchItemResultV25, SignBatchItemV25, SignBatchRequestV25, V25ConsensusDuty, V5Mode,
 };
 use tz_signer_wire::pq_v25_ext::{
     DisableValidatorV25, PromoteProductionCeremonyV25, ResetDpaLockoutV25, SignEip8483PopV25,
     SignV25Request, ValidatorTargetV25,
 };
-use tz_signer_wire::{EpochLease, TaError, ValidatorSlotId};
+use tz_signer_wire::{EpochLease, TaError, ValidatorSlotId, VoluntaryExit};
 use v25::*;
 
 #[test]
@@ -327,12 +327,17 @@ fn pruned_slot_3strike_dpa_lockout_persists_and_recovers_via_reset() {
     );
     let pk = info.xmss_pk.unwrap();
 
-    // Legitimate pruned signing (`upper_path: None`) succeeds with 0 strikes.
+    let exit_duty = |epoch: u64| V25ConsensusDuty::VoluntaryExit {
+        fork_info: make_fork_info(GVR),
+        voluntary_exit: VoluntaryExit { epoch, validator_index: 1 },
+    };
+
+    // Legitimate pruned Builder signing (VoluntaryExit, upper_path: None) succeeds with 0 strikes.
     let s1 = eng
         .handle_sign_v25(&SignV25Request {
             target: ValidatorTargetV25::Slot(slot),
             leaf_index: Some(1),
-            duty: make_block_duty(10, 0x21),
+            duty: exit_duty(1),
             upper_path: None,
         })
         .unwrap();
@@ -346,7 +351,7 @@ fn pruned_slot_3strike_dpa_lockout_persists_and_recovers_via_reset() {
             eng.handle_sign_v25(&SignV25Request {
                 target: ValidatorTargetV25::Slot(slot),
                 leaf_index: Some(2),
-                duty: make_block_duty(11, 0x22),
+                duty: exit_duty(1),
                 upper_path: bad_upper.clone(),
             }),
             Err(TaError::InvalidWitness)
@@ -367,7 +372,7 @@ fn pruned_slot_3strike_dpa_lockout_persists_and_recovers_via_reset() {
         eng.handle_sign_v25(&SignV25Request {
             target: ValidatorTargetV25::Slot(slot),
             leaf_index: Some(2),
-            duty: make_block_duty(11, 0x22),
+            duty: exit_duty(1),
             upper_path: None,
         }),
         Err(TaError::ValidatorLockedDpa)
@@ -391,7 +396,7 @@ fn pruned_slot_3strike_dpa_lockout_persists_and_recovers_via_reset() {
         .handle_sign_v25(&SignV25Request {
             target: ValidatorTargetV25::Slot(slot),
             leaf_index: Some(2),
-            duty: make_block_duty(11, 0x22),
+            duty: exit_duty(1),
             upper_path: None,
         })
         .unwrap();

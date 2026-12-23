@@ -25,13 +25,13 @@ use tz_signer_wire::admin_auth_v25::{
 };
 use tz_signer_wire::pq_v25::{
     Erc8517Role, FinalizeBatchRequestV25, GenerateValidatorRequestV25, LeanXmssV25PublicKey,
-    V5Mode,
+    V25ConsensusDuty, V5Mode,
 };
 use tz_signer_wire::pq_v25_ext::{
-    Eip8483PqDataV25, PromoteProductionCeremonyV25, SignEip8483PopV25, SignV25Request,
-    ValidatorTargetV25,
+    BootStateV25, Eip8483PqDataV25, PromoteProductionCeremonyV25, SignEip8483PopV25, SignV25Request,
+    StorageFaultV25, ValidatorTargetV25,
 };
-use tz_signer_wire::{encode_frame, EpochLease, NetworkClass, TaError, ValidatorSlotId};
+use tz_signer_wire::{encode_frame, EpochLease, NetworkClass, TaError, ValidatorSlotId, VoluntaryExit};
 use v25::*;
 use v25_ceremony::stage_ceremony_at_chunk_4095_tail;
 
@@ -225,7 +225,8 @@ fn eip8483_validator_80b_builder_40b_arbitrary_pop_leaf_burn_before_sign_and_ant
         Err(TaError::PolicyViolation)
     );
 
-    // Fault on Anchor_v5 during SignEip8483Pop aborts BEFORE signing and leaves leaf 5 unburned!
+    // Fault on Anchor_v5 during SignEip8483Pop aborts BEFORE signing, poisons in-memory F3,
+    // and leaves leaf 5 unburned on RPMB; cold reopen recovers intact P5Sealed state!
     eng.storage_mut().fail_next_raw_write = Some(V5_OBJ_ANCHOR.to_vec());
     let pop_v_req = SignEip8483PopV25 {
         slot_id: 0,
@@ -247,6 +248,16 @@ fn eip8483_validator_80b_builder_40b_arbitrary_pop_leaf_burn_before_sign_and_ant
         )),
         Err(TaError::StorageError)
     );
+    let st_poisoned = eng.handle_status_v25().unwrap();
+    assert_eq!(st_poisoned.boot_state, BootStateV25::F3);
+    assert_eq!(st_poisoned.storage_fault, Some(StorageFaultV25::PostSealCorruptOrRollback));
+    let mut eng = SignerEngine::open(
+        eng.storage().clone(),
+        DeterministicTestRng::new([0x66; 32]),
+        TestMonotonicClock::new(0),
+    )
+    .unwrap();
+    assert_eq!(eng.handle_status_v25().unwrap().boot_state, BootStateV25::P5Sealed);
 
     // Retry succeeds, burns leaf 5 via Anchor_v5, and signs verifiable PoP!
     nonce += 1;
@@ -316,11 +327,23 @@ fn eip8483_validator_80b_builder_40b_arbitrary_pop_leaf_burn_before_sign_and_ant
         &mut eng, &admin, &mut nonce, 1, 4, V5Mode::Orbit, Erc8517Role::Builder, Some(2), None,
     );
     assert!(b_info.bls_pk.is_none());
+    assert_eq!(
+        eng.handle_sign_v25(&SignV25Request {
+            target: ValidatorTargetV25::Slot(1),
+            leaf_index: None,
+            duty: make_block_duty(1, 0x20),
+            upper_path: None,
+        }),
+        Err(TaError::PolicyViolation)
+    );
     let b_sig = eng
         .handle_sign_v25(&SignV25Request {
             target: ValidatorTargetV25::Slot(1),
             leaf_index: None,
-            duty: make_block_duty(1, 0x20),
+            duty: V25ConsensusDuty::VoluntaryExit {
+                fork_info: make_fork_info(GVR),
+                voluntary_exit: VoluntaryExit { epoch: 1, validator_index: 1 },
+            },
             upper_path: None,
         })
         .unwrap();
