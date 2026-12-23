@@ -6,7 +6,9 @@ use std::process;
 use clap::Parser;
 use tz_admin_cli::cli::Cli;
 use tz_admin_cli::commands::execute;
-use tz_admin_cli::diag::{report_error_and_exit, EXIT_CODE_ERROR};
+use tz_admin_cli::diag::{
+    report_error_and_exit, report_usage_error_and_exit, EXIT_CODE_ERROR,
+};
 
 fn write_stdout_checked(text: &str) -> io::Result<()> {
     let mut stdout = io::stdout().lock();
@@ -23,7 +25,7 @@ fn main() {
                 process::exit(err.exit_code());
             }
             let msg = err.to_string();
-            report_error_and_exit(msg.trim_end(), err.exit_code());
+            report_usage_error_and_exit(msg.trim_end(), err.exit_code());
         }
     };
 

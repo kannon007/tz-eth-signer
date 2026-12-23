@@ -1,239 +1,150 @@
-//! Panic-free CLI error reporting and low-sensitivity fallback diagnostics (`P1-2B`).
+//! Panic-free CLI error reporting and low-sensitivity structured fallback diagnostics
+//! (`P1-2B` / `P2-1` / `P2-2` / `P2-3`).
 //!
 //! When `stderr` `write_all` or `flush` fails (e.g., broken/closed pipe), emits a single-line
-//! sanitized diagnostic summary (stripping framed payloads, JSON objects, and `>= 32`-char hex
-//! runs while preserving critical recovery markers) to `stdout` and optionally to the private
-//! file configured via `TZ_ADMIN_CLI_DIAG_LOG`, then exits deterministically with code `3`.
+//! structured diagnostic (`tz-admin-cli diag: error_code=<code> category=<cat> detail=<256B>`)
+//! to `stdout` and optionally to the private file configured via `TZ_ADMIN_CLI_DIAG_LOG`
+//! (rejecting symlinks, non-regular files, group/other-accessible Unix modes, and foreign UIDs),
+//! then exits deterministically (`3` for runtime errors, standard `2` for clap usage errors).
 
-use std::fs::OpenOptions;
+use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::Path;
 
+pub use crate::diag_redact::{redact_urls_in_text, sanitize_low_sensitivity_diag, MAX_DIAG_LEN};
+
 pub const EXIT_CODE_ERROR: i32 = 1;
+pub const EXIT_CODE_USAGE: i32 = 2;
 pub const EXIT_CODE_STDERR_FAILED: i32 = 3;
 pub const DIAG_LOG_ENV: &str = "TZ_ADMIN_CLI_DIAG_LOG";
-pub const DIAG_STDOUT_PREFIX: &str = "tz-admin-cli diag (stderr unavailable): ";
-pub const MAX_DIAG_LEN: usize = 256;
+pub const DIAG_STDOUT_PREFIX: &str = "tz-admin-cli diag: ";
 
-const RECOVERY_MARKERS: &[&str] = &[
-    "F3(RevokedTombstone)",
-    "v25-emergency-recover",
-    "frozen",
-    "handover",
-];
+#[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+const O_NOFOLLOW: i32 = 0o100_000;
+#[cfg(all(target_os = "linux", not(any(target_arch = "aarch64", target_arch = "arm"))))]
+const O_NOFOLLOW: i32 = 0o400_000;
+#[cfg(target_os = "macos")]
+const O_NOFOLLOW: i32 = 0x0100;
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+const O_NOFOLLOW: i32 = 0;
 
-fn strip_framed_blocks(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut rest = input;
-    while let Some(begin_idx) = rest.find("-----BEGIN ") {
-        out.push_str(&rest[..begin_idx]);
-        out.push_str("[redacted-block]");
-        let after_begin = &rest[begin_idx + "-----BEGIN ".len()..];
-        if let Some(end_rel) = after_begin.find("-----END ") {
-            let after_end_kw = &after_begin[end_rel + "-----END ".len()..];
-            if let Some(close_rel) = after_end_kw.find("-----") {
-                rest = &after_end_kw[close_rel + "-----".len()..];
-                continue;
-            }
-        }
-        // Unterminated framed block: drop the remainder to avoid leaking partial payload.
-        return out;
-    }
-    out.push_str(rest);
-    out
+/// Returns `true` iff Unix mode bits grant zero group or other permissions (`(mode & 0o077) == 0`).
+pub fn is_private_unix_mode(mode: u32) -> bool {
+    (mode & 0o077) == 0
 }
 
-fn strip_json_objects(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut depth: usize = 0;
-    let mut in_str = false;
-    let mut escape = false;
-
-    for ch in input.chars() {
-        if depth == 0 {
-            if ch == '{' {
-                depth = 1;
-                in_str = false;
-                escape = false;
-                out.push_str("[redacted-json]");
-            } else {
-                out.push(ch);
-            }
-            continue;
-        }
-        if in_str {
-            if escape {
-                escape = false;
-            } else if ch == '\\' {
-                escape = true;
-            } else if ch == '"' {
-                in_str = false;
-            }
-        } else {
-            match ch {
-                '"' => in_str = true,
-                '{' => depth = depth.saturating_add(1),
-                '}' => depth = depth.saturating_sub(1),
-                _ => {}
-            }
-        }
+fn classify_diag(raw: &str, is_usage_error: bool) -> (&'static str, &'static str) {
+    if raw.contains("F3(RevokedTombstone)") || raw.contains("v25-emergency-recover") {
+        return ("handover_freeze_persist_failed", "recovery_required");
     }
-    out
+    if is_usage_error {
+        return ("cli_usage_error", "validation");
+    }
+    if raw.contains("unsupported URL")
+        || raw.contains("HTTP ")
+        || raw.contains("GET ")
+        || raw.contains("TLS")
+        || raw.contains("--ca-cert")
+        || raw.contains("--client-cert")
+        || raw.contains("--client-key")
+    {
+        return ("cli_runtime_error", "transport");
+    }
+    if raw.contains("failed to write")
+        || raw.contains("not writable")
+        || raw.contains("output directory")
+        || raw.contains("output path")
+        || raw.contains("output parent")
+        || raw.contains("mkdir ")
+        || raw.contains("rename ")
+        || raw.contains("fsync ")
+    {
+        return ("cli_runtime_error", "io");
+    }
+    if raw.contains("requires --")
+        || raw.contains("specify ")
+        || raw.contains("invalid ")
+        || raw.contains("refusing ")
+        || raw.contains("outside valid")
+        || raw.contains("mismatch")
+        || raw.contains("unknown ")
+    {
+        return ("cli_runtime_error", "validation");
+    }
+    ("cli_runtime_error", "runtime")
 }
 
-fn strip_long_hex(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out = String::with_capacity(input.len());
-    let mut i = 0;
-
-    while i < bytes.len() {
-        if i + 2 <= bytes.len() && bytes[i] == b'0' && (bytes[i + 1] == b'x' || bytes[i + 1] == b'X')
-        {
-            let mut j = i + 2;
-            while j < bytes.len() && bytes[j].is_ascii_hexdigit() {
-                j += 1;
-            }
-            if j - (i + 2) >= 32 {
-                out.push_str("[redacted-hex]");
-                i = j;
-                continue;
-            }
-        }
-        if bytes[i].is_ascii_hexdigit() {
-            let mut j = i;
-            while j < bytes.len() && bytes[j].is_ascii_hexdigit() {
-                j += 1;
-            }
-            if j - i >= 32 {
-                out.push_str("[redacted-hex]");
-                i = j;
-                continue;
-            }
-            out.push_str(&input[i..j]);
-            i = j;
-            continue;
-        }
-        let ch = input[i..].chars().next().unwrap();
-        out.push(ch);
-        i += ch.len_utf8();
-    }
-    out
-}
-
-fn collapse_single_line(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut prev_space = true;
-    for ch in input.chars() {
-        if ch.is_whitespace() || ch.is_control() {
-            if !prev_space {
-                out.push(' ');
-                prev_space = true;
-            }
-        } else {
-            out.push(ch);
-            prev_space = false;
-        }
-    }
-    while out.ends_with(' ') {
-        out.pop();
-    }
-    if out.is_empty() {
-        "command failed".to_string()
-    } else {
-        out
-    }
-}
-
-fn take_chars(s: &str, max_chars: usize) -> &str {
-    match s.char_indices().nth(max_chars) {
-        Some((byte_idx, _)) => &s[..byte_idx],
-        None => s,
-    }
-}
-
-/// Produces a concise, single-line (`<= 256` chars), low-sensitivity diagnostic summary.
-///
-/// Strips framed payloads (`-----BEGIN ...-----`..`-----END ...-----`), raw JSON objects
-/// (`{...}`), and hex strings of `>= 32` hex characters while preserving key recovery markers
-/// (`F3(RevokedTombstone)`, `v25-emergency-recover`, `frozen`, `handover`) whenever present.
-pub fn sanitize_low_sensitivity_diag(raw: &str) -> String {
-    let no_blocks = strip_framed_blocks(raw);
-    let no_json = strip_json_objects(&no_blocks);
-    let no_hex = strip_long_hex(&no_json);
-    let clean = collapse_single_line(&no_hex);
-
-    if clean.chars().count() <= MAX_DIAG_LEN {
-        return clean;
-    }
-
-    let present_markers: Vec<&str> = RECOVERY_MARKERS
-        .iter()
-        .copied()
-        .filter(|m| clean.contains(m))
-        .collect();
-
-    let mut suffix = String::new();
-    let mut prefix_budget = MAX_DIAG_LEN.saturating_sub(3);
-    for _ in 0..=RECOVERY_MARKERS.len() {
-        let prefix = take_chars(&clean, prefix_budget);
-        let missing: Vec<&str> = present_markers
-            .iter()
-            .copied()
-            .filter(|m| !prefix.contains(m))
-            .collect();
-        let next_suffix = if missing.is_empty() {
-            String::new()
-        } else {
-            format!(" [markers: {}]", missing.join(", "))
-        };
-        if next_suffix == suffix {
-            let trimmed_prefix = prefix.trim_end();
-            return format!("{trimmed_prefix}...{suffix}");
-        }
-        suffix = next_suffix;
-        prefix_budget = MAX_DIAG_LEN.saturating_sub(3 + suffix.chars().count());
-    }
-
-    let prefix = take_chars(&clean, prefix_budget).trim_end();
-    format!("{prefix}...{suffix}")
+/// Formats the fixed low-sensitivity single-line fallback diagnostic record.
+pub fn format_structured_diag_line(err_msg: &str, is_usage_error: bool) -> String {
+    let (error_code, category) = classify_diag(err_msg, is_usage_error);
+    let detail = sanitize_low_sensitivity_diag(err_msg);
+    format!("{DIAG_STDOUT_PREFIX}error_code={error_code} category={category} detail={detail}\n")
 }
 
 fn append_diag_log(path: &Path, line: &str) {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                return;
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(_) => return,
+    }
+
     let mut opts = OpenOptions::new();
     opts.create(true).append(true).write(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
+        opts.custom_flags(O_NOFOLLOW);
     }
-    if let Ok(mut file) = opts.open(path) {
-        let _ = file.write_all(line.as_bytes()).and_then(|()| file.flush());
+
+    let Ok(mut file) = opts.open(path) else {
+        return;
+    };
+    let Ok(meta) = file.metadata() else {
+        return;
+    };
+    if !meta.file_type().is_file() {
+        return;
     }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if !is_private_unix_mode(meta.permissions().mode()) {
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let proc_uid = fs::metadata("/proc/self").ok().map(|p| p.uid());
+            if proc_uid != Some(meta.uid()) {
+                return;
+            }
+        }
+    }
+    let _ = file.write_all(line.as_bytes()).and_then(|()| file.flush());
 }
 
-/// Writes `error: <err_msg>\n` to `stderr` and flushes it.
-///
-/// If both succeed, returns `normal_exit_code`. If either `write_all` or `flush` fails, emits a
-/// low-sensitivity diagnostic line to `stdout` (ignoring broken pipe) and optionally to
-/// `diag_log_path` (`0600` on Unix, ignoring I/O errors), and returns `EXIT_CODE_STDERR_FAILED` (`3`).
-pub fn report_error_to_streams<E: Write, O: Write>(
+/// Best-effort, panic-free single-line write to `stderr` (`write_all` + `flush`).
+/// Silently ignores broken-pipe / I/O errors so non-fatal operator warnings never panic.
+pub fn write_stderr_line_best_effort(line: &str) {
+    let mut stderr = io::stderr().lock();
+    let _ = stderr
+        .write_all(line.as_bytes())
+        .and_then(|()| stderr.write_all(b"\n"))
+        .and_then(|()| stderr.flush());
+}
+
+fn emit_fallback_diag<O: Write>(
     err_msg: &str,
-    normal_exit_code: i32,
-    stderr: &mut E,
+    is_usage_error: bool,
     stdout: &mut O,
     diag_log_path: Option<&Path>,
-) -> i32 {
-    let full = format!("error: {err_msg}\n");
-    if stderr
-        .write_all(full.as_bytes())
-        .and_then(|()| stderr.flush())
-        .is_ok()
-    {
-        return normal_exit_code;
-    }
-
-    let sanitized = sanitize_low_sensitivity_diag(err_msg);
-    let diag_line = format!("{DIAG_STDOUT_PREFIX}{sanitized}\n");
+) {
+    let diag_line = format_structured_diag_line(err_msg, is_usage_error);
     let _ = stdout
         .write_all(diag_line.as_bytes())
         .and_then(|()| stdout.flush());
@@ -242,10 +153,55 @@ pub fn report_error_to_streams<E: Write, O: Write>(
             append_diag_log(path, &diag_line);
         }
     }
+}
+
+/// Writes `error: <redacted_err_msg>\n` to `stderr` and flushes it.
+///
+/// If both succeed, returns `normal_exit_code`. If either `write_all` or `flush` fails, emits a
+/// fixed low-sensitivity structured diagnostic line to `stdout` (ignoring broken pipe) and
+/// optionally to `diag_log_path` (`0600` non-symlink owned file on Unix), returning exit code `3`.
+pub fn report_error_to_streams<E: Write, O: Write>(
+    err_msg: &str,
+    normal_exit_code: i32,
+    stderr: &mut E,
+    stdout: &mut O,
+    diag_log_path: Option<&Path>,
+) -> i32 {
+    let safe_err = redact_urls_in_text(err_msg);
+    let full = format!("error: {safe_err}\n");
+    if stderr
+        .write_all(full.as_bytes())
+        .and_then(|()| stderr.flush())
+        .is_ok()
+    {
+        return normal_exit_code;
+    }
+    emit_fallback_diag(err_msg, false, stdout, diag_log_path);
     EXIT_CODE_STDERR_FAILED
 }
 
-/// Panic-free process-level error reporter using real `stderr`, `stdout`, and
+/// Panic-free reporter for `clap` usage/parse errors: redacts URLs, writes to `stderr` (falling
+/// back to structured diag on broken `stderr`), and ALWAYS preserves `usage_exit_code` (typically `2`).
+pub fn report_usage_error_to_streams<E: Write, O: Write>(
+    err_msg: &str,
+    usage_exit_code: i32,
+    stderr: &mut E,
+    stdout: &mut O,
+    diag_log_path: Option<&Path>,
+) -> i32 {
+    let safe_err = redact_urls_in_text(err_msg);
+    let full = format!("{safe_err}\n");
+    if stderr
+        .write_all(full.as_bytes())
+        .and_then(|()| stderr.flush())
+        .is_err()
+    {
+        emit_fallback_diag(err_msg, true, stdout, diag_log_path);
+    }
+    usage_exit_code
+}
+
+/// Panic-free process-level runtime error reporter using real `stderr`, `stdout`, and
 /// `TZ_ADMIN_CLI_DIAG_LOG`. Never panics even if all output pipes are closed.
 pub fn report_error_and_exit(err_msg: &str, normal_exit_code: i32) -> ! {
     let diag_path = std::env::var_os(DIAG_LOG_ENV).map(std::path::PathBuf::from);
@@ -254,6 +210,21 @@ pub fn report_error_and_exit(err_msg: &str, normal_exit_code: i32) -> ! {
     let code = report_error_to_streams(
         err_msg,
         normal_exit_code,
+        &mut stderr,
+        &mut stdout,
+        diag_path.as_deref(),
+    );
+    std::process::exit(code);
+}
+
+/// Panic-free process-level `clap` usage error reporter preserving standard exit code (`2`).
+pub fn report_usage_error_and_exit(err_msg: &str, usage_exit_code: i32) -> ! {
+    let diag_path = std::env::var_os(DIAG_LOG_ENV).map(std::path::PathBuf::from);
+    let mut stderr = io::stderr().lock();
+    let mut stdout = io::stdout().lock();
+    let code = report_usage_error_to_streams(
+        err_msg,
+        usage_exit_code,
         &mut stderr,
         &mut stdout,
         diag_path.as_deref(),
