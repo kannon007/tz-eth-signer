@@ -31,31 +31,19 @@ pub fn run_v5_f4_refuse_v4_disk(state_path: &str) {
 
     let mut admins = make_hybrid_admins();
     let init_req = make_hybrid_init_v25_req(
-        &mut admins,
-        &[0, 1],
-        V5Mode::Orbit,
-        20,
-        InitStageV25::FullBootstrap,
-        None,
-        false,
+        &mut admins, &[0, 1], V5Mode::Orbit, 20, InitStageV25::FullBootstrap, None, false,
     );
     assert_eq!(tee.init_v25(&init_req), Err(TaError::StorageError));
     assert_eq!(tee.get_pubkeys_v25(), Err(TaError::StorageError));
     assert_eq!(
         tee.sign_single_v25(&SignV25Request {
-            target: ValidatorTargetV25::Slot(0),
-            leaf_index: Some(0),
-            duty: make_blk_duty(10, 0x01),
-            upper_path: None,
+            target: ValidatorTargetV25::Slot(0), leaf_index: Some(0),
+            duty: make_blk_duty(10, 0x01), upper_path: None,
         }),
         Err(TaError::StorageError)
     );
     let dummy_admin = make_hybrid_admin_env_v25(
-        &mut admins,
-        &[0, 1],
-        1,
-        &AdminActionV25::ResetDpaLockout(ResetDpaLockoutV25 { slot_id: 0 }),
-        false,
+        &mut admins, &[0, 1], 1, &AdminActionV25::ResetDpaLockout(ResetDpaLockoutV25 { slot_id: 0 }), false,
     );
     assert_eq!(tee.admin_v25(&dummy_admin), Err(TaError::StorageError));
 
@@ -123,6 +111,8 @@ pub fn run_v5_boot1(state_path: &str) {
     assert_eq!(st_sealed.boot_state, BootStateV25::P5Sealed);
     assert_eq!(st_sealed.v25_admin_nonce, 0);
     assert_eq!(st_sealed.admin_xmss_last_leaves, vec![Some(0), Some(0), None]);
+    assert_ne!(st_sealed.device_attest_pk.expect("Board A device_attest_pk"), [0u8; 32]);
+    assert_ne!(st_sealed.import_x25519_pk.expect("Board A import_x25519_pk"), [0u8; 32]);
 
     // 3. Reject admin XMSS leaf replay (leaf 0 <= last 0) and b in 17..=31 (CapacityExceeded).
     let mut replay_admins = admins.clone();

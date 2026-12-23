@@ -123,6 +123,7 @@ pub fn make_hybrid_init_v25_req(
         stage,
         expected_init_id,
         admin_signatures: Vec::new(),
+        pq_psk: None,
     };
     let init_id = compute_init_id_v5_for_request(&req).expect("compute TZ-INIT-ID-V5");
     let xmss_msg = init_v25_xmss_message(&init_id);

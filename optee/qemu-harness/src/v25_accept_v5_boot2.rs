@@ -10,10 +10,10 @@ use tz_signer_wire::pq_v25_ext::{
     ResetDpaLockoutV25, SignV25Request, StorageFaultV25, ValidatorTargetV25,
 };
 use tz_signer_wire::*;
-use tz_v5::boot_seal::{AnchorV5, ANCHOR_FLAG_REVOKED};
 
 use crate::tee::{make_fork_info, TeeClient, GVR};
 use crate::v25_accept::sign_and_verify_bls_block;
+use crate::v25_accept_v5_handover::run_board_a_handover_slot_and_freeze;
 use crate::v25_accept_v5_helpers::{
     make_att_duty, make_blk_duty, make_hybrid_admin_env_v25, verify_v25_sig, V5AcceptState,
 };
@@ -106,13 +106,14 @@ pub fn run_v5_boot2(state_path: &str) {
     let pq_status = tee.status_v25().expect("post-PQ-sign telemetry status");
     let pq_tel = pq_status.telemetry.expect("v25-dev-unlocked telemetry present");
     assert!(pq_tel.resident_heap_bytes > 0 && pq_tel.peak_heap_bytes >= pq_tel.resident_heap_bytes);
-    assert!(pq_tel.peak_stack_bytes > 0);
+    assert!(pq_tel.peak_stack_bytes > 0 && pq_tel.peak_stack_bytes < 65_536);
     assert_eq!(pq_tel.last_batch_rpmb_write_delta, 19);
 
     // 5. Advancing native BLS block (slot 257) + telemetry snapshot!
     sign_and_verify_bls_block(&mut tee, bls_pk0, 257, 0x88);
     let bls_status = tee.status_v25().expect("post-BLS-sign telemetry status");
     let bls_tel = bls_status.telemetry.expect("telemetry after BLS");
+    assert!(bls_tel.peak_stack_bytes > 0 && bls_tel.peak_stack_bytes < 65_536);
     assert_eq!(bls_tel.last_batch_rpmb_write_delta, 19);
 
     // 6. Live EIP-8559 import (unsorted/overlapping coalescing) + non-freezing export.
@@ -136,6 +137,13 @@ pub fn run_v5_boot2(state_path: &str) {
             highest_target_epoch: Some(8),
             source_revocation_receipt: None,
             transfer_id: [0x21; 32],
+            frozen: false,
+            source_init_id: None,
+            source_anchor_gen: None,
+            source_manifest_hash: None,
+            source_device_pk: None,
+            handover_attestation_sig: None,
+            require_verified_tombstone: false,
         }),
         true,
     );
@@ -160,45 +168,31 @@ pub fn run_v5_boot2(state_path: &str) {
     assert_eq!(exp_resp.highest_block_slot, Some(260));
     assert_eq!(exp_resp.closed_intervals.len(), 2);
 
-    // 7. Live --freeze-for-handover: writes permanent gen==0 AnchorV5 revocation tombstone!
-    st.v25_nonce += 1;
-    let freeze_env = make_hybrid_admin_env_v25(
-        &mut st.admins,
-        &quorum,
-        st.v25_nonce,
-        &AdminActionV25::Eip8559Export(Eip8559ExportRequestV25 {
-            slot_id: 0,
-            freeze_for_handover: true,
-            transfer_id: Some([0x99; 32]),
-        }),
-        true,
-    );
-    let frozen = tee
-        .eip8559_export_v25(&freeze_env)
-        .expect("freeze-for-handover EIP-8559 export");
-    assert!(frozen.frozen);
-    let receipt = frozen.revocation_receipt.expect("48B AnchorV5 revocation receipt");
-    let anchor = AnchorV5::decode(&receipt).expect("decode AnchorV5 receipt");
-    assert_eq!(anchor.gen, 0);
-    assert_eq!(anchor.flags, ANCHOR_FLAG_REVOKED);
-    assert!(anchor.is_revoked());
+    // 7. Slot 4 handover flow + live --freeze-for-handover: writes permanent gen==0 AnchorV5
+    // revocation tombstone + signed DeviceAttest bundle persisted for Board B (Phase 3e).
+    let (anchor, receipt, device_attest_pk_a, import_x25519_pk_a, slot4_pk) =
+        run_board_a_handover_slot_and_freeze(&mut tee, &mut st, &quorum, state_path);
 
-    // Immediate post-freeze signing MUST fail closed with StorageError.
-    assert_eq!(
-        tee.sign_single_v25(&SignV25Request {
-            target: ValidatorTargetV25::Slot(0),
-            leaf_index: None,
-            duty: make_blk_duty(261, 0x99),
-            upper_path: None,
-        }),
-        Err(TaError::StorageError)
-    );
+    // Immediate post-freeze signing MUST fail closed with StorageError on both Slot 0 & Slot 4.
+    for slot_id in [0u8, 4u8] {
+        assert_eq!(
+            tee.sign_single_v25(&SignV25Request {
+                target: ValidatorTargetV25::Slot(slot_id),
+                leaf_index: None,
+                duty: make_blk_duty(261, 0x99),
+                upper_path: None,
+            }),
+            Err(TaError::StorageError)
+        );
+    }
 
     fs::write(state_path, serde_json::to_vec(&st).unwrap()).expect("save state for boot3");
     println!(
         "{}",
         serde_json::json!({
             "phase": "v5-boot2",
+            "device_attest_pk_a": hex_prefixed(&device_attest_pk_a),
+            "import_x25519_pk_a": hex_prefixed(&import_x25519_pk_a),
             "ceremony_resumed_subchunks": resumed.next_subchunk,
             "slot1_tombstone_persisted": true,
             "replays_and_slashing_rejected": true,
@@ -217,6 +211,7 @@ pub fn run_v5_boot2(state_path: &str) {
                 "last_batch_rpmb_write_delta": bls_tel.last_batch_rpmb_write_delta
             },
             "eip8559_import_merged_intervals": imp_resp.merged_interval_count,
+            "slot4_handover_xmss_pk": hex_prefixed(slot4_pk.as_bytes()),
             "eip8559_freeze_anchor_gen": anchor.gen,
             "eip8559_revocation_receipt": hex_prefixed(&receipt),
             "post_freeze_immediate_sign_refused": true
