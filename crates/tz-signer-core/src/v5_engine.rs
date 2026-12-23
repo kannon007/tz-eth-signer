@@ -89,7 +89,7 @@ impl<S: SecureStorage, E: EntropySource, C: MonotonicClock> SignerEngine<S, E, C
             admin_nonce: v.admin_nonce,
             admin_set_hash: compute_admin_set_hash_v25(&v.admin_policy),
             admin_xmss_last_leaves: v.admin_xmss_last_leaves.clone(),
-            import_x25519_pk: [0u8; 32],
+            import_x25519_pk: v.import_x25519_pk(),
             epoch_lease: v.epoch_lease,
             region_bounds: LeafRegionBounds::default_regions(),
             slot_count: sdir.entries.len() as u16,

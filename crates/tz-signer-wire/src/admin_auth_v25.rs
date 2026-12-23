@@ -5,6 +5,7 @@
 
 use alloc::vec::Vec;
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroize;
 
 use crate::codec::MAX_WIRE_MESSAGE_SIZE;
 use crate::commands::PolicyConfig;
@@ -18,7 +19,8 @@ use crate::pq_v25_ext::{
     Eip8559ExportResponseV25, Eip8559ImportRequestV25, Eip8559ImportResponseV25,
     PromoteProductionCeremonyV25, ResetDpaLockoutV25, RotatePolicyV25, SignEip8483PopV25,
 };
-use crate::types::{Root, Version};
+use crate::pq_v25_handover::{EmergencySkipAheadRecoverV25, ImportValidatorV25};
+use crate::types::{Bytes32, Root, Version};
 use crate::TaError;
 
 /// v25 administrator identity (`Ed25519` + optional `40 B` `leanXMSS` v0.25 public key).
@@ -164,6 +166,14 @@ pub struct InitRequestV25 {
     /// M-of-N self-signatures by the proposed `admin_policy.signers` over `TZ-INIT-ID-V5`.
     #[serde(deserialize_with = "crate::bounded::deserialize_vec::<_, _, MAX_ADMIN_SIGNERS>")]
     pub admin_signatures: Vec<AdminSignatureV25>,
+    /// Optional 256-bit post-quantum PSK for `ImportValidatorV25` envelopes (NEVER hashed into `init_id`).
+    pub pq_psk: Option<Bytes32>,
+}
+
+impl Drop for InitRequestV25 {
+    fn drop(&mut self) {
+        self.pq_psk.zeroize();
+    }
 }
 
 impl InitRequestV25 {
@@ -207,6 +217,7 @@ pub struct InitResponseV25 {
     pub completed_stage: InitStageV25,
     pub boot_state: BootStateV25,
     pub admin_set_hash: Root,
+    pub device_attest_pk: Option<[u8; 32]>,
 }
 
 /// Complete V5 governance actions authenticated by M-of-N v25 admin signers.
@@ -224,6 +235,8 @@ pub enum AdminActionV25 {
     SignEip8483Pop(SignEip8483PopV25),
     Eip8559Export(Eip8559ExportRequestV25),
     Eip8559Import(Eip8559ImportRequestV25),
+    ImportValidator(ImportValidatorV25),
+    EmergencySkipAheadRecover(EmergencySkipAheadRecoverV25),
 }
 
 /// V5 governance responses mirroring `AdminActionV25`.
@@ -253,4 +266,11 @@ pub enum AdminResponseV25 {
     },
     Eip8559Exported(Eip8559ExportResponseV25),
     Eip8559Imported(Eip8559ImportResponseV25),
+    EmergencyRecovered {
+        slot_id: u8,
+        skipped_leaf_count: u64,
+        merged_interval_count: u8,
+        new_lease: EpochLease,
+        manifest_gen: u64,
+    },
 }

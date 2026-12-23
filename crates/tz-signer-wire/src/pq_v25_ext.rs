@@ -17,6 +17,7 @@ use crate::pq_v25::{
     EIP8483_VALIDATOR_PQ_DATA_LEN, V25_PUBLIC_KEY_LEN, V5_ANCHOR_LEN, V5_MAX_CLOSED_INTERVALS,
     V5_MAX_VALIDATORS_WIRE,
 };
+use crate::pq_v25_handover::SlotHandoverStateV25;
 use crate::types::{Bytes32, Bytes48, Root};
 use crate::TaError;
 
@@ -122,6 +123,8 @@ pub struct ValidatorSlotSummaryV25 {
     pub tombstoned: bool,
     pub dpa_strikes: u8,
     pub next_leaf: u64,
+    pub handover_state: SlotHandoverStateV25,
+    pub expected_source_device_pk: Option<[u8; 32]>,
 }
 
 /// Upgraded `CMD_STATUS_V25` response exposing real governance nonce/leaves, V5 boot state,
@@ -140,6 +143,9 @@ pub struct StatusResponseV25 {
     pub slots: Vec<ValidatorSlotSummaryV25>,
     pub active_ceremony: Option<CeremonyStatusV25>,
     pub telemetry: Option<TaTelemetryV25>,
+    pub device_attest_pk: Option<[u8; 32]>,
+    pub import_x25519_pk: Option<[u8; 32]>,
+    pub has_import_pq_psk: bool,
 }
 
 /// EIP-8483 `pq_data` blob (`80 B` for Validator, `40 B` for Builder) with private storage.
@@ -235,6 +241,13 @@ pub struct Eip8559ExportResponseV25 {
     /// Permanent 48-byte `gen == 0` `AnchorV5` revocation receipt when `frozen == true`.
     #[serde(with = "crate::codec::opt_fixed_bytes")]
     pub revocation_receipt: Option<[u8; V5_ANCHOR_LEN]>,
+    pub source_init_id: [u8; 32],
+    pub source_device_pk: [u8; 32],
+    pub source_anchor_gen: Option<u64>,
+    pub source_manifest_hash: Option<[u8; 32]>,
+    pub transfer_id: Option<Bytes32>,
+    #[serde(with = "crate::codec::opt_fixed_bytes")]
+    pub handover_attestation_sig: Option<[u8; 64]>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -251,6 +264,14 @@ pub struct Eip8559ImportRequestV25 {
     #[serde(with = "crate::codec::opt_fixed_bytes")]
     pub source_revocation_receipt: Option<[u8; V5_ANCHOR_LEN]>,
     pub transfer_id: Bytes32,
+    pub frozen: bool,
+    pub source_init_id: Option<[u8; 32]>,
+    pub source_anchor_gen: Option<u64>,
+    pub source_manifest_hash: Option<[u8; 32]>,
+    pub source_device_pk: Option<[u8; 32]>,
+    #[serde(with = "crate::codec::opt_fixed_bytes")]
+    pub handover_attestation_sig: Option<[u8; 64]>,
+    pub require_verified_tombstone: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -258,6 +279,8 @@ pub struct Eip8559ImportResponseV25 {
     pub slot_id: u8,
     pub merged_interval_count: u8,
     pub manifest_gen: u64,
+    pub unlocked_handover_lock: bool,
+    pub verified_tombstone: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]

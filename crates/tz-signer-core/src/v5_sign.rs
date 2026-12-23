@@ -127,12 +127,6 @@ fn stage_pq_v5_item(
     now_ms: u64,
 ) -> Result<PlannedPqV5, (TaError, bool)> {
     let entry = sdir.entry(slot_id).ok_or((TaError::UnknownValidator, false))?;
-    if !entry.registered {
-        return Err((TaError::UnknownValidator, false));
-    }
-    if !entry.xmss_finalized {
-        return Err((TaError::ValidatorPendingRoot, false));
-    }
     if entry.tombstoned {
         return Err((TaError::ValidatorDisabled, false));
     }
@@ -144,6 +138,15 @@ fn stage_pq_v5_item(
     }
     if cold_slot.is_dpa_locked() {
         return Err((TaError::ValidatorLockedDpa, false));
+    }
+    if cold_slot.is_handover_locked() {
+        return Err((TaError::ValidatorHandoverLocked, false));
+    }
+    if !entry.registered {
+        return Err((TaError::UnknownValidator, false));
+    }
+    if !entry.xmss_finalized {
+        return Err((TaError::ValidatorPendingRoot, false));
     }
     let vslot = vault.slot(slot_id).ok_or((TaError::UnknownValidator, false))?;
     let xmss_seed = vslot.xmss_seed.ok_or((TaError::InvalidScheme, false))?;

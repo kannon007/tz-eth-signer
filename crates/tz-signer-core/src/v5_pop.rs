@@ -84,12 +84,6 @@ pub fn execute_sign_eip8483_pop_v5<S: SecureStorage>(
         return Err(TaError::PolicyViolation);
     }
     let entry = sdir.entry(req.slot_id).ok_or(TaError::UnknownValidator)?;
-    if entry.registered || entry.role != req.role || entry.erc8517_account != req.erc8517_account {
-        return Err(TaError::PolicyViolation);
-    }
-    if !entry.xmss_finalized {
-        return Err(TaError::ValidatorPendingRoot);
-    }
     if entry.tombstoned {
         return Err(TaError::ValidatorDisabled);
     }
@@ -99,6 +93,15 @@ pub fn execute_sign_eip8483_pop_v5<S: SecureStorage>(
     }
     if cold_slot.is_dpa_locked() {
         return Err(TaError::ValidatorLockedDpa);
+    }
+    if cold_slot.is_handover_locked() {
+        return Err(TaError::ValidatorHandoverLocked);
+    }
+    if entry.registered || entry.role != req.role || entry.erc8517_account != req.erc8517_account {
+        return Err(TaError::PolicyViolation);
+    }
+    if !entry.xmss_finalized {
+        return Err(TaError::ValidatorPendingRoot);
     }
     if let Some(bpk) = req.bls_pk {
         if !entry.bls_pk.is_some_and(|k| bool::from(k.ct_eq(&bpk))) {

@@ -1,9 +1,12 @@
 //! Offline handover and EIP-8559 v6 closed-interval set (`U_base`, max 16 segments).
 //! No remote activation or trust in host-provided receipts.
 
-use crate::boot_seal::{compute_revocation_anchor, AnchorV5, BootSealError};
+use crate::boot_seal::{compute_revocation_anchor, AnchorV5, BootSealError, ANCHOR_V5_LEN};
 use crate::{journal::*, policy::*, storage::*};
+use sha2::{Digest, Sha256};
 
+pub const HANDOVER_ATTEST_DOMAIN: &[u8] = b"TZ-EIP8559-HANDOVER-V5";
+pub const HANDOVER_ATTEST_SCHEMA_VERSION: u8 = 1;
 pub const EIP8559_VERSION: u8 = 6;
 pub const MAX_CLOSED_SEGMENTS: usize = 16;
 
@@ -16,6 +19,7 @@ pub enum HandoverError {
     InvalidInterval,
     SegmentLimitExceeded,
     RollbackRejected,
+    InvalidAttestationInput,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -275,6 +279,90 @@ impl HandoverBundle {
         };
         Ok((merged_closed, merged_block, merged_vote))
     }
+}
+
+/// Canonical input to `compute_handover_attestation_digest` (pure SHA-256, `#![no_std]`).
+/// Intentionally omits `slot_id` so the attestation binds cryptographic identity & history only.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HandoverAttestationInput<'a> {
+    pub frozen: bool,
+    pub source_init_id: Hash,
+    pub source_anchor_gen: u64,
+    pub source_manifest_hash: Hash,
+    pub source_device_pk: [u8; 32],
+    pub transfer_id: Hash,
+    pub genesis_validators_root: Hash,
+    pub xmss_pk: [u8; 40],
+    pub closed: &'a Closed,
+    pub highest_block_slot: Option<u64>,
+    pub highest_vote: Option<(u64, u64)>,
+    pub revocation_receipt: [u8; ANCHOR_V5_LEN],
+}
+
+/// Computes the canonical 32-byte `TZ-EIP8559-HANDOVER-V5` SHA-256 attestation digest
+/// over all 15 frozen handover proof fields (all multi-byte integers big-endian).
+pub fn compute_handover_attestation_digest(
+    input: &HandoverAttestationInput<'_>,
+) -> Result<Hash, HandoverError> {
+    if !input.frozen
+        || input.source_init_id == [0u8; 32]
+        || input.source_anchor_gen < 1
+        || input.source_manifest_hash == [0u8; 32]
+        || input.source_device_pk == [0u8; 32]
+        || input.transfer_id == [0u8; 32]
+        || input.revocation_receipt == [0u8; ANCHOR_V5_LEN]
+    {
+        return Err(HandoverError::InvalidAttestationInput);
+    }
+    if input.genesis_validators_root == [0u8; 32] {
+        return Err(HandoverError::GvrMismatch);
+    }
+    if input.xmss_pk == [0u8; 40] {
+        return Err(HandoverError::PubkeyMismatch);
+    }
+    if let Some((s, t)) = input.highest_vote {
+        if !crate::valid_vote(s, t) {
+            return Err(HandoverError::MalformedFfg);
+        }
+    }
+    let encoded_closed = input.closed.encode();
+    Closed::decode(&encoded_closed).ok_or(HandoverError::InvalidInterval)?;
+
+    let (inclusive, count) = input.closed.export_inclusive();
+    let mut h = Sha256::new();
+    h.update(HANDOVER_ATTEST_DOMAIN);
+    h.update([HANDOVER_ATTEST_SCHEMA_VERSION]);
+    h.update([EIP8559_VERSION]);
+    h.update([1u8]);
+    h.update(input.source_init_id);
+    h.update(input.source_anchor_gen.to_be_bytes());
+    h.update(input.source_manifest_hash);
+    h.update(input.source_device_pk);
+    h.update(input.transfer_id);
+    h.update(input.genesis_validators_root);
+    h.update(input.xmss_pk);
+    h.update((count as u16).to_be_bytes());
+    for &(first, last) in &inclusive[..count] {
+        h.update(first.to_be_bytes());
+        h.update(last.to_be_bytes());
+    }
+    match input.highest_block_slot {
+        None => h.update([0u8]),
+        Some(slot) => {
+            h.update([1u8]);
+            h.update(slot.to_be_bytes());
+        }
+    }
+    match input.highest_vote {
+        None => h.update([0u8]),
+        Some((src, tgt)) => {
+            h.update([1u8]);
+            h.update(src.to_be_bytes());
+            h.update(tgt.to_be_bytes());
+        }
+    }
+    h.update(input.revocation_receipt);
+    Ok(h.finalize().into())
 }
 
 /// Computes a permanent 48-byte `gen == 0` `AnchorV5` revocation receipt for handover freeze.

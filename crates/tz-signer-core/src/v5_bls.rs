@@ -37,6 +37,7 @@ pub fn execute_bls_batch_on_v5<S: SecureStorage>(
     let vault = store.vault.as_ref().ok_or(TaError::NotInitialized)?;
     let sdir = store.sdir.as_ref().ok_or(TaError::NotInitialized)?;
     let swm = store.swm.as_ref().ok_or(TaError::NotInitialized)?;
+    let cold = store.cold.as_ref().ok_or(TaError::NotInitialized)?;
     let ctx = vault.signing_context();
     let spe = vault.slots_per_epoch;
     let lease_min_slot = vault.epoch_lease.min_epoch.saturating_mul(spe);
@@ -59,6 +60,13 @@ pub fn execute_bls_batch_on_v5<S: SecureStorage>(
             }
             if sdir.entry(slot_id).is_none_or(|e| e.tombstoned) {
                 return Err(TaError::ValidatorDisabled);
+            }
+            let cold_slot = cold.slot(slot_id).ok_or(TaError::UnknownValidator)?;
+            if cold_slot.tombstoned {
+                return Err(TaError::ValidatorDisabled);
+            }
+            if cold_slot.is_handover_locked() {
+                return Err(TaError::ValidatorHandoverLocked);
             }
             check_payload_policy(
                 &vault.genesis_validators_root,

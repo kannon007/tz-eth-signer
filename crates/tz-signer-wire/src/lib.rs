@@ -14,6 +14,8 @@ pub mod pq;
 pub mod pq_v25;
 #[cfg(feature = "experimental-suites")]
 pub mod pq_v25_ext;
+#[cfg(feature = "experimental-suites")]
+pub mod pq_v25_handover;
 pub mod types;
 
 #[cfg(feature = "experimental-suites")]
@@ -27,6 +29,8 @@ pub use pq::*;
 pub use pq_v25::*;
 #[cfg(feature = "experimental-suites")]
 pub use pq_v25_ext::*;
+#[cfg(feature = "experimental-suites")]
+pub use pq_v25_handover::*;
 pub use types::*;
 
 #[cfg(test)]

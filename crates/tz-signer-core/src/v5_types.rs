@@ -13,9 +13,12 @@ use tz_v5::policy::{Mode, State, BID};
 use tz_v5::V5_MAX_VALIDATORS;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
-pub use crate::v5_dir_cold::{ColdV5, SDirV5, V5ColdSlot, V5SdirEntry, COLD_V5_MAX_BYTES};
+pub use crate::v5_dir_cold::{
+    ColdV5, HandoverAuditRecord, SDirV5, SlotHandoverState, V5ColdSlot, V5SdirEntry,
+    COLD_V5_MAX_BYTES,
+};
 
-pub const V5_DATA_VERSION: u8 = 5;
+pub const V5_DATA_VERSION: u8 = 6;
 pub const VAULT_V5_MAGIC: [u8; 4] = *b"TZV5";
 
 pub const fn mode_to_tz_v5(mode: V5Mode) -> Mode {
@@ -138,11 +141,25 @@ pub struct VaultV5 {
     #[zeroize(skip)]
     pub epoch_lease: EpochLease,
     pub master_seed: [u8; 32],
+    pub device_attest_sk: [u8; 32],
+    pub import_x25519_sk: [u8; 32],
+    pub import_pq_psk: Option<[u8; 32]>,
     #[serde(deserialize_with = "tz_signer_wire::bounded::deserialize_vec::<_, _, V5_MAX_VALIDATORS_WIRE>")]
     pub slots: Vec<V5VaultSlot>,
 }
 
 impl VaultV5 {
+    pub fn device_attest_pk(&self) -> [u8; 32] {
+        ed25519_dalek::SigningKey::from_bytes(&self.device_attest_sk)
+            .verifying_key()
+            .to_bytes()
+    }
+
+    pub fn import_x25519_pk(&self) -> [u8; 32] {
+        let sk = x25519_dalek::StaticSecret::from(self.import_x25519_sk);
+        x25519_dalek::PublicKey::from(&sk).to_bytes()
+    }
+
     pub fn is_initial_state(&self) -> bool {
         self.gen == 1 && self.admin_nonce == 0 && self.slots.is_empty()
     }
@@ -171,9 +188,13 @@ impl VaultV5 {
             || v.slots_per_epoch == 0
             || v.admin_xmss_last_leaves.len() != v.admin_policy.signers.len()
             || v.slots.len() > V5_MAX_VALIDATORS
+            || bool::from(v.device_attest_sk.ct_eq(&[0u8; 32]))
+            || bool::from(v.import_x25519_sk.ct_eq(&[0u8; 32]))
         {
             return Err(TaError::StorageError);
         }
+        crate::crypto::admin_auth::validate_ed25519_pk(&v.device_attest_pk())
+            .map_err(|_| TaError::StorageError)?;
         crate::crypto::admin_auth_v25::validate_admin_policy_v25(&v.admin_policy)
             .map_err(|_| TaError::StorageError)?;
         crate::vault::validate_policy_config(&v.policy_config)

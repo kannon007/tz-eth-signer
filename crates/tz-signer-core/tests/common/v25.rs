@@ -82,6 +82,7 @@ pub fn make_v5_init_req_full(
         stage,
         expected_init_id,
         admin_signatures: Vec::new(),
+        pq_psk: None,
     };
     let init_id = compute_init_id_v5_for_request(&req).unwrap();
     let xmss_sig = admin_xmss.map(|(pk, seed, cache, leaf)| {

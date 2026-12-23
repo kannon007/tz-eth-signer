@@ -4,11 +4,13 @@ use alloc::vec::Vec;
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 use tz_signer_wire::pq_v25::{Erc8517Role, LeanXmssV25PublicKey, V5Mode, V5_MAX_VALIDATORS_WIRE};
+use tz_signer_wire::pq_v25_handover::SlotHandoverStateV25;
 use tz_signer_wire::{Bytes48, Root, TaError};
 use tz_v5::boot_classify::ObjectMeta;
 use tz_v5::handover::{Closed, MAX_CLOSED_SEGMENTS};
 use tz_v5::V5_MAX_VALIDATORS;
 
+use crate::crypto::admin_auth::validate_ed25519_pk;
 use crate::v5_types::{decode_tagged, encode_tagged, opt_bytes40, sha256_bytes, V5_DATA_VERSION};
 
 pub const SDIR_V5_MAGIC: [u8; 4] = *b"TZD5";
@@ -164,7 +166,48 @@ impl SDirV5 {
     }
 }
 
-/// Per-slot cold state (`U_base` closed intervals, DPA strikes, pending PoP, handover ID).
+/// Persisted per-slot handover lock state in `ColdV5`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum SlotHandoverState {
+    #[default]
+    NativeFresh = 0,
+    HandoverLocked = 1,
+    UnlockedByTombstone = 2,
+    UnlockedByEmergencySkip = 3,
+}
+
+impl SlotHandoverState {
+    pub const fn to_wire(self) -> SlotHandoverStateV25 {
+        match self {
+            Self::NativeFresh => SlotHandoverStateV25::NativeFresh,
+            Self::HandoverLocked => SlotHandoverStateV25::HandoverLocked,
+            Self::UnlockedByTombstone => SlotHandoverStateV25::UnlockedByTombstone,
+            Self::UnlockedByEmergencySkip => SlotHandoverStateV25::UnlockedByEmergencySkip,
+        }
+    }
+
+    pub const fn is_locked(self) -> bool {
+        matches!(self, Self::HandoverLocked)
+    }
+}
+
+/// Persisted handover unlock audit record in `ColdV5`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum HandoverAuditRecord {
+    Tombstone {
+        source_device_pk: [u8; 32],
+        source_init_id: [u8; 32],
+        source_anchor_gen: u64,
+        revocation_digest: [u8; 32],
+    },
+    EmergencySkipAhead {
+        recovery_id: [u8; 32],
+        skipped_leaf_count: u64,
+    },
+}
+
+/// Per-slot cold state (`U_base` closed intervals, DPA strikes, pending PoP, handover state).
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct V5ColdSlot {
     pub slot_id: u8,
@@ -175,6 +218,9 @@ pub struct V5ColdSlot {
     #[serde(with = "opt_pending_pop_v5")]
     pub pending_pop: Option<(u32, [u8; 40])>,
     pub last_handover_transfer_id: Option<[u8; 32]>,
+    pub handover_state: SlotHandoverState,
+    pub expected_source_device_pk: Option<[u8; 32]>,
+    pub handover_audit: Option<HandoverAuditRecord>,
 }
 
 impl V5ColdSlot {
@@ -186,7 +232,28 @@ impl V5ColdSlot {
             tombstoned: false,
             pending_pop: None,
             last_handover_transfer_id: None,
+            handover_state: SlotHandoverState::NativeFresh,
+            expected_source_device_pk: None,
+            handover_audit: None,
         }
+    }
+
+    pub fn new_handover_locked(slot_id: u8, expected_source_device_pk: Option<[u8; 32]>) -> Self {
+        Self {
+            slot_id,
+            closed_intervals: Vec::new(),
+            dpa_strikes: 0,
+            tombstoned: false,
+            pending_pop: None,
+            last_handover_transfer_id: None,
+            handover_state: SlotHandoverState::HandoverLocked,
+            expected_source_device_pk,
+            handover_audit: None,
+        }
+    }
+
+    pub fn is_handover_locked(&self) -> bool {
+        self.handover_state.is_locked()
     }
 
     pub fn to_closed(&self) -> Result<Closed, TaError> {
@@ -258,6 +325,7 @@ impl ColdV5 {
                 return Err(TaError::StorageError);
             }
             let _ = s.to_closed()?;
+            Self::validate_handover_invariants(s)?;
             if c.slots[i + 1..].iter().any(|o| o.slot_id == s.slot_id) {
                 return Err(TaError::StorageError);
             }
@@ -269,5 +337,63 @@ impl ColdV5 {
             hash: sha256_bytes(raw),
         };
         Ok((c, meta))
+    }
+
+    fn validate_handover_invariants(s: &V5ColdSlot) -> Result<(), TaError> {
+        match s.handover_state {
+            SlotHandoverState::NativeFresh => {
+                if s.expected_source_device_pk.is_some() || s.handover_audit.is_some() {
+                    return Err(TaError::StorageError);
+                }
+            }
+            SlotHandoverState::HandoverLocked => {
+                if s.handover_audit.is_some() {
+                    return Err(TaError::StorageError);
+                }
+                if let Some(pk) = s.expected_source_device_pk {
+                    validate_ed25519_pk(&pk).map_err(|_| TaError::StorageError)?;
+                }
+            }
+            SlotHandoverState::UnlockedByTombstone => {
+                if s.expected_source_device_pk.is_some() {
+                    return Err(TaError::StorageError);
+                }
+                match s.handover_audit {
+                    Some(HandoverAuditRecord::Tombstone {
+                        source_device_pk,
+                        source_init_id,
+                        source_anchor_gen,
+                        revocation_digest,
+                    }) => {
+                        if source_init_id == [0u8; 32]
+                            || source_anchor_gen < 1
+                            || revocation_digest == [0u8; 32]
+                        {
+                            return Err(TaError::StorageError);
+                        }
+                        validate_ed25519_pk(&source_device_pk)
+                            .map_err(|_| TaError::StorageError)?;
+                    }
+                    _ => return Err(TaError::StorageError),
+                }
+            }
+            SlotHandoverState::UnlockedByEmergencySkip => {
+                if s.expected_source_device_pk.is_some() {
+                    return Err(TaError::StorageError);
+                }
+                match s.handover_audit {
+                    Some(HandoverAuditRecord::EmergencySkipAhead {
+                        recovery_id,
+                        skipped_leaf_count,
+                    }) => {
+                        if recovery_id == [0u8; 32] || skipped_leaf_count < 1 {
+                            return Err(TaError::StorageError);
+                        }
+                    }
+                    _ => return Err(TaError::StorageError),
+                }
+            }
+        }
+        Ok(())
     }
 }

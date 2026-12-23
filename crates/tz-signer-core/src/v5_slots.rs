@@ -20,6 +20,7 @@ use crate::v5_admin_ops::{
 };
 use crate::v5_handover::{execute_eip8559_export_v5, execute_eip8559_import_v5};
 use crate::v5_pop::{execute_register_validator_v5, execute_sign_eip8483_pop_v5};
+use crate::v5_recovery::{execute_emergency_skip_ahead_v5, execute_import_validator_v5};
 use crate::v5_store::V5CleanSlateStore;
 use crate::v5_types::{
     initial_state_for_mode, mode_to_tz_v5, V5ColdSlot, V5SdirEntry, V5VaultSlot, VaultV5,
@@ -105,6 +106,12 @@ pub fn dispatch_admin_action_v5<S: SecureStorage, E: EntropySource>(
         AdminActionV25::Eip8559Import(req) => {
             let resp = execute_eip8559_import_v5(store, storage, Some(staged_vault), &req)?;
             Ok(AdminResponseV25::Eip8559Imported(resp))
+        }
+        AdminActionV25::ImportValidator(req) => {
+            execute_import_validator_v5(store, storage, staged_vault, &req)
+        }
+        AdminActionV25::EmergencySkipAheadRecover(req) => {
+            execute_emergency_skip_ahead_v5(store, storage, staged_vault, &req)
         }
     }
 }
@@ -265,6 +272,8 @@ fn execute_promote_ceremony_v5<S: SecureStorage, E: EntropySource>(
         }
         let mut wiped = ceremony;
         wiped.seed.zeroize();
+        wiped.imported_bls_sk.zeroize();
+        wiped.imported_bls_sk = None;
         wiped.promoted = true;
         store.wipe_ceremony_both_sides(storage, wiped)?;
         store.commit_snapshot(storage, Some(staged_vault), None, None, None)?;
@@ -284,7 +293,21 @@ fn execute_promote_ceremony_v5<S: SecureStorage, E: EntropySource>(
     if sdir.has_xmss_pk(&pk_bytes) {
         return Err(TaError::PolicyViolation);
     }
-    let (bls_sk, bls_pk) = generate_bls_for_role(entropy, ceremony.role)?;
+    let (bls_sk, bls_pk) = if ceremony.handover_locked {
+        match ceremony.imported_bls_sk {
+            Some(raw) => {
+                let sk = BlsSecretKey::from_bytes(&raw).map_err(|_| TaError::CryptoError)?;
+                let bpk = sk.public_key().map_err(|_| TaError::CryptoError)?;
+                if staged_vault.slot_by_bls(&bpk).is_some() {
+                    return Err(TaError::PolicyViolation);
+                }
+                (Some(raw), Some(bpk))
+            }
+            None => (None, None),
+        }
+    } else {
+        generate_bls_for_role(entropy, ceremony.role)?
+    };
 
     let mut next_sdir = sdir.clone();
     next_sdir.directory_gen = next_sdir.directory_gen.checked_add(1).ok_or(TaError::StorageError)?;
@@ -295,7 +318,7 @@ fn execute_promote_ceremony_v5<S: SecureStorage, E: EntropySource>(
         bls_pk,
         xmss_pk: Some(pk_bytes),
         xmss_finalized: true,
-        registered: false,
+        registered: ceremony.handover_locked,
         tombstoned: false,
         erc8517_chain_id: ceremony.erc8517_account.map(|_| staged_vault.chain_id),
         erc8517_account: ceremony.erc8517_account,
@@ -317,7 +340,12 @@ fn execute_promote_ceremony_v5<S: SecureStorage, E: EntropySource>(
         .set_slot(req.slot_id, tz_mode, initial_state_for_mode(tz_mode))
         .ok_or(TaError::StorageError)?;
     let mut next_cold = store.cold.as_ref().ok_or(TaError::NotInitialized)?.clone();
-    next_cold.slots.push(V5ColdSlot::new(req.slot_id));
+    let cold_slot = if ceremony.handover_locked {
+        V5ColdSlot::new_handover_locked(req.slot_id, ceremony.expected_source_device_pk)
+    } else {
+        V5ColdSlot::new(req.slot_id)
+    };
+    next_cold.slots.push(cold_slot);
 
     store.commit_snapshot(
         storage,
@@ -329,6 +357,8 @@ fn execute_promote_ceremony_v5<S: SecureStorage, E: EntropySource>(
 
     let mut wiped = ceremony;
     wiped.seed.zeroize();
+    wiped.imported_bls_sk.zeroize();
+    wiped.imported_bls_sk = None;
     wiped.promoted = true;
     store.wipe_ceremony_both_sides(storage, wiped)?;
 
