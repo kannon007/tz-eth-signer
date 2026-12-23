@@ -17,7 +17,10 @@ use crate::v25_accept_v5_dto::{
 use crate::v25_accept_v5_helpers::{
     make_hybrid_admin_env_v25, make_hybrid_init_v25_req, record_accepted_leaves, V5AcceptState,
 };
-use crate::v25_accept_v5_ledger::{assert_disjoint_admin_sets, make_board_b_admins};
+use crate::v25_accept_v5_ledger::{
+    assert_disjoint_admin_sets, assert_phase_ledger, make_board_b_admins, EXPECTED_BOOT2_SIGS,
+    EXPECTED_BOOT3_REVOKED_SIGS, EXPECTED_HANDOVER_SIGS, EXPECTED_REBOOT_SIGS,
+};
 use crate::v25_harness::hex_prefixed;
 
 const BOARD_A_HANDOVER_SLOT: u8 = 4;
@@ -145,6 +148,7 @@ pub fn run_board_a_handover_slot_and_freeze(
         .map(|a| a.ed_signing_key().verifying_key().to_bytes())
         .collect();
     let board_a_admin_xmss_pks: Vec<Vec<u8>> = st.admins.iter().map(|a| a.xmss_pk.clone()).collect();
+    assert_phase_ledger(&st.sig_ledger, "v5-boot2(handover-bundle)", EXPECTED_BOOT2_SIGS);
     let bundle = HandoverTransferBundle {
         device_attest_pk_a,
         import_x25519_pk_a,
@@ -170,7 +174,11 @@ pub fn run_v5_boot4_handover(state_path: &str) {
     .expect("decode handover transfer bundle");
     let slot0_pk = LeanXmssV25PublicKey::try_from_slice(&bundle.xmss_pk).unwrap();
     let mut sig_ledger = bundle.sig_ledger.clone();
-    sig_ledger.verify_all_unique();
+    assert_phase_ledger(
+        &sig_ledger,
+        "v5-boot4-handover(loaded-bundle)",
+        EXPECTED_BOOT3_REVOKED_SIGS,
+    );
 
     let mut tee = TeeClient::open();
     assert_eq!(tee.status_v25().expect("Board B B0 status").boot_state, BootStateV25::B0);
@@ -292,8 +300,8 @@ pub fn run_v5_boot4_handover(state_path: &str) {
     assert_eq!(tee.sign_single_v25(&sign_blk_req(1, 7, 128, 0x20)), Err(TaError::LeafReuseViolation));
     sign_and_verify_blk(&mut tee, &slot1_pk, 1, 8, 128, 0x21);
 
-    sig_ledger.verify_all_unique();
-    let unique_sig_count = sig_ledger.len();
+    let unique_sig_count =
+        assert_phase_ledger(&sig_ledger, "v5-boot4-handover", EXPECTED_HANDOVER_SIGS);
     let saved = BoardBState {
         device_attest_pk_a: bundle.device_attest_pk_a,
         device_attest_pk_b,
@@ -311,6 +319,7 @@ pub fn run_v5_boot4_handover(state_path: &str) {
             "device_attest_pk_b": hex_prefixed(&device_attest_pk_b),
             "device_attest_pks_distinct": true,
             "cross_board_admin_leaf_uniqueness_verified": true,
+            "expected_unique_admin_xmss_signatures": EXPECTED_HANDOVER_SIGS,
             "verified_unique_admin_xmss_signatures": unique_sig_count,
             "slot0_handover_locked_refused_sign": true,
             "slot0_unfrozen_and_tampered_rejected": true,
@@ -330,8 +339,11 @@ pub fn run_v5_boot4_handover(state_path: &str) {
 /// old/skipped leaves, and sign fresh leaves verified with `lean_xmss_v25::verify`.
 pub fn run_v5_boot4_handover_reboot(state_path: &str) {
     let saved: BoardBState =
-        serde_json::from_slice(&fs::read(state_path).expect("read Board B state")).unwrap();
-    saved.sig_ledger.verify_all_unique();
+        serde_json::from_slice(&fs::read(state_path).expect("read Board B state"))
+            .expect("decode Board B state");
+    assert_eq!(EXPECTED_REBOOT_SIGS, EXPECTED_HANDOVER_SIGS);
+    let verified_reboot_sigs =
+        assert_phase_ledger(&saved.sig_ledger, "v5-boot4-handover-reboot", EXPECTED_REBOOT_SIGS);
     let slot0_pk = LeanXmssV25PublicKey::try_from_slice(&saved.slot0_xmss_pk).unwrap();
     let slot1_pk = LeanXmssV25PublicKey::try_from_slice(&saved.slot1_xmss_pk).unwrap();
 
@@ -361,7 +373,8 @@ pub fn run_v5_boot4_handover_reboot(state_path: &str) {
             "cold_reboot_boot_state": format!("{:?}", st.boot_state),
             "device_attest_pk_b": hex_prefixed(&saved.device_attest_pk_b),
             "cross_board_admin_leaf_uniqueness_verified": true,
-            "verified_unique_admin_xmss_signatures": saved.sig_ledger.len(),
+            "expected_unique_admin_xmss_signatures": EXPECTED_REBOOT_SIGS,
+            "verified_unique_admin_xmss_signatures": verified_reboot_sigs,
             "slot0_persisted_state": "UnlockedByTombstone",
             "slot0_old_leaves_rejected": [2, 3],
             "slot0_fresh_leaf_signed": 4,

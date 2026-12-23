@@ -20,7 +20,10 @@ use crate::v25_accept_v5_helpers::{
     record_accepted_leaves, verify_pruned_3strike_dpa_and_recovery, verify_v25_sig, AdminSigLedger,
     V5AcceptState,
 };
-use crate::v25_accept_v5_ledger::{make_board_a_admins, make_f4_probe_admins};
+use crate::v25_accept_v5_ledger::{
+    assert_phase_ledger, make_board_a_admins, make_f4_probe_admins, EXPECTED_BOOT1_SIGS,
+    EXPECTED_F4_PROBE_SIGS,
+};
 use crate::v25_harness::hex_prefixed;
 
 /// Phase 3a: Boot V5-unlocked TA against an existing V4 RPMB image from Phase 1 and confirm F4
@@ -50,10 +53,14 @@ pub fn run_v5_f4_refuse_v4_disk(state_path: &str) {
     );
     assert_eq!(tee.admin_v25(&dummy_admin), Err(TaError::StorageError));
 
+    let verified_probe_sigs =
+        assert_phase_ledger(&probe_ledger, "v5-f4-refuse-v4-disk", EXPECTED_F4_PROBE_SIGS);
     let payload = serde_json::json!({
         "phase": "v5-f4-refuse-v4-disk",
         "boot_state": format!("{:?}", st.boot_state),
         "storage_fault": format!("{:?}", st.storage_fault),
+        "expected_unique_admin_xmss_signatures": EXPECTED_F4_PROBE_SIGS,
+        "verified_unique_admin_xmss_signatures": verified_probe_sigs,
         "init_admin_pubkeys_sign_refused_with_storage_error": true
     });
     fs::write(state_path, serde_json::to_vec(&payload).unwrap()).expect("write f4 state");
@@ -382,6 +389,7 @@ pub fn run_v5_boot1(state_path: &str) {
     assert_eq!(st_end.admin_xmss_last_leaves, last_accepted_leaves);
     assert_eq!(st_end.active_slot_count, 3);
 
+    let verified_boot1_sigs = assert_phase_ledger(&sig_ledger, "v5-boot1", EXPECTED_BOOT1_SIGS);
     let persisted = V5AcceptState {
         admins,
         last_accepted_leaves,
@@ -403,6 +411,8 @@ pub fn run_v5_boot1(state_path: &str) {
             "legacy_v4_init_rejected": true,
             "hybrid_pq_admin_nonce": nonce,
             "hybrid_pq_admin_leaves": st_end.admin_xmss_last_leaves,
+            "expected_unique_admin_xmss_signatures": EXPECTED_BOOT1_SIGS,
+            "verified_unique_admin_xmss_signatures": verified_boot1_sigs,
             "active_slots": st_end.active_slot_count,
             "bls_pq_coexistence_verified": true,
             "erc8517_collision_rejected": true,

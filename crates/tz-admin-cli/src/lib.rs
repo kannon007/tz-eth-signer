@@ -18,6 +18,7 @@ mod commands_v25_ops;
 mod commands_v25_query;
 #[cfg(feature = "experimental-suites")]
 mod commands_v25_recovery;
+pub mod diag;
 pub mod eip2335;
 #[cfg(feature = "experimental-suites")]
 pub mod eip8559_v6_json;

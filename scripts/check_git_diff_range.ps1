@@ -1,6 +1,7 @@
 param(
+    [Alias('RepoRoot')]
     [string]$RepoDir = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path,
-    [string]$BaseRefOverride = $null,
+    [string]$BaseRefOverride = '',
     [switch]$TestRangeLogic
 )
 
@@ -203,6 +204,52 @@ function Test-GitDiffRangeLogic {
             throw "[Scenario 4] expected range '$mainTip..HEAD', got '$cleanRange'"
         }
         Write-Host "  [PASS] Scenario 4 (clean feature branch): range=$cleanRange passed"
+
+        # Scenario 5: Real script invocation WITHOUT -BaseRefOverride honors $env:GITHUB_BASE_REF
+        $shellExe = (Get-Process -Id $PID).Path
+        $baseShellArgs = if ($PSVersionTable.PSEdition -eq 'Desktop') {
+            @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath, '-RepoDir', $workDir)
+        } else {
+            @('-NoProfile', '-File', $PSCommandPath, '-RepoDir', $workDir)
+        }
+        $prevGithubBaseRef = $env:GITHUB_BASE_REF
+        try {
+            $oldEap = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            try {
+                # 5a: origin/main + 2-commit feature branch (commit 1 trailing ws, HEAD clean), GITHUB_BASE_REF='main'
+                Invoke-GitChecked -Dir $workDir -GitArgs @('checkout', 'feat-early-ws')
+                $env:GITHUB_BASE_REF = 'main'
+                $out5a = (& $shellExe @baseShellArgs 2>&1)
+                $code5a = $LASTEXITCODE
+                $text5a = ($out5a -join "`n")
+                if ($code5a -eq 0) {
+                    throw "[Scenario 5a] expected non-zero exit when earlier commit has trailing whitespace"
+                }
+                if ($text5a -notmatch [regex]::Escape("Checking committed diff range: $mainTip..HEAD")) {
+                    throw "[Scenario 5a] expected range '$mainTip..HEAD' (not HEAD~1..HEAD), got:`n$text5a"
+                }
+
+                # 5b: release/base + 2-commit PR branch (commit 1 trailing ws, HEAD clean), GITHUB_BASE_REF='release/base'
+                # Proves default empty -BaseRefOverride does NOT clobber $env:GITHUB_BASE_REF and fall back to origin/main.
+                Invoke-GitChecked -Dir $workDir -GitArgs @('checkout', 'pr-over-release')
+                $env:GITHUB_BASE_REF = 'release/base'
+                $out5b = (& $shellExe @baseShellArgs 2>&1)
+                $code5b = $LASTEXITCODE
+                $text5b = ($out5b -join "`n")
+                if ($code5b -eq 0) {
+                    throw "[Scenario 5b] expected non-zero exit when earlier PR commit has trailing whitespace"
+                }
+                if ($text5b -notmatch [regex]::Escape("Checking committed diff range: $relTip..HEAD")) {
+                    throw "[Scenario 5b] expected range '$relTip..HEAD' from GITHUB_BASE_REF (not origin/main '$mainTip..HEAD'), got:`n$text5b"
+                }
+            } finally {
+                $ErrorActionPreference = $oldEap
+            }
+        } finally {
+            $env:GITHUB_BASE_REF = $prevGithubBaseRef
+        }
+        Write-Host "  [PASS] Scenario 5 (real CLI without -BaseRefOverride honors GITHUB_BASE_REF): main=$mainTip..HEAD, release/base=$relTip..HEAD both detected earlier-commit whitespace"
     } finally {
         if (Test-Path -LiteralPath $tmpRoot) {
             Remove-Item -LiteralPath $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue
@@ -213,6 +260,10 @@ function Test-GitDiffRangeLogic {
 if ($TestRangeLogic) {
     Test-GitDiffRangeLogic
 } else {
-    $effectiveBaseRef = if ($null -ne $BaseRefOverride) { $BaseRefOverride } else { $env:GITHUB_BASE_REF }
+    $effectiveBaseRef = if (-not [string]::IsNullOrWhiteSpace($BaseRefOverride)) {
+        $BaseRefOverride.Trim()
+    } else {
+        $env:GITHUB_BASE_REF
+    }
     [void](Invoke-GitDiffCheck -Dir $RepoDir -GithubBaseRef $effectiveBaseRef)
 }

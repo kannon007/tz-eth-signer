@@ -19,6 +19,9 @@ use crate::v25_accept_v5_helpers::{
     make_att_duty, make_blk_duty, make_hybrid_admin_env_v25, record_accepted_leaves,
     verify_v25_sig, V5AcceptState,
 };
+use crate::v25_accept_v5_ledger::{
+    assert_phase_ledger, EXPECTED_BOOT1_SIGS, EXPECTED_BOOT2_SIGS, EXPECTED_BOOT3_REVOKED_SIGS,
+};
 use crate::v25_harness::hex_prefixed;
 
 /// Phase 3c: Cold Reboot 1 verification:
@@ -29,7 +32,9 @@ use crate::v25_harness::hex_prefixed;
 pub fn run_v5_boot2(state_path: &str) {
     let mut tee = TeeClient::open();
     let mut st: V5AcceptState =
-        serde_json::from_slice(&fs::read(state_path).expect("read v5 boot1 state")).unwrap();
+        serde_json::from_slice(&fs::read(state_path).expect("read v5 boot1 state"))
+            .expect("decode v5 boot1 state");
+    assert_phase_ledger(&st.sig_ledger, "v5-boot2(loaded-boot1)", EXPECTED_BOOT1_SIGS);
     let bls_pk0: Bytes48 = st.bls_pk0.as_slice().try_into().unwrap();
     let xmss_pk0 = LeanXmssV25PublicKey::try_from_slice(&st.xmss_pk0).unwrap();
     let quorum = [0usize, 2usize]; // Rotate quorum to include admin 2 (leaf 0)!
@@ -205,11 +210,14 @@ pub fn run_v5_boot2(state_path: &str) {
         );
     }
 
+    let verified_boot2_sigs = assert_phase_ledger(&st.sig_ledger, "v5-boot2", EXPECTED_BOOT2_SIGS);
     fs::write(state_path, serde_json::to_vec(&st).unwrap()).expect("save state for boot3");
     println!(
         "{}",
         serde_json::json!({
             "phase": "v5-boot2",
+            "expected_unique_admin_xmss_signatures": EXPECTED_BOOT2_SIGS,
+            "verified_unique_admin_xmss_signatures": verified_boot2_sigs,
             "device_attest_pk_a": hex_prefixed(&device_attest_pk_a),
             "import_x25519_pk_a": hex_prefixed(&import_x25519_pk_a),
             "ceremony_resumed_subchunks": resumed.next_subchunk,
@@ -243,7 +251,9 @@ pub fn run_v5_boot2(state_path: &str) {
 pub fn run_v5_boot3_revoked(state_path: &str) {
     let mut tee = TeeClient::open();
     let mut st: V5AcceptState =
-        serde_json::from_slice(&fs::read(state_path).expect("read v5 boot2 state")).unwrap();
+        serde_json::from_slice(&fs::read(state_path).expect("read v5 boot2 state"))
+            .expect("decode v5 boot2 state");
+    assert_phase_ledger(&st.sig_ledger, "v5-boot3-revoked(loaded-boot2)", EXPECTED_BOOT2_SIGS);
     let bls_pk0: Bytes48 = st.bls_pk0.as_slice().try_into().unwrap();
 
     let status = tee.status_v25().expect("post-freeze cold-reboot CMD_STATUS_V25");
@@ -303,15 +313,39 @@ pub fn run_v5_boot3_revoked(state_path: &str) {
     );
     assert_eq!(tee.admin_v25(&admin_env), Err(TaError::StorageError));
 
-    // Persist Boot 3's recorded Board A signature into the handover transfer bundle for Board B!
+    let verified_boot3_sigs =
+        assert_phase_ledger(&st.sig_ledger, "v5-boot3-revoked", EXPECTED_BOOT3_REVOKED_SIGS);
+
+    // Unconditionally load, verify, update, and persist Boot 3's recorded Board A signatures into
+    // the handover transfer bundle for Board B (missing/corrupt bundle is strictly FATAL).
     let bundle_path = transfer_bundle_path(state_path);
-    if let Ok(raw) = fs::read(&bundle_path) {
-        let mut bundle: HandoverTransferBundle =
-            serde_json::from_slice(&raw).expect("decode handover transfer bundle in boot3");
-        bundle.sig_ledger = st.sig_ledger.clone();
-        fs::write(&bundle_path, serde_json::to_vec(&bundle).unwrap())
-            .expect("update handover transfer bundle ledger");
-    }
+    let raw = fs::read(&bundle_path).unwrap_or_else(|e| {
+        panic!(
+            "v5-boot3-revoked: FATAL handover transfer bundle '{}' missing or unreadable: {e}",
+            bundle_path.display()
+        )
+    });
+    let mut bundle: HandoverTransferBundle = serde_json::from_slice(&raw).unwrap_or_else(|e| {
+        panic!(
+            "v5-boot3-revoked: FATAL failed to decode handover transfer bundle '{}': {e}",
+            bundle_path.display()
+        )
+    });
+    assert_phase_ledger(&bundle.sig_ledger, "v5-boot3-revoked(bundle-in)", EXPECTED_BOOT2_SIGS);
+    bundle.sig_ledger = st.sig_ledger.clone();
+    assert_phase_ledger(
+        &bundle.sig_ledger,
+        "v5-boot3-revoked(bundle-out)",
+        EXPECTED_BOOT3_REVOKED_SIGS,
+    );
+    let encoded_bundle =
+        serde_json::to_vec(&bundle).expect("encode updated handover transfer bundle");
+    fs::write(&bundle_path, encoded_bundle).unwrap_or_else(|e| {
+        panic!(
+            "v5-boot3-revoked: FATAL failed to persist updated handover transfer bundle '{}': {e}",
+            bundle_path.display()
+        )
+    });
 
     println!(
         "{}",
@@ -319,6 +353,8 @@ pub fn run_v5_boot3_revoked(state_path: &str) {
             "phase": "v5-boot3-revoked",
             "cold_reboot_boot_state": format!("{:?}", status.boot_state),
             "cold_reboot_storage_fault": format!("{:?}", status.storage_fault),
+            "expected_unique_admin_xmss_signatures": EXPECTED_BOOT3_REVOKED_SIGS,
+            "verified_unique_admin_xmss_signatures": verified_boot3_sigs,
             "pq_single_batch_bls_and_admin_permanently_refused": true
         })
     );
