@@ -50,14 +50,25 @@ jobs:
           set -euo pipefail
           git diff --check
           git diff --cached --check
-          if [ "${EVENT_NAME}" = "pull_request" ] && [ -n "${PR_BASE_SHA}" ]; then
-            git diff --check "${PR_BASE_SHA}...HEAD"
-          elif [ "${EVENT_NAME}" = "push" ] && [ -n "${PUSH_BEFORE_SHA}" ] && [ "${PUSH_BEFORE_SHA}" != "0000000000000000000000000000000000000000" ]; then
-            git diff --check "${PUSH_BEFORE_SHA}..HEAD"
-          elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
-            git diff --check HEAD~1..HEAD
+          range=""
+          if [ -n "${PR_BASE_SHA}" ]; then
+            range="${PR_BASE_SHA}...HEAD"
+          elif [ -n "${PUSH_BEFORE_SHA}" ] && [ "${PUSH_BEFORE_SHA}" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${PUSH_BEFORE_SHA}^{commit}" 2>/dev/null; then
+            range="${PUSH_BEFORE_SHA}..HEAD"
           else
-            echo "Skipping committed-range git diff --check on root/shallow commit."
+            head_sha="$(git rev-parse HEAD)"
+            base="$(git merge-base origin/main HEAD 2>/dev/null || true)"
+            if [ -n "${base}" ] && [ "${base}" != "${head_sha}" ]; then
+              range="${base}..HEAD"
+            elif git rev-parse --verify --quiet HEAD~1 >/dev/null; then
+              range="HEAD~1..HEAD"
+            fi
+          fi
+          if [ -n "${range}" ]; then
+            echo "Checking committed range: ${range}"
+            git diff --check "${range}"
+          else
+            echo "Skipping committed-range git diff --check on single-root/no-parent commit."
           fi
 
       - name: Verify leanXMSS v0.26.0 test-vector MANIFEST integrity

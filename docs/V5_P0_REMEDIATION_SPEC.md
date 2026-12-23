@@ -43,14 +43,14 @@ All v25 wire types remain `#![no_std]`, panic-free (`0` `assert_eq!` or unchecke
 | `0x000f` | `CMD_STATUS_V25` | Live `BootStateV25`, `StorageFaultV25`, `init_id`, `device_attest_pk`, `import_x25519_pk`, `has_import_pq_psk`, `manifest_gen`, `v25_admin_nonce`, `admin_xmss_last_leaves`, multi-slot summaries (including `SlotHandoverState`), `CeremonyStatusV25`, and gated S-EL0 `TaTelemetryV25`. |
 | `0x0010` | `CMD_FINALIZE_BATCH_V25` | Up to `V25_MAX_FINALIZE_BATCH = 64` subchunks per SMC call with atomic frontier commit. |
 | `0x0011` | `CMD_SIGN_V25` | Single structured `SignV25Request` addressing validator by `Slot(u8)` or `Pubkey(40 B)`; refuses `HandoverLocked` slots (`ValidatorHandoverLocked` / HTTP `403`). |
-| `0x0012` | `CMD_EIP8559_EXPORT_V25` | M-of-N authenticated EIP-8559 Draft v6 export (`closed_intervals` on wire / canonical `{metadata, data[]}` JSON in CLI, shared watermarks, refuses `HandoverLocked` slots, refuses active-slot non-frozen export; `--freeze-for-handover` requires sole remaining active slot, atomically persists permanent `gen == 0` `AnchorV5` receipt with fail-closed `poison_f3` on write error and locks `F3` BEFORE signing 64 B `DeviceAttest` Ed25519 `handover_attestation_sig`). |
+| `0x0012` | `CMD_EIP8559_EXPORT_V25` | M-of-N authenticated EIP-8559 Draft v6 export (`closed_intervals` on wire / canonical `{metadata, data[]}` JSON in CLI, shared watermarks, refuses `HandoverLocked` slots, refuses active-slot non-frozen export; `--freeze-for-handover` requires target slot itself to be active (`!tombstoned`) and sole remaining active slot, atomically persists permanent `gen == 0` `AnchorV5` receipt with fail-closed `poison_f3` on write error and locks `F3` BEFORE signing 64 B `DeviceAttest` Ed25519 `handover_attestation_sig`). |
 | `0x0013` | `CMD_EIP8559_IMPORT_V25` | M-of-N authenticated EIP-8559 Draft v6 atomic monotonic-union anti-rollback import with 10-step cryptographic tombstone verification (`UnlockedByTombstone` for `HandoverLocked` slots; never auto-unlocks tombstoned or DPA-locked slots). |
 
 ### 2.2 Structured Consensus Duty & Witness Frames
 
 - **`V25_UPPER_PATH_LEN = 22`**: Exact sibling count from height 10 (`1,024`-leaf TA-regenerated subtree) to height 32 (`2^32` full tree), enforced at wire decode time by `opt_exact_upper_path`.
 - **`V25ConsensusDuty`**: `Attestation`, `BlockProposal`, `VoluntaryExit`.
-- **Host `.tzw5` Witness Cache (`544 B`)**: `b"TZW5"` magic + version `1` + `40 B` pubkey + `subtree_index` + height-10 subtree root + 22 upper siblings + constant-time `SHA-256(bytes[0..512])`, verified by upward Merkle fold against the validator root before every SMC call with auto-eviction on corruption (`0` SMC / `0` DPA strikes).
+- **Host `.tzw5` Witness Cache (`544 B`, `b = 32` only)**: `b"TZW5"` magic + version `1` + `40 B` pubkey + `subtree_index` + height-10 subtree root + 22 upper siblings + constant-time `SHA-256(bytes[0..512])`, read by `tz-signer-http` from `<cache-dir>/v25/<80-lowercase-hex-pubkey>_<subtree_index:07>.tzw5` and verified by upward Merkle fold against the validator root before every SMC call with auto-eviction on corruption (`0` SMC / `0` DPA strikes); required only for `b = 32` (`2^32`) production trees (pruned `0..=16` slots store full trees inside Secure World).
 
 ---
 

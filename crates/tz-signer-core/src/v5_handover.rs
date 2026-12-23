@@ -61,10 +61,11 @@ pub fn execute_eip8559_export_v5<S: SecureStorage>(
         return Err(TaError::PolicyViolation);
     }
     if req.freeze_for_handover
-        && sdir
-            .entries
-            .iter()
-            .any(|e| e.slot_id != req.slot_id && !e.tombstoned)
+        && (entry.tombstoned
+            || sdir
+                .entries
+                .iter()
+                .any(|e| e.slot_id != req.slot_id && !e.tombstoned))
     {
         return Err(TaError::PolicyViolation);
     }

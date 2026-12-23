@@ -17,6 +17,7 @@ use crate::tee::{TeeClient, CHAIN_ID, GVR};
 use crate::v25_accept_v5_helpers::{
     make_blk_duty, make_hybrid_admin_env_v25, verify_v25_sig, HybridAdmin,
 };
+use crate::v25_accept_v5_ledger::AdminSigLedger;
 
 const HANDOVER_TRANSFER_FILE: &str = "v5-handover-transfer.json";
 
@@ -27,6 +28,9 @@ pub struct HandoverTransferBundle {
     pub xmss_seed: [u8; 32],
     pub xmss_pk: Vec<u8>,
     pub frozen_export: Eip8559ExportResponseV25,
+    pub board_a_admin_ed_pks: Vec<[u8; 32]>,
+    pub board_a_admin_xmss_pks: Vec<Vec<u8>>,
+    pub sig_ledger: AdminSigLedger,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -36,6 +40,7 @@ pub struct BoardBState {
     pub import_x25519_pk_b: [u8; 32],
     pub slot0_xmss_pk: Vec<u8>,
     pub slot1_xmss_pk: Vec<u8>,
+    pub sig_ledger: AdminSigLedger,
 }
 
 pub fn transfer_bundle_path(state_path: &str) -> PathBuf {
@@ -79,6 +84,7 @@ pub fn make_import_validator_env(
     expected_source_device_pk: Option<[u8; 32]>,
     xmss_seed: [u8; 32],
     eph_seed: [u8; 32],
+    ledger: &mut AdminSigLedger,
 ) -> AdminCommandEnvelopeV25 {
     let pt = postcard::to_allocvec(&V5KeyImportSecret { xmss_seed, bls_sk: None })
         .expect("encode secret");
@@ -108,6 +114,7 @@ pub fn make_import_validator_env(
             ephemeral_x25519_pk: eph_pk,
             ciphertext,
         }),
+        ledger,
     )
 }
 
