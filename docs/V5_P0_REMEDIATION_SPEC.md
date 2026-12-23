@@ -12,7 +12,7 @@ This specification documents the converged `v0.5.0-rc.2` V5 Clean-Slate wire pro
 |---|---|---|
 | **P0-1** | Host-injected `chunk_root` bypass in `CMD_FINALIZE_TREE_V25` | Removed `chunk_root` from `FinalizeTreeRequestV25`; TA computes subchunk/chunk roots internally from its sealed seed, enforces `next_subchunk == 0` on whole-chunk commit, and rolls back RAM on storage failure. |
 | **P0-2** | Four cryptographic bugs in `lean_xmss_v25` production Merkle derivation | Fixed level-8 subchunk root (zero surrogate contamination), global chunk offset in `fold_production_subchunk_roots`, levels `21..=32` in `fold_production_chunk_roots`, and `u32::MAX` chunk `4095` termination; synced to `bindings-v0.26.0` (`#68` `pruning-160`). |
-| **P0-3** | Subchunk/batch ceremony cannot finalize, never exposes `final_root`, no `2^32` signing path | Auto-finalizes on `(4095, 4095)` / chunk `4095`; exposes `final_root`, `xmss_pk`, `promoted` in `CeremonyStatusV25` & responses; adds `PromoteProductionCeremony` (power-loss idempotent seed wipe) + 22-node `upper_path` bounded-RAM signing (measured `101,017 B` peak S-EL0 heap, `44,928 B` peak stack). |
+| **P0-3** | Subchunk/batch ceremony cannot finalize, never exposes `final_root`, no `2^32` signing path | Auto-finalizes on `(4095, 4095)` / chunk `4095`; exposes `final_root`, `xmss_pk`, `promoted` in `CeremonyStatusV25` & responses; adds `PromoteProductionCeremony` (power-loss idempotent seed wipe) + 22-node `upper_path` bounded-RAM signing (measured `101,017 B` peak S-EL0 heap, `44,912 B` peak stack). |
 | **P0-4** | `CMD_SIGN_BATCH_V25` computes WOTS+C chains before leaf reservation & RPMB commit | Stages all checks & leaf reservation on cloned state, commits `SWM_v5` + `ManifestV5` + `AnchorV5` to RPMB BEFORE any WOTS+C signing, and self-verifies every signature. |
 | **P0-5** | `reserve_leaf` fails on `u32::MAX` after WOTS chains | Uses `u64` monotonic cursor (`0..=(1u64 << 32)`) and half-open `Closed` intervals in `tz-v5`, allowing `u32::MAX` to sign cleanly and rejecting subsequent leaves with `LeafReuseViolation`. |
 | **P0-6** | Unauthenticated `GenerateValidator` overwrites active validator state | `CMD_GENERATE_VALIDATOR_V25` requires M-of-N V5 `AdminCommandEnvelopeV25`, validates `slot_id < 48` & `log_lifetime in 0..=16 | 32` (`17..=31` -> `CapacityExceeded`), enforces `ERC-8517` path uniqueness, and rejects active-slot overwrite. |
@@ -43,7 +43,7 @@ All v25 wire types remain `#![no_std]`, panic-free (`0` `assert_eq!` or unchecke
 | `0x000f` | `CMD_STATUS_V25` | Live `BootStateV25`, `StorageFaultV25`, `init_id`, `device_attest_pk`, `import_x25519_pk`, `has_import_pq_psk`, `manifest_gen`, `v25_admin_nonce`, `admin_xmss_last_leaves`, multi-slot summaries (including `SlotHandoverState`), `CeremonyStatusV25`, and gated S-EL0 `TaTelemetryV25`. |
 | `0x0010` | `CMD_FINALIZE_BATCH_V25` | Up to `V25_MAX_FINALIZE_BATCH = 64` subchunks per SMC call with atomic frontier commit. |
 | `0x0011` | `CMD_SIGN_V25` | Single structured `SignV25Request` addressing validator by `Slot(u8)` or `Pubkey(40 B)`; refuses `HandoverLocked` slots (`ValidatorHandoverLocked` / HTTP `403`). |
-| `0x0012` | `CMD_EIP8559_EXPORT_V25` | M-of-N authenticated EIP-8559 Draft v6 export (`closed_intervals` on wire / canonical `{metadata, data[]}` JSON in CLI, shared watermarks, refuses `HandoverLocked` slots; `--freeze-for-handover` atomically persists permanent `gen == 0` `AnchorV5` receipt and locks `F3` BEFORE signing 64 B `DeviceAttest` Ed25519 `handover_attestation_sig`). |
+| `0x0012` | `CMD_EIP8559_EXPORT_V25` | M-of-N authenticated EIP-8559 Draft v6 export (`closed_intervals` on wire / canonical `{metadata, data[]}` JSON in CLI, shared watermarks, refuses `HandoverLocked` slots, refuses active-slot non-frozen export; `--freeze-for-handover` requires sole remaining active slot, atomically persists permanent `gen == 0` `AnchorV5` receipt with fail-closed `poison_f3` on write error and locks `F3` BEFORE signing 64 B `DeviceAttest` Ed25519 `handover_attestation_sig`). |
 | `0x0013` | `CMD_EIP8559_IMPORT_V25` | M-of-N authenticated EIP-8559 Draft v6 atomic monotonic-union anti-rollback import with 10-step cryptographic tombstone verification (`UnlockedByTombstone` for `HandoverLocked` slots; never auto-unlocks tombstoned or DPA-locked slots). |
 
 ### 2.2 Structured Consensus Duty & Witness Frames
@@ -61,7 +61,7 @@ All v25 wire types remain `#![no_std]`, panic-free (`0` `assert_eq!` or unchecke
 3. **Measured Real AArch64 OP-TEE S-EL0 Telemetry** (`v0.5.0-rc.2` live Phase 3c QEMU ARMv8 OP-TEE `4.11.0`, `12 MiB` S-EL0 heap, `256 KiB` S-EL0 stack, `v25-dev-unlocked` `--wrap=memalign`/`--wrap=free` + AArch64 `sp` high-water):
    - **`resident_heap_bytes`**: **`11,160` B** (`10.90 KiB`, `< 0.09%` of `12 MiB` heap)
    - **`peak_heap_bytes`**: **`101,017` B** (`98.65 KiB`, `< 0.81%` of `12 MiB` heap)
-   - **`peak_stack_bytes`**: **`44,928` B** (`43.88 KiB`, `17.1%` of `256 KiB` stack, `20,608 B` headroom under `64 KiB` target)
+   - **`peak_stack_bytes`**: **`44,912` B** (`43.86 KiB`, `17.1%` of `256 KiB` stack, `20,624 B` headroom under `64 KiB` target)
    - **`last_batch_rpmb_write_delta`**: **`19` frames** for both PQ `CMD_SIGN_V25` and BLS `CMD_SIGN_BATCH` (`SWM_v5` `4,105 B` = `17` + `ManifestV5` `208 B` = `1` + `AnchorV5` `48 B` = `1`, exact 256-byte RPMB data frames)
 
 ---

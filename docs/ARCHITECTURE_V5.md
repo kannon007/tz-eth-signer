@@ -58,18 +58,18 @@ Normal World（`tz-signer-http`、`tz-admin-cli`）负责传输、P2-3 双层 `-
 **实测 AArch64 OP-TEE S-EL0 内存占用**（`v0.5.0-rc.2` Phase 3c 实机遥测，`12 MiB` 堆 / `256 KiB` 栈，`WOTS_LEAF_CHUNK = 8` 分块重构）：
 - `resident_heap_bytes`: **`11,160` B**（`10.90 KiB`，`< 0.09%` of `12 MiB`）
 - `peak_heap_bytes`: **`101,017` B**（`98.65 KiB`，`< 0.81%` of `12 MiB`）
-- `peak_stack_bytes`: **`44,928` B**（`43.88 KiB`，`17.1%` of `256 KiB`，`< 64 KiB` 目标留有 `20,608 B` 余量）
+- `peak_stack_bytes`: **`44,912` B**（`43.86 KiB`，`17.1%` of `256 KiB`，`< 64 KiB` 目标留有 `20,624 B` 余量）
 
-**签名事务**　单实例串行化管理与签名。整批在影子状态逐项校验与占位，先写非活动页并回读，再经 `ManifestV5` + 单对象 `AnchorV5` 原子提交，确认持久后才执行 WOTS+C 链签名并自验输出。提交前失败可重试原叶；提交后断电或丢应答永久烧叶；最新代损坏或回退立即硬停 `F3`，绝不回退旧页。
+**签名事务**　单实例串行化管理与签名。整批在影子状态逐项校验与占位（Builder 角色强制拒签 `BlockProposal`/`Attestation` 返回 `PolicyViolation` 零烧叶，仅允许 `VoluntaryExit` 与 `40 B` PoP），先写非活动页并回读，再经 `ManifestV5` + 单对象 `AnchorV5` 原子提交（若写锚回读失败立即 `poison_f3` 闭锁引擎，杜绝脏状态续签），确认持久后才执行 WOTS+C 链签名并自验输出。提交前失败可重试原叶；提交后断电或丢应答永久烧叶；最新代损坏或回退立即硬停 `F3`，绝不回退旧页。
 
 ## 5　初始化、双向 F4 互斥与交接恢复
 
 - **双向 F4 互斥**：V5 `open()` 先探测 V4 六对象（`tz_signer_{vault,sdir,swm}_v4_{a,b}`），任一存在或损坏即 `F4(MixedLegacyV4)` 硬停；V4/实验锁定 TA 亦探测全部 V5 对象，存在即拒开（`TEE_ERROR_STORAGE_NOT_AVAILABLE` / `0xF0100003`）。
 - **分步 `BootSeal S1..S5`、`DeviceAttestKey` 与 15 场景分类**：`init_id` 由 `TZ-INIT-ID-V5` 绑定初始链配置与 M-of-N 管理员公钥并由提议管理员自签；`S2` 通过硬件 RNG 生成并封装板级 `DeviceAttestKey`（Ed25519，仅公钥通过 `CMD_INIT_V25`/`CMD_STATUS_V25` 暴露，私钥永不离境）、`import_x25519_sk` 与可选 `import_pq_psk`；`classify_disk` 确定性归类 `B0`、`P1..P4`（仅允许同 `init_id` 续建）、`P5Sealed`、`T1..T5`、`F1..F4`。
 - **EIP-8559 Draft v6 设备证明交接、无条件交接锁与独立紧急恢复**：
-  - **原板原子先墓碑后签名**：`CMD_EIP8559_EXPORT_V25 --freeze-for-handover` 先将永久 `gen == 0`、`ANCHOR_FLAG_REVOKED = 1` 的 `48 B` `AnchorV5` 撤权回执（`TZ-REVOKE-V5`）落盘回读并把内存引擎锁定为 `F3(RevokedTombstone)`，**随后**才以 `DeviceAttestKey` 对 `TZ-EIP8559-HANDOVER-V5` 32B 摘要签发 64B Ed25519 `handover_attestation_sig`，彻底杜绝“拿到证明却未冻结”窗口。
+  - **单活槽整板冻结边界（P1-2）与原子先墓碑后签名（P1-1 / P1-3）**：因 `--freeze-for-handover` 撤权整板 RPMB 锚（`F3(RevokedTombstone)`），TA 与 CLI 双重强制目标槽必须为板上唯一剩余活跃（未墓碑化）槽位——若存在其他活跃槽位则以 `PolicyViolation` 拒冻，操作员须先对其执行 `v25-disable`（多槽原子联合冻结包留待 `v0.6`）。CLI 在发起 SMC 前强制要求 `--out <path>` 并探测目标文件可写性，随后以 `0600` + `fsync` + 父目录 `fsync` 原子落盘（若冻结后落盘失败则向 `stderr` 输出带帧原始 JSON 兜底）。TA 在落盘回读 `AnchorV5(gen == 0, ANCHOR_FLAG_REVOKED)` 并闭锁内存引擎为 `F3` **之后**，才签发 64B Ed25519 `handover_attestation_sig`（写锚失败亦触发 `poison_f3` 闭锁）。非冻结导出仅允许在已停用（`tombstoned`）槽位执行，活跃槽非冻结导出返回 `PolicyViolation`（P1-6）；向已解锁活跃槽合并导入时 CLI 强制 `--confirm-signer-stopped`。
   - **新板无条件 `HandoverLocked`**：经 `ImportValidatorV25` 导入的槽位无条件处于 `SlotHandoverState::HandoverLocked`，5 处签发与导出入口（`CMD_SIGN_V25`、`CMD_SIGN_BATCH_V25`、BLS 签发、`SignEip8483Pop`、`CMD_EIP8559_EXPORT_V25`）全部以 `TaError::ValidatorHandoverLocked`（HTTP `403`）fail-closed 拒签。
-  - **10 步墓碑解锁 vs 独立 M-of-N 紧急跳叶恢复**：正常交接经 `CMD_EIP8559_IMPORT_V25` 完成 10 步校验（版本号、GVR、XMSS 公钥、非自板且匹配锚定 `source_device_pk`、撤权锚原像重算、`TZ-EIP8559-HANDOVER-V5` 严格 Ed25519 验签、单调并集防回滚）后转入 `UnlockedByTombstone`；仅当原板永久损毁无墓碑时，方可通过独立 M-of-N `EmergencySkipAheadRecoverV25`（CLI 强制 `--confirm-dead-board-no-tombstone`）写入非空跳过闭区间与抬升后的 `EpochLease`/水位转入 `UnlockedByEmergencySkip`。两条路径均永不自动解锁墓碑槽或 3-strike DPA 锁定槽。
+  - **10 步墓碑解锁 vs 独立 M-of-N 紧急跳叶恢复（P1-1 / P1-4 / P1-6）**：正常交接经 `CMD_EIP8559_IMPORT_V25` 完成 10 步校验（版本号、GVR、XMSS 公钥、Builder 零水位约束、非自板且匹配锚定 `source_device_pk`、撤权锚原像重算、`TZ-EIP8559-HANDOVER-V5` 严格 Ed25519 验签、单调并集防回滚与 `advance_cursors_past_closed` 游标推进）后转入 `UnlockedByTombstone`；仅当原板永久损毁无墓碑时，方可通过独立 M-of-N `EmergencySkipAheadRecoverV25`（CLI 强制 `--confirm-dead-board-no-tombstone`）写入非空跳过闭区间与严格单调抬升后的全局 `EpochLease`（`min_epoch >= cur && max_epoch >= cur`）与水位转入 `UnlockedByEmergencySkip`，且仅重置被恢复槽的突发限流锚（保留其余活跃槽突发限流状态）。两条路径均永不自动解锁墓碑槽或 3-strike DPA 锁定槽。
 
 ## 6　`b = 32` 流式仪式、`O(log N)` 前沿与 `.tzw5` 见证缓存
 
@@ -80,7 +80,7 @@ Normal World（`tz-signer-http`、`tz-admin-cli`）负责传输、P2-3 双层 `-
 ## 7　准入与反审清单（G1–G6 当前状态）
 
 - **G1 构建隔离 — PASS**：Rust `1.96.0` + `RUSTFLAGS=-D warnings`；`scripts/v5_audit.ps1`、`scripts/v5_gate.ps1` 与 `.github/workflows/v5-ci.yml` 校验全部 8 棵依赖树（默认产品与默认 TA/harness 零 V5/v25 依赖；实验 TA `#![no_std]` 无 host/std 依赖）；4 产物默认生产 AArch64 交叉编译通过。
-- **G2 密码互验与遥测 — PASS**：锁定 `bindings-v0.26.0` / `3b90ffe`，5 组向量 `MANIFEST.json` 校验通过，`v0.5.0-rc.2` 实机 S-EL0 实测 `11,160 B` 常驻堆、`101,017 B` 峰值堆、`44,928 B` 峰值栈（`< 64 KiB` 目标，`20,608 B` 余量）、`19` 帧/批。
+- **G2 密码互验与遥测 — PASS**：锁定 `bindings-v0.26.0` / `3b90ffe`，5 组向量 `MANIFEST.json` 校验通过，`v0.5.0-rc.2` 实机 S-EL0 实测 `11,160 B` 常驻堆、`101,017 B` 峰值堆、`44,912 B` 峰值栈（`< 64 KiB` 目标，`20,624 B` 余量）、`19` 帧/批。
 - **G3 职责与治理 — PASS**：`Fixed`/`Orbit` 48 槽、BLS+PQ 共存共享水位、`ERC-8517`、`EIP-8483`（Validator 80 B / Builder 40 B）、2-of-3 混合 PQ 治理、P2-3 双层 mTLS 与 QEMU Phase 3b 实机 3-strike DPA 锁死/重置恢复均已通过验收。
 - **G4 存储与断电 — PASS**：`BootSeal S1..S5`、`V5_DATA_VERSION = 6`、双向 F4 互斥、`SwmTableV5` 4,105 B、三次真冷重启（含 Board B 交接冷重启）与 `V25ProductionCeremony` 断点续跑均已实证。
 - **G5 交接与撤权 — PASS**：QEMU Phase 3c/3d/3e 实机验通 Board A `--freeze-for-handover` 永久 `F3(RevokedTombstone)` -> 独立空盘 Board B `ImportValidatorV25`（`HandoverLocked` 拒签）-> 拒未冻结/篡改包 -> 10 步墓碑解锁 `UnlockedByTombstone`（旧叶拒签、新叶签发）与 Slot 1 独立 M-of-N `EmergencySkipAheadRecoverV25`（`UnlockedByEmergencySkip`）及 Board B 冷重启持久化；EIP-8559 Draft v6 Hoodi 向量经 `leafcheck.py` 交叉校验通过；`b=32` chunk-4095 尾部至 `PromoteProductionCeremony`、`upper_path` 签名与 `u32::MAX` 末叶路径按无后门物理边界在同源 `SignerEngine`/HTTP/CLI 零 Mock 套件实证。

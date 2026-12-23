@@ -245,6 +245,9 @@ tz-admin-cli skip-ahead-recover \
 ### Planned Board A -> Board B Handover (Zero Split-Brain Tombstone Proof)
 1. **Verify board identities**: Run `tz-admin-cli v25-status --tee` on both boards and record Board A's `device_attest_pk` and Board B's `import_x25519_pk` + `has_import_pq_psk`. Each board generates a unique hardware-RNG Ed25519 `DeviceAttestKey` during `BootSeal S2` (`v25-init` accepts optional mode-`0600` `--pq-psk-file` or `--pq-psk-stdin`).
 2. **Atomically freeze & export from Board A**:
+   - **Single-active-slot whole-board freeze boundary (P1-2)**: Because `--freeze-for-handover` revokes the entire Board A RPMB anchor (`F3(RevokedTombstone)`), hardware and CLI both enforce that the target `--slot-id` is the **sole remaining active (non-tombstoned) slot** on Board A. If other active slots exist, explicitly disable them first with `tz-admin-cli v25-disable --tee --slot-id <other_slot> --signer 0:file:./admin0.json --signer 1:file:./admin1.json` (exporting their disabled non-frozen history beforehand if needed; multi-slot atomic freeze bundles are deferred to `v0.6`).
+   - **Mandatory `--out` & crash-safe persistence (P1-3)**: `--freeze-for-handover` requires `--out <path>` and pre-checks output writability before invoking the SMC, writes atomically with mode `0600` + `fsync` + parent-dir `fsync`, and emits a framed raw JSON fallback to `stderr` if post-freeze disk persistence fails so the revocation receipt is never lost.
+   - **Non-frozen export & Builder rules (P1-6)**: Active-slot non-frozen export is refused by hardware (`PolicyViolation`); non-frozen export is permitted only on disabled (`tombstoned`) slots. Builder slots (`role == Builder`) cannot sign `BlockProposal` or `Attestation` and must always export/import empty `signed_blocks: []` and `signed_attestations: []`.
    ```bash
    tz-admin-cli v25-export-eip8559 \
      --tee --slot-id 0 --freeze-for-handover \
@@ -252,16 +255,24 @@ tz-admin-cli skip-ahead-recover \
      --signer 0:file:./admin0.json --signer 1:file:./admin1.json
    ```
    Board A persists permanent `AnchorV5(gen == 0, ANCHOR_FLAG_REVOKED)` and locks itself into `F3(RevokedTombstone)` **before** signing the 64-byte `DeviceAttest` Ed25519 `handover_attestation_sig`. The emitted file uses canonical EIP-8559 Draft v6 JSON `{metadata, data[]}` (`interchange_format_version: "6"`, zero `closed_intervals` key) validated by `leafcheck.py`.
-3. **Import validator seed into Board B (starts unconditionally `HandoverLocked`)**:
-   ```bash
-   tz-admin-cli v25-import-validator \
-     --tee --slot-id 0 --log-lifetime 32 --mode orbit --role validator \
-     --expected-source-device-pk 0x<board_a_device_attest_pk> \
-     --xmss-seed-file /run/secrets/validator_xmss_seed \
-     --pq-psk-file /run/secrets/tz_v5_pq_psk \
-     --signer 0:file:./admin0.json --signer 1:file:./admin1.json
-   ```
-   Until unlocked, Board B refuses all 5 signing/export entrypoints (`CMD_SIGN_V25`, `CMD_SIGN_BATCH_V25`, BLS sign, `SignEip8483Pop`, `CMD_EIP8559_EXPORT_V25`) with `TaError::ValidatorHandoverLocked` (HTTP `403`).
+3. **Provision replacement Board B (starts unconditionally `HandoverLocked`)**:
+   - **Step 3a — Import encrypted validator seed (`v25-import-validator`)**: Pruned slots (`--log-lifetime 0..=16`) provision immediately into `HandoverLocked`; production `--log-lifetime 32` slots initialize a streaming ceremony and must complete Steps 3b and 3c before unlocking.
+     ```bash
+     tz-admin-cli v25-import-validator \
+       --tee --slot-id 0 --log-lifetime 32 --mode orbit --role validator \
+       --expected-source-device-pk 0x<board_a_device_attest_pk> \
+       --xmss-seed-file /run/secrets/validator_xmss_seed \
+       --pq-psk-file /run/secrets/tz_v5_pq_psk \
+       --signer 0:file:./admin0.json --signer 1:file:./admin1.json
+     ```
+   - **Step 3b — Production `b = 32` ceremony & `.tzw5` witness cache**: For `--log-lifetime 32`, run `optee/scripts/run_v25_ceremony_supervisor.sh` across chunks `0..4095` until `finalized == true` and verify the `544 B` `.tzw5` witness cache completes cleanly. (Skip Step 3b/3c for pruned `0..=16` test slots.)
+   - **Step 3c — Promote finalized `b = 32` ceremony into `HandoverLocked`**:
+     ```bash
+     tz-admin-cli v25-promote \
+       --tee --slot-id 0 \
+       --signer 0:file:./admin0.json --signer 1:file:./admin1.json
+     ```
+     Run `tz-admin-cli v25-status --tee` and confirm Slot 0 is promoted in `HandoverLocked` state with pinned `expected_source_device_pk`. Until unlocked, Board B refuses all 5 signing/export entrypoints (`CMD_SIGN_V25`, `CMD_SIGN_BATCH_V25`, BLS sign, `SignEip8483Pop`, `CMD_EIP8559_EXPORT_V25`) with `TaError::ValidatorHandoverLocked` (HTTP `403`).
 4. **Verify tombstone & unlock Board B (`UnlockedByTombstone`)**:
    ```bash
    tz-admin-cli v25-import-eip8559 \
@@ -271,9 +282,15 @@ tz-admin-cli skip-ahead-recover \
      --signer 0:file:./admin0.json --signer 1:file:./admin1.json
    ```
    Legacy `rc.1` flat JSON files, unfrozen files, tampered receipts, or mismatched `source_device_pk` fail closed with `0` RPMB writes.
+5. **Verify `.tzw5` witness cache & start `tz-signer-http`**:
+   - Before starting `tz-signer-http`, confirm the `544 B` `.tzw5` witness cache for `--log-lifetime 32` slots is in place and healthy in `--cache-dir` (corrupt files are auto-evicted locally with `0` SMC / `0` DPA strikes, but missing files return HTTP `503`).
+   - If you ever merge an EIP-8559 history into an **already-unlocked active slot** (for example, auditing or re-importing history on a live board), stop `tz-signer-http` first and pass `--confirm-signer-stopped` (plus `--allow-unfrozen-merge` when importing a non-frozen file).
 
 ### Dead-Board Disaster Recovery (No Source Tombstone Available)
 Only when Board A is physically destroyed and permanently unrecoverable, unlock a `HandoverLocked` slot via the independent M-of-N emergency channel (`UnlockedByEmergencySkip`; never unlocks tombstoned or 3-strike DPA-locked slots):
+
+- For production `b = 32` slots, complete Steps 3a (`v25-import-validator`) -> 3b (`run_v25_ceremony_supervisor.sh`) -> 3c (`v25-promote`) first so the slot is promoted in `HandoverLocked` state before running `v25-emergency-recover`.
+- **Monotonic `EpochLease` & per-slot burst reset (P1-4)**: `new_lease` (`--min-epoch`, `--max-epoch`) MUST be strictly non-decreasing against the board's current global `epoch_lease` (`min_epoch >= cur.min_epoch && max_epoch >= cur.max_epoch`), and recovery resets the intra-boot burst guard **only** for the recovered `--slot-id` (preserving burst anchors on all other active slots).
 
 ```bash
 tz-admin-cli v25-emergency-recover \
