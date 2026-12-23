@@ -50,7 +50,7 @@ All v25 wire types remain `#![no_std]`, panic-free (`0` `assert_eq!` or unchecke
 
 - **`V25_UPPER_PATH_LEN = 22`**: Exact sibling count from height 10 (`1,024`-leaf TA-regenerated subtree) to height 32 (`2^32` full tree), enforced at wire decode time by `opt_exact_upper_path`.
 - **`V25ConsensusDuty`**: `Attestation`, `BlockProposal`, `VoluntaryExit`.
-- **Host `.tzw5` Witness Cache (`544 B`, `b = 32` only)**: `b"TZW5"` magic + version `1` + `40 B` pubkey + `subtree_index` + height-10 subtree root + 22 upper siblings + constant-time `SHA-256(bytes[0..512])`, read by `tz-signer-http` from `<cache-dir>/v25/<80-lowercase-hex-pubkey>_<subtree_index:07>.tzw5` and verified by upward Merkle fold against the validator root before every SMC call with auto-eviction on corruption (`0` SMC / `0` DPA strikes); required only for `b = 32` (`2^32`) production trees (pruned `0..=16` slots store full trees inside Secure World).
+- **Host `.tzw5` Witness Cache (`544 B`, `b = 32` only)**: `b"TZW5"` magic + version `1` + `40 B` pubkey + `subtree_index` + height-10 subtree root + 22 upper siblings + constant-time `SHA-256(bytes[0..512])`, read by `tz-signer-http` from `<cache-dir>/v25/<80-lowercase-hex-pubkey>_<subtree_index:07>.tzw5` and verified by upward Merkle fold against the validator root before every SMC call with auto-eviction on corruption (`0` SMC / `0` DPA strikes; HTTP `503` when `require_witness: true` or the pubkey/subtree is known in cache / on disk and missing/corrupt, vs cold-start default forwarding `upper_path: None` to the TA where `b = 32` rejects with `InvalidWitness` / HTTP `400`); required only for `b = 32` (`2^32`) production trees (pruned `0..=16` slots store full trees inside Secure World).
 
 ---
 

@@ -14,6 +14,14 @@ use crate::tee::{CHAIN_ID, FORK_VER, GVR};
 use crate::v25_accept_v5_helpers::HybridAdmin;
 use crate::v25_harness::{default_v25_policy, hex_prefixed};
 
+/// Deterministic unique admin XMSS signature counts enforced at every QEMU acceptance phase.
+pub const EXPECTED_F4_PROBE_SIGS: usize = 4;
+pub const EXPECTED_BOOT1_SIGS: usize = 39;
+pub const EXPECTED_BOOT2_SIGS: usize = 59;
+pub const EXPECTED_BOOT3_REVOKED_SIGS: usize = 61;
+pub const EXPECTED_HANDOVER_SIGS: usize = 79;
+pub const EXPECTED_REBOOT_SIGS: usize = EXPECTED_HANDOVER_SIGS;
+
 /// One recorded admin/init XMSS signature `(admin_xmss_pk, leaf, msg_digest)`.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AdminSigLedgerEntry {
@@ -37,45 +45,81 @@ impl AdminSigLedger {
         keccak256_v25::hash(msg40)
     }
 
-    pub fn record(&mut self, admin_xmss_pk: &[u8; V25_PUBLIC_KEY_LEN], leaf: u32, msg_digest: [u8; 32]) {
+    pub fn try_record(
+        &mut self,
+        admin_xmss_pk: &[u8; V25_PUBLIC_KEY_LEN],
+        leaf: u32,
+        msg_digest: [u8; 32],
+    ) -> Result<bool, String> {
         if let Some(existing) = self
             .entries
             .iter()
             .find(|e| e.admin_xmss_pk.as_slice() == admin_xmss_pk && e.leaf == leaf)
         {
             if existing.msg_digest != msg_digest {
-                panic!(
+                return Err(format!(
                     "XMSS ADMIN LEAF REUSE VIOLATION: pk={} leaf={} already signed msg_digest={} and attempted different msg_digest={}",
                     hex_prefixed(admin_xmss_pk),
                     leaf,
                     hex_prefixed(&existing.msg_digest),
                     hex_prefixed(&msg_digest),
-                );
+                ));
             }
-            return;
+            return Ok(false);
         }
         self.entries.push(AdminSigLedgerEntry {
             admin_xmss_pk: admin_xmss_pk.to_vec(),
             leaf,
             msg_digest,
         });
+        Ok(true)
     }
 
-    pub fn verify_all_unique(&self) {
-        let mut checked = AdminSigLedger::default();
-        for e in &self.entries {
-            let pk: [u8; V25_PUBLIC_KEY_LEN] = e
-                .admin_xmss_pk
-                .as_slice()
-                .try_into()
-                .expect("ledger entry admin_xmss_pk must be 40 bytes");
-            checked.record(&pk, e.leaf, e.msg_digest);
+    pub fn record(&mut self, admin_xmss_pk: &[u8; V25_PUBLIC_KEY_LEN], leaf: u32, msg_digest: [u8; 32]) {
+        if let Err(err) = self.try_record(admin_xmss_pk, leaf, msg_digest) {
+            panic!("{err}");
         }
     }
 
-    pub fn len(&self) -> usize {
-        self.entries.len()
+    pub fn verify_all_unique(&self) -> Result<(), String> {
+        let mut checked = AdminSigLedger::default();
+        for (idx, e) in self.entries.iter().enumerate() {
+            let pk: [u8; V25_PUBLIC_KEY_LEN] = e.admin_xmss_pk.as_slice().try_into().map_err(|_| {
+                format!(
+                    "ledger entry[{idx}] has invalid admin_xmss_pk length {} (expected {V25_PUBLIC_KEY_LEN})",
+                    e.admin_xmss_pk.len()
+                )
+            })?;
+            let inserted = checked.try_record(&pk, e.leaf, e.msg_digest)?;
+            if !inserted {
+                return Err(format!(
+                    "duplicate ledger entry[{idx}] for pk={} leaf={} inflating ledger count",
+                    hex_prefixed(&pk),
+                    e.leaf
+                ));
+            }
+        }
+        Ok(())
     }
+
+    pub fn verify_phase_exact(&self, phase: &str, expected: usize) -> Result<usize, String> {
+        self.verify_all_unique()
+            .map_err(|e| format!("{phase}: {e}"))?;
+        let actual = self.entries.len();
+        if actual != expected {
+            return Err(format!(
+                "{phase}: expected exactly {expected} unique admin XMSS signatures, got {actual}"
+            ));
+        }
+        Ok(actual)
+    }
+}
+
+/// Fatal hard-stop assertion verifying uniqueness and exact signature count for a QEMU phase.
+pub fn assert_phase_ledger(ledger: &AdminSigLedger, phase: &str, expected: usize) -> usize {
+    ledger
+        .verify_phase_exact(phase, expected)
+        .unwrap_or_else(|e| panic!("FATAL admin XMSS signature ledger verification failed: {e}"))
 }
 
 /// Domain-separated admin identities for Phase 3a F4 refusal probe (never shared with Board A/B).
