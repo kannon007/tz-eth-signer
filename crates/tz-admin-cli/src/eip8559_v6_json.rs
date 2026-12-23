@@ -2,14 +2,19 @@
 //! (strictly `{metadata, data[]}`, zero `closed_intervals`).
 
 use std::collections::BTreeSet;
+use std::io::Write;
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use tz_signer_core::offline_v5::handover::{
     Closed, EIP8559_VERSION, HANDOVER_ATTEST_SCHEMA_VERSION,
 };
 use tz_signer_http::api_types::encode_hex_0x;
-use tz_signer_wire::pq_v25::{V25_PUBLIC_KEY_LEN, V5_ANCHOR_LEN};
+use tz_signer_wire::pq_v25::{Erc8517Role, V25_PUBLIC_KEY_LEN, V5_ANCHOR_LEN};
 use tz_signer_wire::pq_v25_ext::{Eip8559ExportResponseV25, Eip8559IntervalV25};
+
+pub const FROZEN_HANDOVER_STDERR_BEGIN: &str = "-----BEGIN TZ-EIP8559-V6-FROZEN-HANDOVER-----";
+pub const FROZEN_HANDOVER_STDERR_END: &str = "-----END TZ-EIP8559-V6-FROZEN-HANDOVER-----";
 
 use crate::commands_v25::format_v5_mode;
 pub use crate::eip8559_v6_parse::{
@@ -173,6 +178,58 @@ pub fn build_eip8559_v6_document(resp: &Eip8559ExportResponseV25) -> Eip8559Docu
             signed_attestations,
             tz_handover: Some(tz_handover),
         }],
+    }
+}
+
+/// Converts a TA `Eip8559ExportResponseV25` into a canonical EIP-8559 Draft v6 JSON document
+/// and enforces role invariants (`Builder` exports MUST carry empty `signed_blocks` and
+/// `signed_attestations`).
+pub fn build_eip8559_v6_document_for_role(
+    resp: &Eip8559ExportResponseV25,
+    role: Erc8517Role,
+) -> Result<Eip8559DocumentV6, String> {
+    let doc = build_eip8559_v6_document(resp);
+    if role == Erc8517Role::Builder
+        && (!doc.data[0].signed_blocks.is_empty() || !doc.data[0].signed_attestations.is_empty())
+    {
+        return Err(
+            "Builder EIP-8559 export must have empty signed_blocks and signed_attestations".into(),
+        );
+    }
+    Ok(doc)
+}
+
+/// Persists serialized EIP-8559 v6 JSON via `write_fn`. If the TA is already frozen
+/// (`frozen == true`) and writing to disk fails, emits the complete JSON to `err_out`
+/// framed by explicit BEGIN/END markers before returning `Err` so tombstone + leaf history
+/// are never lost.
+pub fn persist_eip8559_export_output<W, F>(
+    out_path: &Path,
+    serialized: &str,
+    frozen: bool,
+    write_fn: F,
+    err_out: &mut W,
+) -> Result<(), String>
+where
+    W: Write,
+    F: FnOnce(&Path, &[u8]) -> Result<(), String>,
+{
+    match write_fn(out_path, serialized.as_bytes()) {
+        Ok(()) => Ok(()),
+        Err(write_err) => {
+            if frozen {
+                let _ = writeln!(err_out, "{FROZEN_HANDOVER_STDERR_BEGIN}");
+                let _ = writeln!(err_out, "{serialized}");
+                let _ = writeln!(err_out, "{FROZEN_HANDOVER_STDERR_END}");
+                let _ = err_out.flush();
+                Err(format!(
+                    "CRITICAL: TA is already frozen (F3 RevokedTombstone), but writing '{}' failed ({write_err}); full EIP-8559 v6 JSON printed to stderr",
+                    out_path.display()
+                ))
+            } else {
+                Err(write_err)
+            }
+        }
     }
 }
 

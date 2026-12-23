@@ -67,6 +67,55 @@ try {
     if ($LASTEXITCODE -ne 0) {
         throw "git diff --check failed with exit code $LASTEXITCODE"
     }
+    & git diff --cached --check
+    if ($LASTEXITCODE -ne 0) {
+        throw "git diff --cached --check failed with exit code $LASTEXITCODE"
+    }
+
+    $committedRange = $null
+    $oldEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $headSha = (& git rev-parse --verify HEAD 2>$null)
+        if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($headSha)) {
+            $headSha = $headSha.Trim()
+            if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_BASE_REF)) {
+                $baseRef = "origin/$($env:GITHUB_BASE_REF)"
+                $baseSha = (& git rev-parse --verify $baseRef 2>$null)
+                if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($baseSha)) {
+                    $mb = (& git merge-base $baseRef HEAD 2>$null)
+                    if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($mb)) {
+                        $committedRange = "$($mb.Trim())..HEAD"
+                    }
+                }
+            }
+            if ($null -eq $committedRange) {
+                $mainSha = (& git rev-parse --verify origin/main 2>$null)
+                if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($mainSha) -and $mainSha.Trim() -ne $headSha) {
+                    $mb = (& git merge-base origin/main HEAD 2>$null)
+                    if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($mb)) {
+                        $committedRange = "$($mb.Trim())..HEAD"
+                    }
+                }
+            }
+            if ($null -eq $committedRange) {
+                $null = (& git rev-parse --verify HEAD~1 2>$null)
+                if ($LASTEXITCODE -eq 0) {
+                    $committedRange = 'HEAD~1..HEAD'
+                }
+            }
+        }
+    } finally {
+        $ErrorActionPreference = $oldEap
+    }
+    if ($null -ne $committedRange) {
+        & git diff --check $committedRange
+        if ($LASTEXITCODE -ne 0) {
+            throw "git diff --check $committedRange failed with exit code $LASTEXITCODE"
+        }
+    } else {
+        Write-Host 'Skipping committed-range git diff --check on root/shallow commit.'
+    }
 
     $tracked = & git ls-files
     if ($LASTEXITCODE -ne 0) {

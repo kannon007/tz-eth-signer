@@ -196,9 +196,10 @@ fn dpa_lockout_not_auto_unlocked_by_eip8559_import_and_reset_by_v25_reset_dpa() 
     assert_eq!(st_locked["slots"][0]["dpa_strikes"], 3);
     assert_eq!(st_locked["v25_admin_nonce"], 4);
 
-    // Export + import EIP-8559 into DPA-locked slot 0 MUST keep dpa_strikes == 3!
+    // Active (non-tombstoned) DPA-locked slot refuses non-frozen export, and importing EIP-8559
+    // with --confirm-signer-stopped MUST keep dpa_strikes == 3!
     let h_path = tmp.path().join("handover_dpa.json");
-    execute(
+    assert!(execute(
         Command::V25ExportEip8559(V25ExportEip8559Args {
             slot_id: 0,
             freeze_for_handover: false,
@@ -209,10 +210,21 @@ fn dpa_lockout_not_auto_unlocked_by_eip8559_import_and_reset_by_v25_reset_dpa() 
         }),
         Some(&tr2),
     )
-    .unwrap();
-    let mut doc: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(&h_path).unwrap()).unwrap();
-    doc["data"][0]["used_leaf_ranges"] = serde_json::json!([{"first": "0", "last": "1"}]);
+    .is_err());
+
+    let pk0_hex = st_locked["slots"][0]["xmss_pk"].as_str().unwrap();
+    let doc = serde_json::json!({
+        "metadata": {
+            "interchange_format_version": "6",
+            "genesis_validators_root": GVR_HEX
+        },
+        "data": [{
+            "pubkey": pk0_hex,
+            "used_leaf_ranges": [{"first": "0", "last": "1"}],
+            "signed_blocks": [],
+            "signed_attestations": []
+        }]
+    });
     fs::write(&h_path, serde_json::to_string_pretty(&doc).unwrap()).unwrap();
 
     let imp = execute(
@@ -223,6 +235,7 @@ fn dpa_lockout_not_auto_unlocked_by_eip8559_import_and_reset_by_v25_reset_dpa() 
             expected_source_device_pk: None,
             allow_unfrozen_merge: true,
             require_tombstone: false,
+            confirm_signer_stopped: true,
             auth: auth.clone(),
             transport: dummy_targs(),
         }),

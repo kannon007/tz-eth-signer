@@ -137,7 +137,31 @@ fn eip8559_coalescing_anti_rollback_atomic_reject_no_auto_unlock_and_freeze_tomb
     ))
     .unwrap();
 
-    // Non-freezing export carries source_init_id & source_device_pk but NO sig/tombstone fields.
+    // Active slot non-freezing export is refused with PolicyViolation (0 RPMB writes!).
+    let writes_before_exp = eng.storage().raw_write_counter;
+    assert_eq!(
+        eng.handle_eip8559_export_v25(&make_v5_admin_frame(
+            &admin,
+            nonce + 1,
+            &AdminActionV25::Eip8559Export(Eip8559ExportRequestV25 {
+                slot_id: 0,
+                freeze_for_handover: false,
+                transfer_id: None,
+            }),
+        )),
+        Err(TaError::PolicyViolation)
+    );
+    assert_eq!(eng.storage().raw_write_counter, writes_before_exp);
+
+    // 3. Disable validator -> non-freezing export now succeeds with source_init_id & source_device_pk,
+    //    and subsequent EIP-8559 import MUST NEVER auto-unlock!
+    nonce += 1;
+    eng.handle_admin_v25(&make_v5_admin_frame(
+        &admin,
+        nonce,
+        &AdminActionV25::DisableValidator(DisableValidatorV25 { slot_id: 0 }),
+    ))
+    .unwrap();
     nonce += 1;
     let exp = eng
         .handle_eip8559_export_v25(&make_v5_admin_frame(
@@ -163,14 +187,6 @@ fn eip8559_coalescing_anti_rollback_atomic_reject_no_auto_unlock_and_freeze_tomb
     assert_eq!(exp.highest_source_epoch, Some(3));
     assert_eq!(exp.highest_target_epoch, Some(7));
 
-    // 3. Disable validator then import EIP-8559: import MUST NEVER auto-unlock!
-    nonce += 1;
-    eng.handle_admin_v25(&make_v5_admin_frame(
-        &admin,
-        nonce,
-        &AdminActionV25::DisableValidator(DisableValidatorV25 { slot_id: 0 }),
-    ))
-    .unwrap();
     nonce += 1;
     eng.handle_eip8559_import_v25(&make_v5_admin_frame(
         &admin,

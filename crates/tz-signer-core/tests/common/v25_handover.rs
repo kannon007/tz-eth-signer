@@ -72,6 +72,7 @@ pub fn build_import_cmd(
     )
 }
 
+#[allow(dead_code)]
 pub fn export_to_import_req(
     exp: &Eip8559ExportResponseV25,
     target_slot_id: u8,
@@ -98,6 +99,7 @@ pub fn export_to_import_req(
     }
 }
 
+#[allow(dead_code)]
 pub fn assert_all_5_entrypoints_locked(
     eng: &mut SignerEngine<MemoryStorage, DeterministicTestRng, TestMonotonicClock>,
     admin: &SigningKey,

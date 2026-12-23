@@ -335,6 +335,7 @@ fn v25_cli_full_12_subcommand_closed_loop_with_live_nonce() {
             expected_source_device_pk: None,
             allow_unfrozen_merge: true,
             require_tombstone: false,
+            confirm_signer_stopped: false,
             auth: auth.clone(),
             transport: dummy_targs(),
         }),

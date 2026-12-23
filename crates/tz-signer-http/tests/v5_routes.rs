@@ -188,9 +188,9 @@ mod v25_unlocked_routes {
         V25ConsensusDuty, V5Mode,
     };
     use tz_signer_wire::pq_v25_ext::{
-        BootStateV25, Eip8559ExportRequestV25, Eip8559ExportResponseV25, Eip8559ImportRequestV25,
-        Eip8559ImportResponseV25, Eip8559IntervalV25, SignEip8483PopV25, SignV25Request,
-        SignV25Response, StatusResponseV25, ValidatorTargetV25,
+        BootStateV25, DisableValidatorV25, Eip8559ExportRequestV25, Eip8559ExportResponseV25,
+        Eip8559ImportRequestV25, Eip8559ImportResponseV25, Eip8559IntervalV25, SignEip8483PopV25,
+        SignV25Request, SignV25Response, StatusResponseV25, ValidatorTargetV25,
     };
     use tz_signer_wire::{encode_frame, Fork, ForkInfo};
 
@@ -389,7 +389,18 @@ mod v25_unlocked_routes {
         assert_eq!(st, StatusCode::OK);
         assert_eq!(decode_ta_result::<Eip8559ImportResponseV25>(&raw).unwrap().unwrap().slot_id, 0);
 
-        let exp_f = sign_v5_admin(&admin, 5, &AdminActionV25::Eip8559Export(Eip8559ExportRequestV25 {
+        let dis_f = sign_v5_admin(&admin, 5, &AdminActionV25::DisableValidator(DisableValidatorV25 { slot_id: 0 }));
+        let (st, raw) = mtls_request_h1(
+            admin_addr, Arc::clone(&admin_cli), Method::POST, "/api/v1/tz/v25/admin",
+            dis_f, "application/octet-stream",
+        ).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(
+            decode_ta_result::<AdminResponseV25>(&raw).unwrap(),
+            Ok(AdminResponseV25::ValidatorDisabled { slot_id: 0 }),
+        );
+
+        let exp_f = sign_v5_admin(&admin, 6, &AdminActionV25::Eip8559Export(Eip8559ExportRequestV25 {
             slot_id: 0, freeze_for_handover: false, transfer_id: None,
         }));
         let (st, raw) = mtls_request_h1(

@@ -228,6 +228,9 @@ pub struct V25ImportEip8559Args {
     /// Require a cryptographically verified frozen revocation tombstone (`req.require_verified_tombstone = true`).
     #[arg(long, default_value_t = false)]
     pub require_tombstone: bool,
+    /// Explicit operator confirmation that the signer is stopped before importing into an active unlocked slot.
+    #[arg(long, default_value_t = false)]
+    pub confirm_signer_stopped: bool,
     #[command(flatten)]
     pub auth: AdminAuthArgs,
     #[command(flatten)]

@@ -1,9 +1,14 @@
 #![cfg(all(feature = "experimental-suites", feature = "v25-dev-unlocked"))]
 
-//! Deterministic public-test-key generator for canonical Hoodi EIP-8559 Draft v6 vectors.
+//! Deterministic public-test-key generator for canonical Hoodi EIP-8559 Draft v6 vectors:
+//! - `earlier_unfrozen_v6.json` (Validator stopped-slot non-frozen export at leaf 2)
+//! - `frozen_handover_v6.json` (same Validator sole active slot frozen export at leaf 4)
+//! - `builder_stopped_v6.json` (Builder stopped-slot non-frozen export with empty block/att arrays)
 
 use ed25519_dalek::{Signer as _, SigningKey};
-use tz_admin_cli::eip8559_v6_json::build_eip8559_v6_document;
+use tz_admin_cli::eip8559_v6_json::{
+    build_eip8559_v6_document, build_eip8559_v6_document_for_role,
+};
 use tz_signer_core::crypto::admin_auth_v25::{
     compute_admin_signing_digest_v5, compute_init_id_v5_for_request,
 };
@@ -20,18 +25,27 @@ use tz_signer_wire::pq_v25::{
     Erc8517Role, GenerateValidatorRequestV25, V25ConsensusDuty, V5Mode,
 };
 use tz_signer_wire::pq_v25_ext::{
-    Eip8483PqDataV25, Eip8559ExportRequestV25, Eip8559ExportResponseV25, SignEip8483PopV25,
-    SignV25Request, ValidatorTargetV25,
+    DisableValidatorV25, Eip8483PqDataV25, Eip8559ExportRequestV25, Eip8559ExportResponseV25,
+    SignEip8483PopV25, SignV25Request, ValidatorTargetV25,
 };
 use tz_signer_wire::{
     encode_frame, AttestationData, Checkpoint, EpochLease, Fork, ForkInfo, NetworkClass,
-    NetworkPreset, PolicyConfig, PqConsensusMode, Root, Version,
+    NetworkPreset, PolicyConfig, PqConsensusMode, Root, Version, VoluntaryExit,
 };
 
 pub const HOODI_GVR_HEX: &str =
     "0x212f13fc4df078b6cb7db228f1c8307566dcecf900867401a92023d7ba99cb5f";
 pub const HOODI_CHAIN_ID: u64 = 560_048;
 pub const HOODI_GFV: Version = [0x10, 0x00, 0x09, 0x10];
+
+pub struct RealHoodiVectors {
+    pub earlier_json: String,
+    pub frozen_json: String,
+    pub builder_json: String,
+    pub seed: [u8; 32],
+    pub bls_sk: [u8; 32],
+    pub dev_pk: [u8; 32],
+}
 
 fn sign_admin_raw(
     admin: &SigningKey,
@@ -55,13 +69,17 @@ fn sign_admin_raw(
     .unwrap()
 }
 
-/// Deterministic public-test-key generator producing `(earlier_json, frozen_json, seed, bls_sk, dev_pk)`.
-pub fn build_real_hoodi_vectors() -> (String, String, [u8; 32], [u8; 32], [u8; 32]) {
-    let gvr = parse_hex_fixed::<32>(HOODI_GVR_HEX, "hoodi_gvr").unwrap();
-    let admin = SigningKey::from_bytes(&[0x41; 32]);
+fn init_hoodi_engine(
+    rng_seed: [u8; 32],
+    admin: &SigningKey,
+    gvr: Root,
+) -> (
+    SignerEngine<MemoryStorage, DeterministicTestRng, TestMonotonicClock>,
+    [u8; 32],
+) {
     let mut eng = SignerEngine::open(
         MemoryStorage::new(),
-        DeterministicTestRng::new([0x59; 32]),
+        DeterministicTestRng::new(rng_seed),
         TestMonotonicClock::new(100_000),
     )
     .unwrap();
@@ -104,10 +122,18 @@ pub fn build_real_hoodi_vectors() -> (String, String, [u8; 32], [u8; 32], [u8; 3
         xmss_sig: None,
     });
     let dev_pk = eng.handle_init_v25(&init).unwrap().device_attest_pk.unwrap();
+    (eng, dev_pk)
+}
 
+fn provision_slot0(
+    eng: &mut SignerEngine<MemoryStorage, DeterministicTestRng, TestMonotonicClock>,
+    admin: &SigningKey,
+    gvr: Root,
+    role: Erc8517Role,
+) {
     let AdminResponseV25::ValidatorGenerated(info) = eng
         .handle_admin_v25(&sign_admin_raw(
-            &admin,
+            admin,
             &gvr,
             HOODI_CHAIN_ID,
             NetworkClass::Testnet,
@@ -116,7 +142,7 @@ pub fn build_real_hoodi_vectors() -> (String, String, [u8; 32], [u8; 32], [u8; 3
                 slot_id: 0,
                 log_lifetime: 6,
                 mode: V5Mode::Orbit,
-                role: Erc8517Role::Validator,
+                role,
                 erc8517_account: Some(0),
             }),
         ))
@@ -126,19 +152,20 @@ pub fn build_real_hoodi_vectors() -> (String, String, [u8; 32], [u8; 32], [u8; 3
     };
     let pk = info.xmss_pk.clone().unwrap();
     let mut pq_bytes = pk.as_bytes().to_vec();
-    pq_bytes.extend_from_slice(&[0xD1; 40]);
+    if role == Erc8517Role::Validator {
+        pq_bytes.extend_from_slice(&[0xD1; 40]);
+    }
     let AdminResponseV25::Eip8483PopSigned { signature: pop_sig, .. } = eng
         .handle_admin_v25(&sign_admin_raw(
-            &admin,
+            admin,
             &gvr,
             HOODI_CHAIN_ID,
             NetworkClass::Testnet,
             2,
             &AdminActionV25::SignEip8483Pop(SignEip8483PopV25 {
                 slot_id: 0,
-                role: Erc8517Role::Validator,
-                pq_data: Eip8483PqDataV25::try_from_slice(Erc8517Role::Validator, &pq_bytes)
-                    .unwrap(),
+                role,
+                pq_data: Eip8483PqDataV25::try_from_slice(role, &pq_bytes).unwrap(),
                 pop_leaf: Some(0),
                 chain_id: HOODI_CHAIN_ID,
                 genesis_validators_root: gvr,
@@ -153,7 +180,7 @@ pub fn build_real_hoodi_vectors() -> (String, String, [u8; 32], [u8; 32], [u8; 3
         panic!("expected PoP")
     };
     eng.handle_admin_v25(&sign_admin_raw(
-        &admin,
+        admin,
         &gvr,
         HOODI_CHAIN_ID,
         NetworkClass::Testnet,
@@ -161,6 +188,14 @@ pub fn build_real_hoodi_vectors() -> (String, String, [u8; 32], [u8; 32], [u8; 3
         &AdminActionV25::RegisterValidator { validator: info, proof_of_possession: pop_sig },
     ))
     .unwrap();
+}
+
+/// Deterministic public-test-key generator producing Validator earlier/frozen and Builder vectors.
+pub fn build_real_hoodi_vectors() -> RealHoodiVectors {
+    let gvr = parse_hex_fixed::<32>(HOODI_GVR_HEX, "hoodi_gvr").unwrap();
+    let admin = SigningKey::from_bytes(&[0x41; 32]);
+    let (mut eng, dev_pk) = init_hoodi_engine([0x59; 32], &admin, gvr);
+    provision_slot0(&mut eng, &admin, gvr, Erc8517Role::Validator);
 
     let fk = ForkInfo {
         fork: Fork { previous_version: HOODI_GFV, current_version: HOODI_GFV, epoch: 0 },
@@ -189,13 +224,31 @@ pub fn build_real_hoodi_vectors() -> (String, String, [u8; 32], [u8; 32], [u8; 3
         upper_path: None,
     })
     .unwrap();
-    let earlier_resp: Eip8559ExportResponseV25 = eng
-        .handle_eip8559_export_v25(&sign_admin_raw(
+
+    // Clone MemoryStorage at leaf-2 state, explicitly disable slot 0, and export legally stopped!
+    let mut eng_earlier = SignerEngine::open(
+        eng.storage().clone(),
+        DeterministicTestRng::new([0x5B; 32]),
+        TestMonotonicClock::new(100_000),
+    )
+    .unwrap();
+    eng_earlier
+        .handle_admin_v25(&sign_admin_raw(
             &admin,
             &gvr,
             HOODI_CHAIN_ID,
             NetworkClass::Testnet,
             4,
+            &AdminActionV25::DisableValidator(DisableValidatorV25 { slot_id: 0 }),
+        ))
+        .unwrap();
+    let earlier_resp: Eip8559ExportResponseV25 = eng_earlier
+        .handle_eip8559_export_v25(&sign_admin_raw(
+            &admin,
+            &gvr,
+            HOODI_CHAIN_ID,
+            NetworkClass::Testnet,
+            5,
             &AdminActionV25::Eip8559Export(Eip8559ExportRequestV25 {
                 slot_id: 0,
                 freeze_for_handover: false,
@@ -204,7 +257,7 @@ pub fn build_real_hoodi_vectors() -> (String, String, [u8; 32], [u8; 32], [u8; 3
         ))
         .unwrap();
 
-    // Advance monotonic clock past 1 epoch (384s) before signing slot 64 & att (1 -> 2).
+    // Advance monotonic clock past 1 epoch (384s) before signing slot 64 & att (1 -> 2), then freeze.
     eng.clock().advance_ms(400_000);
     eng.handle_sign_v25(&SignV25Request {
         target: ValidatorTargetV25::Slot(0),
@@ -235,11 +288,55 @@ pub fn build_real_hoodi_vectors() -> (String, String, [u8; 32], [u8; 32], [u8; 3
             &gvr,
             HOODI_CHAIN_ID,
             NetworkClass::Testnet,
-            5,
+            4,
             &AdminActionV25::Eip8559Export(Eip8559ExportRequestV25 {
                 slot_id: 0,
                 freeze_for_handover: true,
                 transfer_id: Some([0x85; 32]),
+            }),
+        ))
+        .unwrap();
+
+    // Builder stopped-slot vector: PoP leaf 0 + 2 VoluntaryExit leaves (1, 2), empty blocks/atts.
+    let (mut eng_b, _) = init_hoodi_engine([0x5A; 32], &admin, gvr);
+    provision_slot0(&mut eng_b, &admin, gvr, Erc8517Role::Builder);
+    for (leaf, epoch) in [(1u32, 1u64), (2u32, 2u64)] {
+        if leaf > 1 {
+            eng_b.clock().advance_ms(400_000);
+        }
+        eng_b
+            .handle_sign_v25(&SignV25Request {
+                target: ValidatorTargetV25::Slot(0),
+                leaf_index: Some(leaf),
+                duty: V25ConsensusDuty::VoluntaryExit {
+                    fork_info: fk,
+                    voluntary_exit: VoluntaryExit { epoch, validator_index: 1 },
+                },
+                upper_path: None,
+            })
+            .unwrap();
+    }
+    eng_b
+        .handle_admin_v25(&sign_admin_raw(
+            &admin,
+            &gvr,
+            HOODI_CHAIN_ID,
+            NetworkClass::Testnet,
+            4,
+            &AdminActionV25::DisableValidator(DisableValidatorV25 { slot_id: 0 }),
+        ))
+        .unwrap();
+    let builder_resp: Eip8559ExportResponseV25 = eng_b
+        .handle_eip8559_export_v25(&sign_admin_raw(
+            &admin,
+            &gvr,
+            HOODI_CHAIN_ID,
+            NetworkClass::Testnet,
+            5,
+            &AdminActionV25::Eip8559Export(Eip8559ExportRequestV25 {
+                slot_id: 0,
+                freeze_for_handover: false,
+                transfer_id: None,
             }),
         ))
         .unwrap();
@@ -249,5 +346,15 @@ pub fn build_real_hoodi_vectors() -> (String, String, [u8; 32], [u8; 32], [u8; 3
         serde_json::to_string_pretty(&build_eip8559_v6_document(&earlier_resp)).unwrap() + "\n";
     let frozen_json =
         serde_json::to_string_pretty(&build_eip8559_v6_document(&frozen_resp)).unwrap() + "\n";
-    (earlier_json, frozen_json, vslot.xmss_seed.unwrap(), vslot.bls_sk.unwrap(), dev_pk)
+    let builder_doc =
+        build_eip8559_v6_document_for_role(&builder_resp, Erc8517Role::Builder).unwrap();
+    let builder_json = serde_json::to_string_pretty(&builder_doc).unwrap() + "\n";
+    RealHoodiVectors {
+        earlier_json,
+        frozen_json,
+        builder_json,
+        seed: vslot.xmss_seed.unwrap(),
+        bls_sk: vslot.bls_sk.unwrap(),
+        dev_pk,
+    }
 }
