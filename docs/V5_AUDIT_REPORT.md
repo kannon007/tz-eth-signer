@@ -1,6 +1,6 @@
 # V5 Clean-Slate 验收证据索引
 
-本文件记录 `v0.5.0-rc.2` 候选版本（在 `v0.5.0-rc.1` 基础上新增 `V5_DATA_VERSION = 6`、`DeviceAttestKey` 原子墓碑交接、`HandoverLocked` 5 入口拒签、独立 M-of-N `EmergencySkipAheadRecoverV25`、Round 2（7 P1 + 3 P2）与 Round 3（3 P1 + 1 P2，冻结代码提交 `172227f`）加固及规范 EIP-8559 Draft v6 JSON）已实证取得的证据与明确的物理/发布边界。G6 生产启用门控继续维持关闭（`tz_v5::production_pq_enabled() == false`）。
+本文件记录 `v0.5.0-rc.2` 候选版本（在 `v0.5.0-rc.1` 基础上新增 `V5_DATA_VERSION = 6`、`DeviceAttestKey` 原子墓碑交接、`HandoverLocked` 5 入口拒签、独立 M-of-N `EmergencySkipAheadRecoverV25`、Round 2（7 P1 + 3 P2）、Round 3（3 P1 + 1 P2）与 Round 4（`P1-2B` 进程级无 panic `stderr` 故障诊断通道 + `P2-1` `GITHUB_BASE_REF` 范围校验 + `P2-2` QEMU 管理员 XMSS 账本硬断言，冻结代码提交 `99157d9`）加固及规范 EIP-8559 Draft v6 JSON）已实证取得的证据与明确的物理/发布边界。G6 生产启用门控继续维持关闭（`tz_v5::production_pq_enabled() == false`）。
 
 ---
 
@@ -27,8 +27,8 @@
       ```
   - `bin/tz-qemu-harness`（`791,376` B）: SHA-256 `45c5a89b04ecf2d7f282456947efddce94c0286f8b8d4f75c8448cece2a2a16b`（`HARNESS_FEATURES=""` 默认 BLS-only，双次构建 100% 逐字节一致）
   - `bin/tz-signer-http`（`5,190,032` B）: SHA-256 `9e9c160a17cc2a562dab31bf6370a28d17ac78cecbc445d9a5a4de79f493de8c`（双次构建 100% 逐字节一致）
-  - `bin/tz-admin-cli`（`3,610,720` B）: SHA-256 `170d2b20f5d046cdb5a7a1dcef0b622936dc29de3cbe5ef10ea3571d04211df5`（双次构建 100% 逐字节一致）
-  - 完整默认构建日志对 `tz-v5|tz_v5|lean_xmss_v25|keccak256_v25|DeviceAttest|device_attest` 严格 **0 命中**，且全部 4 产物经 `strings` 与 `aarch64-linux-gnu-readelf -Ws` 核查均为 **0 命中**。所有隔离构建均在独立临时目录执行并在采集完整校验和后彻底删除，不触碰任何已有部署环境或持久化 RPMB 状态。
+  - `bin/tz-admin-cli`（`3,610,720` B）: SHA-256 `5cc1e09105091b9d5b13c0cd7ed99c6f8e24c7ebde04e1e63313d6afe95c2190`（双次构建 `154s` / `151s`，`0` 网络拉取，100% 逐字节一致）
+  - 完整默认构建日志对 `tz-v5|tz_v5|lean_xmss_v25|keccak256_v25|DeviceAttest|device_attest` 严格 **0 命中**，且全部 4 产物经 `strings` 与 `aarch64-linux-gnu-readelf -aW` 核查均为 **0 命中**。所有隔离构建均在独立临时目录执行并在采集完整校验和后彻底删除，不触碰任何已有部署环境或持久化 RPMB 状态。
 
 ---
 
@@ -46,27 +46,28 @@
 
 ## G3–G5 实机 QEMU ARMv8 OP-TEE Phase 1a..3e 隔离验收（PASS）
 
-在真实 QEMU ARMv8 + OP-TEE `4.11.0`（`CFG_RPMB_FS=y`、`CFG_REE_FS=n`、`/dev/tee0`）直接由仓内执行隔离 Phase 1a..3e + 双向 F4 全量验收（`verify_v5_p0_qemu.sh --isolated-rpmb <isolated-rpmb-file>`，耗时 `7m14s`，退出码 `0`，零临时源码副本拷贝、零 TA/core 后门）：
+在真实 QEMU ARMv8 + OP-TEE `4.11.0`（`CFG_RPMB_FS=y`、`CFG_REE_FS=n`、`/dev/tee0`）直接由仓内执行隔离 Phase 1a..3e + 双向 F4 全量验收（`verify_v5_p0_qemu.sh --isolated-rpmb <isolated-rpmb-file>`，耗时 `358s` / `5m58s`，退出码 `0`，零临时源码副本拷贝、零 TA/core 后门）：
 
 - **Phase 1a（V5 默认 BLS-only TA `TA_FEATURES=""`，`627,536 B` ELF）**：11/11 `CMD_*_V25` 全部返回 `InvalidFrame`，默认 BLS 签名健康（`write_counter=56`）。
 - **Phase 2a（实验锁定 TA `experimental-suites`，`631,632 B` ELF）**：11/11 `CMD_*_V25` + 4 个旧 PQ 入口全部返回 `InvalidScheme`，默认 BLS 签名健康。
-- **Phase 3a（F4 双向互斥，dev-unlocked TA `750,176 B` ELF 对 Phase 1a V4 RPMB `write_counter=56`）**：立即硬停 `MixedLegacyV4`，所有 init/admin/pubkeys/sign 均返回 `StorageError`。
-- **Phase 3b（纯净 V5 `B0` Boot 1）**：拒 V4 `CMD_INIT`（`InvalidScheme`）；分步 `BootSeal S1..S5`（`P1 -> P2 -> P3SwmPending -> P4BootSealBPending -> P5Sealed`）2-of-3 混合 PQ 治理（`b=6` 每消息唯一单调管理员 XMSS 叶号、`v25_admin_nonce=13`、`admin_xmss_last_leaves=[17, 18, null]`，叶号重放返回 `UnauthorizedAdmin`）；`b=17..31` 返回 `CapacityExceeded`；`ERC-8517` 路径冲突返回 `PolicyViolation`；4 槽并存（Slot 0 `b=6` `Mode::Orbit` + 80 B PoP `pop_leaf=3` + 原生 BLS+PQ 共存 + 拒 `u32::MAX`；Slot 1 `b=4` Builder + 40 B PoP + Builder 职责隔离拒签 `BlockProposal`/`Attestation` 返回 `PolicyViolation` 零烧叶并签发验真 `VoluntaryExit` + `RotatePolicyV25` + **实机 3 次 DPA 锁死 `dpa_strikes==3` / 第 4 次合法请求拒返 `ValidatorLockedDpa` -> M-of-N `ResetDpaLockout` -> 第 5 次合法 XMSS 签发验真 `"live_3strike_dpa_lockout_and_reset_recovery_verified": true`** + `DisableValidator` 墓碑；Slot 2 `b=4` `Mode::Fixed` + `VoluntaryExit`；Slot 3 `b=32` 流式仪式 subchunks `0..2` + 提前 promote 被拒）。
-- **Phase 3c（冷重启 1 -> Boot 2，`write_counter=517`）**：Slot 3 `b=32` 从 RPMB 续跑（`subchunks 3..=4 -> next_subchunk=5`）；Slot 1 墓碑与罚没重放持久保留；采集稳态 S-EL0 遥测；暴露 Board A `device_attest_pk_a`（`0x54e4...e028`）与 `import_x25519_pk_a`；实测 `CMD_EIP8559_IMPORT_V25`、活跃槽非冻结导出拒返 `PolicyViolation`、停用 Builder Slot 1 零水位导出、停用 Slot 0 非冻结导出、多活槽 `--freeze-for-handover` 拒返 `PolicyViolation` -> 停用 Slot 0 & 2 -> 单活槽 Slot 4 `--freeze-for-handover`（`AnchorV5.gen==0`、`ANCHOR_FLAG_REVOKED` 及 64B Ed25519 `DeviceAttest` 证明），冻结后立刻拒签（`StorageError`）。
-- **Phase 3d（冷重启 2 -> Boot 3 Revoked，`write_counter=738`）**：`boot_state="F3"`、`storage_fault="Some(RevokedTombstone)"`，PQ/BLS/管理永久拒签。
-- **Phase 3e（替代板 Board B 独立空盘 RPMB + 冷重启，`write_counter=274`）**：使用与 Board A 完全不相交的独立管理员 Ed25519 + leanXMSS 密钥集并执行跨板管理员 XMSS 叶号唯一性账本校验（`"cross_board_admin_leaf_uniqueness_verified": true`、`"verified_unique_admin_xmss_signatures": 79`）；生成独立 `device_attest_pk_b`（`0xd316...7329` `!= device_attest_pk_a`）；`ImportValidatorV25` 启动即处于 `HandoverLocked` 并拒签；拒收未冻结包与篡改包；Board A 合法墓碑解锁 Slot 0（`UnlockedByTombstone`），拒签旧叶 `[1, 2]` 并成功签发验真叶 `3`；Slot 1 拒空跳过区间，通过 `[0, 7]` `EmergencySkipAheadRecoverV25` 解锁（`UnlockedByEmergencySkip`），拒签叶 `7` 并成功签发验真叶 `8`；Board B 冷重启后持久保持 `P5Sealed`、`UnlockedByTombstone`（拒 `[2, 3]`、签 `4`）与 `UnlockedByEmergencySkip`（拒 `[7, 8]`、签 `9`）。
+- **Phase 3a（F4 双向互斥，dev-unlocked TA `750,176 B` ELF 对 Phase 1a V4 RPMB `write_counter=56`）**：立即硬停 `MixedLegacyV4`，所有 init/admin/pubkeys/sign 均返回 `StorageError`；P2-2 致命管理员 XMSS 账本断言 `v5-f4-refuse-v4-disk`：**`4/4`**。
+- **Phase 3b（纯净 V5 `B0` Boot 1）**：拒 V4 `CMD_INIT`（`InvalidScheme`）；分步 `BootSeal S1..S5`（`P1 -> P2 -> P3SwmPending -> P4BootSealBPending -> P5Sealed`）2-of-3 混合 PQ 治理（`b=6` 每消息唯一单调管理员 XMSS 叶号、`v25_admin_nonce=13`、`admin_xmss_last_leaves=[17, 18, null]`，叶号重放返回 `UnauthorizedAdmin`；P2-2 致命账本断言 `v5-boot1`：**`39/39`**）；`b=17..31` 返回 `CapacityExceeded`；`ERC-8517` 路径冲突返回 `PolicyViolation`；4 槽并存（Slot 0 `b=6` `Mode::Orbit` + 80 B PoP `pop_leaf=3` + 原生 BLS+PQ 共存 + 拒 `u32::MAX`；Slot 1 `b=4` Builder + 40 B PoP + Builder 职责隔离拒签 `BlockProposal`/`Attestation` 返回 `PolicyViolation` 零烧叶并签发验真 `VoluntaryExit` + `RotatePolicyV25` + **实机 3 次 DPA 锁死 `dpa_strikes==3` / 第 4 次合法请求拒返 `ValidatorLockedDpa` -> M-of-N `ResetDpaLockout` -> 第 5 次合法 XMSS 签发验真 `"live_3strike_dpa_lockout_and_reset_recovery_verified": true`** + `DisableValidator` 墓碑；Slot 2 `b=4` `Mode::Fixed` + `VoluntaryExit`；Slot 3 `b=32` 流式仪式 subchunks `0..2` + 提前 promote 被拒）。
+- **Phase 3c（冷重启 1 -> Boot 2，`write_counter: 0 -> 517`）**：Slot 3 `b=32` 从 RPMB 续跑（`subchunks 3..=4 -> next_subchunk=5`）；Slot 1 墓碑与罚没重放持久保留；采集稳态 S-EL0 遥测；暴露 Board A `device_attest_pk_a`（`0xbc5364d9...1853`）与 `import_x25519_pk_a`；实测 `CMD_EIP8559_IMPORT_V25`、活跃槽非冻结导出拒返 `PolicyViolation`、停用 Builder Slot 1 零水位导出、停用 Slot 0 非冻结导出、多活槽 `--freeze-for-handover` 拒返 `PolicyViolation` -> 停用 Slot 0 & 2 -> 单活槽 Slot 4 `--freeze-for-handover`（`AnchorV5.gen==0`、`ANCHOR_FLAG_REVOKED` 及 64B Ed25519 `DeviceAttest` 证明），冻结后立刻拒签（`StorageError`；P2-2 致命账本断言 `v5-boot2`：**`59/59`**）。
+- **Phase 3d（冷重启 2 -> Boot 3 Revoked，`write_counter: 517 -> 738`）**：`boot_state="F3"`、`storage_fault="Some(RevokedTombstone)"`，PQ/BLS/管理永久拒签；P2-2 致命账本断言 `v5-boot3-revoked`：**`61/61`**。
+- **Phase 3e（替代板 Board B 独立空盘 RPMB + 冷重启，`write_counter: 0 -> 274`，冷重启后 `315`）**：使用与 Board A 完全不相交的独立管理员 Ed25519 + leanXMSS 密钥集并执行 P2-2 致命跨板管理员 XMSS 叶号唯一性账本断言（`"cross_board_admin_leaf_uniqueness_verified": true`，`v5-boot4-handover`：**`79/79`**，`v5-boot4-handover-reboot`：**`79/79`**）；生成独立 `device_attest_pk_b`（`0x1fffc386...941c` `!= device_attest_pk_a`）；`ImportValidatorV25` 启动即处于 `HandoverLocked` 并拒签；拒收未冻结包与篡改包；Board A 合法墓碑解锁 Slot 0（`UnlockedByTombstone`），拒签旧叶 `[1, 2]` 并成功签发验真叶 `3`；Slot 1 拒空跳过区间，通过 `[0, 7]` `EmergencySkipAheadRecoverV25` 解锁（`UnlockedByEmergencySkip`），拒签叶 `7` 并成功签发验真叶 `8`；Board B 冷重启后持久保持 `P5Sealed`、`UnlockedByTombstone`（拒 `[2, 3]`、签 `4`）与 `UnlockedByEmergencySkip`（拒 `[7, 8]`、签 `9`）。
 - **Phase 1b & 2b（反向 F4 拒开）**：默认 TA 与实验锁定 TA 面对 V5 生产态 RPMB（`write_counter=517`）均在会话打开阶段返回 `TEE_ERROR_STORAGE_NOT_AVAILABLE`（`0xF0100003`）。
 
-### 诚实的物理边界说明
+### 诚实的物理与测试层边界说明
 
-在 QEMU TCG 软件模拟中跑完 `b = 32` 全树 `16,777,216` 个 subchunk（`2^32` 个 WOTS+C 叶）需要数天，且 TA/core 刻意保留**零 dev/test 后门**（无种子导出、无仪式快进）。QEMU 现场实证覆盖 `b = 32` 流式 subchunk `0..=4` + 冷重启续跑 + 提前 promote 拒签 + Slot 1 实机 3-strike DPA 锁死与 `ResetDpaLockout` 恢复；而 `b = 32` chunk-4095 尾部自动终结 -> `PromoteProductionCeremony` 种子清零与断电幂等 -> 22 节点 `upper_path` 签名 -> `u32::MAX` 末叶签名，均在 `tz-signer-core`（`v25_ceremony_signing`、`v25_p0_security`）、`tz-signer-http`（`v25_witness_e2e`）和 `tz-admin-cli`（`v25_hybrid_and_dpa`）中对完全相同的 `SignerEngine`/HTTP/CLI 代码完成零 Mock 验证。
+- **`b = 32` 全树仪式物理边界**：在 QEMU TCG 软件模拟中跑完 `b = 32` 全树 `16,777,216` 个 subchunk（`2^32` 个 WOTS+C 叶）需要数天，且 TA/core 刻意保留**零 dev/test 后门**（无种子导出、无仪式快进）。QEMU 现场实证覆盖 `b = 32` 流式 subchunk `0..=4` + 冷重启续跑 + 提前 promote 拒签 + Slot 1 实机 3-strike DPA 锁死与 `ResetDpaLockout` 恢复；而 `b = 32` chunk-4095 尾部自动终结 -> `PromoteProductionCeremony` 种子清零与断电幂等 -> 22 节点 `upper_path` 签名 -> `u32::MAX` 末叶签名，均在 `tz-signer-core`（`v25_ceremony_signing`、`v25_p0_security`）、`tz-signer-http`（`v25_witness_e2e`）和 `tz-admin-cli`（`v25_hybrid_and_dpa`）中对完全相同的 `SignerEngine`/HTTP/CLI 代码完成零 Mock 验证。
+- **宿主测试 vs 真实 OS 子进程测试 vs 实机 QEMU 边界**：`v25_round3_cli` 在宿主内存层验证空板默认参数交接与紧急恢复（`tz-admin-cli` -> `SignerEngine` + `MemoryStorage`）；`v25_round4_cli_proc` 在 Windows 与 Ubuntu 真实 OS 子进程层通过关闭 `std::io::pipe()` `stderr` 端验证无 panic 退出码 `3` + 低敏 `stdout`/`TZ_ADMIN_CLI_DIAG_LOG` 回退；真实 ARMv8 OP-TEE `4.11.0` + 硬件 eMMC RPMB 端到端行为由隔离 QEMU 验收套件（`optee/scripts/verify_v5_p0_qemu.sh` Phase `1a..3e` + 双向 F4）实证。
 
 ---
 
 ## G6 发布门控与安全卫生
 
 - **G6 保持关闭**：在目标以太坊共识网络冻结分叉表、EIP-8483 合约字节码、`leanXMSS` 参数套件及物理硬件实机/耐久复核前，`tz_v5::production_pq_enabled()` 保持 `false`，默认生产 TA 保持 `TA_FEATURES=""`（纯 BLS）。
-- **代码卫生与零明文凭据**：全部 `219` 个 `.rs` 文件 `<= 450` 行（最大 `448` 行），`src/` 零 `allow(dead_code)`，全仓零 `#[ignore]`，宿主全量测试 `195` 通过 / `0` 失败，`crates/tz-admin-cli/src/cli.rs` 零明文密钥 CLI 参数（全部替换为 `Zeroizing` `0600` `--*-file`/`--*-stdin`），`crates/tz-admin-cli/src/**` 零 `unwrap_or(1)` 退避，`codec.rs`/`bounded.rs` 全有界防 OOM 反序列化，提交范围 `git diff --check`（含 P2-1 `4/4` 临时仓回归测试）退出码 `0`，`17` 篇仓库文档 `44` 条站内链接 `0` 断链；仓库自包含的便携式 CI 零密钥/零个人路径扫描器（`.github/workflows/v5-ci.yml`）在全部 `299` 个已跟踪文件上报告 **`0` 未豁免命中**（`4/4` 哈希锚定 ERC-2335 豁免全部校验通过）；外部正则密钥扫描器（`external regex secret scanner`）在 `4d4047d..HEAD` 变更文件中报告 **`0` 命中**，全仓扫描仅对下表 4 处公开 ERC-2335 基线条目产生已知误报并已正式登记豁免。详细逐项报告见 [`audit/v5_validation_report.md`](../audit/v5_validation_report.md) 与 [`audit/v5_gap_report.md`](../audit/v5_gap_report.md)。
+- **代码卫生与零明文凭据**：全部 `221` 个 `.rs` 文件 `<= 450` 行（最大 `448` 行），`src/` 零 `allow(dead_code)`，全仓零 `#[ignore]`，宿主全量测试 `209` 通过 / `0` 失败（含 `v25_round4_cli_proc` 真实 OS 子进程断 `stderr` 测试 `4 + 5 + 5`），`crates/tz-admin-cli/src/cli.rs` 零明文密钥 CLI 参数（全部替换为 `Zeroizing` `0600` `--*-file`/`--*-stdin`），`crates/tz-admin-cli/src/**` 零 `unwrap_or(1)` 退避，`codec.rs`/`bounded.rs` 全有界防 OOM 反序列化，提交范围 `git diff --check`（含 P2-1 `5/5` 临时仓回归测试，覆盖无 `-BaseRefOverride` 实跑 honoring `GITHUB_BASE_REF`）退出码 `0`，`17` 篇仓库文档 `44` 条站内链接 `0` 断链；仓库自包含的便携式 CI 零密钥/零个人路径扫描器（`.github/workflows/v5-ci.yml`）在全部 `301` 个已跟踪文件上报告 **`0` 未豁免命中**（`4/4` 哈希锚定 ERC-2335 豁免全部校验通过）；外部正则密钥扫描器（`external regex secret scanner`）在 `4d4047d..HEAD` 变更文件中报告 **`0` 命中**，全仓扫描仅对下表 4 处公开 ERC-2335 基线条目产生已知误报并已正式登记豁免。详细逐项报告见 [`audit/v5_validation_report.md`](../audit/v5_validation_report.md) 与 [`audit/v5_gap_report.md`](../audit/v5_gap_report.md)。
 
 ### 外部正则密钥扫描器误报正式豁免表（External Regex Secret Scanner False-Positive Waiver Table）
 
