@@ -54,6 +54,7 @@ pub fn make_v5_init_request(admin: &SigningKey) -> ([u8; 32], InitRequestV25) {
         stage: InitStageV25::FullBootstrap,
         expected_init_id: None,
         admin_signatures: Vec::new(),
+        pq_psk: None,
     };
     let init_id = compute_init_id_v5_for_request(&req).unwrap();
     req.admin_signatures.push(AdminSignatureV25 {

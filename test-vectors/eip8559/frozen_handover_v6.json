@@ -1,0 +1,41 @@
+{
+  "metadata": {
+    "interchange_format_version": "6",
+    "genesis_validators_root": "0x212f13fc4df078b6cb7db228f1c8307566dcecf900867401a92023d7ba99cb5f"
+  },
+  "data": [
+    {
+      "pubkey": "0x889f69abb1bc70cc4c57231d03bbdc473d2e58237d10929a1a17fb3e13af1e407dd4844ebd146c06",
+      "used_leaf_ranges": [
+        {
+          "first": "0",
+          "last": "4"
+        }
+      ],
+      "signed_blocks": [
+        {
+          "slot": "64"
+        }
+      ],
+      "signed_attestations": [
+        {
+          "source_epoch": "1",
+          "target_epoch": "2"
+        }
+      ],
+      "tz_handover": {
+        "attest_schema_version": 1,
+        "slot_id": 0,
+        "mode": "orbit",
+        "frozen": true,
+        "source_init_id": "0xf597715c94f799fe3d9bb3e5b09b6c50d5b7a7a058acd24c968f96476975d3be",
+        "source_device_pk": "0xfeefe9c682fd9275243c5095b0d1bba4e43512cd605c782f664cd6837205ed07",
+        "source_anchor_gen": "10",
+        "source_manifest_hash": "0x9a124c212228826658e8e659a85276876283f70b50850b7820f65a33921d89a0",
+        "transfer_id": "0x8585858585858585858585858585858585858585858585858585858585858585",
+        "revocation_receipt": "0x545a414e0000000000000000f7b7dafd032bb1a7684b7db4616ed2624be3b5bd987ffc7b091718e9bc54e27401000000",
+        "handover_attestation_sig": "0x3df1d30db6c19088adda98a41fab1eb6920212ea065bb98d0e90f4103efba880f87b2cb22595e0e2233416782bf06605bf08b8267d02579ca916831e99330702"
+      }
+    }
+  ]
+}

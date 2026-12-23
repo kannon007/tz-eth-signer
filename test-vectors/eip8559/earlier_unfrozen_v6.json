@@ -1,0 +1,36 @@
+{
+  "metadata": {
+    "interchange_format_version": "6",
+    "genesis_validators_root": "0x212f13fc4df078b6cb7db228f1c8307566dcecf900867401a92023d7ba99cb5f"
+  },
+  "data": [
+    {
+      "pubkey": "0x889f69abb1bc70cc4c57231d03bbdc473d2e58237d10929a1a17fb3e13af1e407dd4844ebd146c06",
+      "used_leaf_ranges": [
+        {
+          "first": "0",
+          "last": "2"
+        }
+      ],
+      "signed_blocks": [
+        {
+          "slot": "32"
+        }
+      ],
+      "signed_attestations": [
+        {
+          "source_epoch": "0",
+          "target_epoch": "1"
+        }
+      ],
+      "tz_handover": {
+        "attest_schema_version": 1,
+        "slot_id": 0,
+        "mode": "orbit",
+        "frozen": false,
+        "source_init_id": "0xf597715c94f799fe3d9bb3e5b09b6c50d5b7a7a058acd24c968f96476975d3be",
+        "source_device_pk": "0xfeefe9c682fd9275243c5095b0d1bba4e43512cd605c782f664cd6837205ed07"
+      }
+    }
+  ]
+}

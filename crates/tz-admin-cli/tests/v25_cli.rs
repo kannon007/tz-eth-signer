@@ -79,6 +79,8 @@ fn make_init_args(
         genesis_time: None,
         stage: stage.into(),
         expected_init_id,
+        pq_psk_file: None,
+        pq_psk_stdin: false,
         auth: AdminAuthArgs { signers, nonce: None },
         transport: dummy_targs(),
     }
@@ -312,15 +314,17 @@ fn v25_cli_full_12_subcommand_closed_loop_with_live_nonce() {
         Some(&tr),
     )
     .unwrap();
-    assert_eq!(exp1["format_version"], 6);
+    assert_eq!(exp1["interchange_format_version"], "6");
     assert_eq!(exp1["frozen"], false);
     assert!(exp1["revocation_receipt"].is_null());
     assert_eq!(exp1["v25_admin_nonce"], 9);
 
-    // Add extra closed interval [1, 3] and import into tombstoned slot 1 -> MUST NOT auto-unlock!
+    // Add extra closed interval [0, 3] in canonical EIP-8559 Draft v6 JSON and import into tombstoned slot 1 -> MUST NOT auto-unlock!
     let mut doc: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&h1_path).unwrap()).unwrap();
-    doc["closed_intervals"] = serde_json::json!([{"first": 0, "last": 3}]);
+    assert_eq!(doc["metadata"]["interchange_format_version"], "6");
+    assert!(doc.get("closed_intervals").is_none());
+    doc["data"][0]["used_leaf_ranges"] = serde_json::json!([{"first": "0", "last": "3"}]);
     fs::write(&h1_path, serde_json::to_string_pretty(&doc).unwrap()).unwrap();
 
     let imp1 = execute(
@@ -328,6 +332,9 @@ fn v25_cli_full_12_subcommand_closed_loop_with_live_nonce() {
             file: h1_path,
             slot_id: None,
             transfer_id: None,
+            expected_source_device_pk: None,
+            allow_unfrozen_merge: true,
+            require_tombstone: false,
             auth: auth.clone(),
             transport: dummy_targs(),
         }),

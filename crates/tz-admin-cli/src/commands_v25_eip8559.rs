@@ -1,48 +1,26 @@
-//! V5 EIP-8559 JSON v6 handover subcommand handlers:
-//! `v25-export-eip8559` (with optional `--freeze-for-handover` revocation tombstone) and
-//! `v25-import-eip8559` (monotonic union anti-rollback, preserving tombstoned/DPA locks).
+//! V5 EIP-8559 Draft v6 JSON handover subcommand handlers:
+//! `v25-export-eip8559` (with optional `--freeze-for-handover` revocation tombstone + DeviceAttest)
+//! and `v25-import-eip8559` (canonical `{metadata, data[]}` parser, tombstone verification flags).
 
 use std::fs;
 
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tz_signer_http::api_types::encode_hex_0x;
 use tz_signer_http::transport::{decode_ta_result, TeeTransport};
-use tz_signer_wire::pq_v25::{
-    AdminActionV25, LeanXmssV25PublicKey, V25_PUBLIC_KEY_LEN, V5_ANCHOR_LEN,
-};
+use tz_signer_wire::pq_v25::{AdminActionV25, LeanXmssV25PublicKey, V25_PUBLIC_KEY_LEN};
 use tz_signer_wire::pq_v25_ext::{
     Eip8559ExportRequestV25, Eip8559ExportResponseV25, Eip8559ImportRequestV25,
-    Eip8559ImportResponseV25, Eip8559IntervalV25,
+    Eip8559ImportResponseV25,
 };
 use tz_signer_wire::{CMD_EIP8559_EXPORT_V25, CMD_EIP8559_IMPORT_V25};
 
 use crate::ceremony::{parse_hex_fixed, random_bytes_32};
 use crate::cli_v25::{V25ExportEip8559Args, V25ImportEip8559Args};
 use crate::client::write_private_file_atomic;
-use crate::commands_v25::{build_v25_admin_frame, fetch_v25_status, format_v5_mode};
-
-pub const EIP8559_JSON_VERSION: u8 = 6;
-
-/// Canonical EIP-8559 JSON v6 handover file written by `v25-export-eip8559` and consumed by
-/// `v25-import-eip8559`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Eip8559HandoverFileV6 {
-    pub format_version: u8,
-    pub slot_id: u8,
-    pub genesis_validators_root: String,
-    pub xmss_pk: String,
-    pub mode: String,
-    pub closed_intervals: Vec<Eip8559IntervalV25>,
-    pub highest_block_slot: Option<u64>,
-    pub highest_source_epoch: Option<u64>,
-    pub highest_target_epoch: Option<u64>,
-    pub frozen: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub transfer_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub revocation_receipt: Option<String>,
-}
+use crate::commands_v25::{build_v25_admin_frame, fetch_v25_status};
+use crate::eip8559_v6_json::{
+    build_eip8559_v6_document, parse_eip8559_v6_json, resolve_eip8559_target,
+};
 
 pub(crate) fn run_v25_export_eip8559(
     tr: &dyn TeeTransport,
@@ -67,35 +45,30 @@ pub(crate) fn run_v25_export_eip8559(
         .map_err(|e| e.to_string())?
         .map_err(|e| format!("CMD_EIP8559_EXPORT_V25 failed: {e:?}"))?;
 
-    let file_doc = Eip8559HandoverFileV6 {
-        format_version: resp.format_version,
-        slot_id: resp.slot_id,
-        genesis_validators_root: encode_hex_0x(&resp.genesis_validators_root),
-        xmss_pk: encode_hex_0x(resp.xmss_pk.as_bytes()),
-        mode: format_v5_mode(resp.mode).to_string(),
-        closed_intervals: resp.closed_intervals,
-        highest_block_slot: resp.highest_block_slot,
-        highest_source_epoch: resp.highest_source_epoch,
-        highest_target_epoch: resp.highest_target_epoch,
-        frozen: resp.frozen,
-        transfer_id: transfer_id.map(|t| encode_hex_0x(&t)),
-        revocation_receipt: resp.revocation_receipt.map(|r| encode_hex_0x(&r)),
-    };
-
+    let doc = build_eip8559_v6_document(&resp);
     let serialized =
-        serde_json::to_string_pretty(&file_doc).map_err(|e| format!("serialize EIP-8559: {e}"))?;
+        serde_json::to_string_pretty(&doc).map_err(|e| format!("serialize EIP-8559 v6: {e}"))?;
     if let Some(ref out_path) = args.out {
         write_private_file_atomic(out_path, serialized.as_bytes())?;
     }
 
-    let mut val = serde_json::to_value(&file_doc).map_err(|e| e.to_string())?;
-    if let Some(obj) = val.as_object_mut() {
-        obj.insert("v25_admin_nonce".into(), json!(nonce));
-        if let Some(ref p) = args.out {
-            obj.insert("out_file".into(), json!(p.display().to_string()));
-        }
-    }
-    Ok(val)
+    Ok(json!({
+        "interchange_format_version": doc.metadata.interchange_format_version,
+        "genesis_validators_root": doc.metadata.genesis_validators_root,
+        "slot_id": resp.slot_id,
+        "pubkey": encode_hex_0x(resp.xmss_pk.as_bytes()),
+        "used_leaf_ranges_count": resp.closed_intervals.len(),
+        "frozen": resp.frozen,
+        "source_init_id": encode_hex_0x(&resp.source_init_id),
+        "source_device_pk": encode_hex_0x(&resp.source_device_pk),
+        "source_anchor_gen": resp.source_anchor_gen.map(|g| g.to_string()),
+        "source_manifest_hash": resp.source_manifest_hash.map(|h| encode_hex_0x(&h)),
+        "transfer_id": resp.transfer_id.map(|t| encode_hex_0x(&t)),
+        "revocation_receipt": resp.revocation_receipt.map(|r| encode_hex_0x(&r)),
+        "handover_attestation_sig": resp.handover_attestation_sig.map(|s| encode_hex_0x(&s)),
+        "out_file": args.out.as_ref().map(|p| p.display().to_string()),
+        "v25_admin_nonce": nonce,
+    }))
 }
 
 pub(crate) fn run_v25_import_eip8559(
@@ -104,40 +77,104 @@ pub(crate) fn run_v25_import_eip8559(
 ) -> Result<Value, String> {
     let raw_json = fs::read_to_string(&args.file)
         .map_err(|e| format!("read EIP-8559 file '{}': {e}", args.file.display()))?;
-    let doc: Eip8559HandoverFileV6 = serde_json::from_str(&raw_json)
-        .map_err(|e| format!("parse EIP-8559 JSON '{}': {e}", args.file.display()))?;
-    if doc.format_version != EIP8559_JSON_VERSION {
-        return Err(format!(
-            "unsupported EIP-8559 format_version {} (expected {EIP8559_JSON_VERSION})",
-            doc.format_version
-        ));
+    let parsed = parse_eip8559_v6_json(&raw_json)?;
+    let pre_status = fetch_v25_status(tr)?;
+
+    let mut known_slots: Vec<(u8, [u8; V25_PUBLIC_KEY_LEN])> = Vec::new();
+    for s in &pre_status.slots {
+        if let Some(ref pk) = s.xmss_pk {
+            if let Ok(arr) = pk.try_to_array() {
+                known_slots.push((s.slot_id, arr));
+            }
+        }
     }
 
-    let slot_id = args.slot_id.unwrap_or(doc.slot_id);
-    let genesis_validators_root =
-        parse_hex_fixed::<32>(&doc.genesis_validators_root, "genesis_validators_root")?;
-    let xmss_pk_bytes = parse_hex_fixed::<V25_PUBLIC_KEY_LEN>(&doc.xmss_pk, "xmss_pk")?;
-    let source_revocation_receipt = doc
-        .revocation_receipt
-        .as_deref()
-        .map(|s| parse_hex_fixed::<V5_ANCHOR_LEN>(s, "revocation_receipt"))
-        .transpose()?;
-    let transfer_id = match args.transfer_id.as_deref().or(doc.transfer_id.as_deref()) {
-        Some(s) => parse_hex_fixed::<32>(s, "transfer_id")?,
-        None => *random_bytes_32()?,
+    let resolved = resolve_eip8559_target(&parsed, args.slot_id, &known_slots)?;
+    let frozen = resolved.tz_handover.as_ref().is_some_and(|h| h.frozen);
+
+    if let Some(ref exp_hex) = args.expected_source_device_pk {
+        let exp_pk = parse_hex_fixed::<32>(exp_hex, "expected-source-device-pk")?;
+        let actual_pk = resolved
+            .tz_handover
+            .as_ref()
+            .map(|h| h.source_device_pk)
+            .ok_or_else(|| {
+                "file has no tz_handover.source_device_pk matching --expected-source-device-pk"
+                    .to_string()
+            })?;
+        if actual_pk != exp_pk {
+            return Err(format!(
+                "source_device_pk mismatch: file has {}, expected {}",
+                encode_hex_0x(&actual_pk),
+                encode_hex_0x(&exp_pk)
+            ));
+        }
+    }
+
+    if !frozen {
+        if args.require_tombstone {
+            return Err(
+                "--require-tombstone requires a frozen EIP-8559 handover file with revocation proof"
+                    .into(),
+            );
+        }
+        if !args.allow_unfrozen_merge {
+            return Err(
+                "refusing to import unfrozen EIP-8559 file without --allow-unfrozen-merge (frozen tombstone required for handover)"
+                    .into(),
+            );
+        }
+    }
+
+    let (
+        source_init_id,
+        source_anchor_gen,
+        source_manifest_hash,
+        source_device_pk,
+        source_revocation_receipt,
+        handover_attestation_sig,
+        file_transfer_id,
+    ) = if frozen {
+        let h = resolved.tz_handover.as_ref().unwrap();
+        (
+            Some(h.source_init_id),
+            h.source_anchor_gen,
+            h.source_manifest_hash,
+            Some(h.source_device_pk),
+            h.revocation_receipt,
+            h.handover_attestation_sig,
+            h.transfer_id,
+        )
+    } else {
+        (None, None, None, None, None, None, None)
+    };
+
+    let transfer_id = match args.transfer_id.as_deref() {
+        Some(s) => parse_hex_fixed::<32>(s, "transfer-id")?,
+        None => match file_transfer_id {
+            Some(tid) => tid,
+            None => *random_bytes_32()?,
+        },
     };
 
     let req = Eip8559ImportRequestV25 {
-        format_version: doc.format_version,
-        slot_id,
-        genesis_validators_root,
-        xmss_pk: LeanXmssV25PublicKey::from_bytes(xmss_pk_bytes),
-        closed_intervals: doc.closed_intervals,
-        highest_block_slot: doc.highest_block_slot,
-        highest_source_epoch: doc.highest_source_epoch,
-        highest_target_epoch: doc.highest_target_epoch,
+        format_version: 6,
+        slot_id: resolved.slot_id,
+        genesis_validators_root: resolved.genesis_validators_root,
+        xmss_pk: LeanXmssV25PublicKey::from_bytes(resolved.pubkey),
+        closed_intervals: resolved.intervals,
+        highest_block_slot: resolved.highest_block_slot,
+        highest_source_epoch: resolved.highest_source_epoch,
+        highest_target_epoch: resolved.highest_target_epoch,
         source_revocation_receipt,
         transfer_id,
+        frozen,
+        source_init_id,
+        source_anchor_gen,
+        source_manifest_hash,
+        source_device_pk,
+        handover_attestation_sig,
+        require_verified_tombstone: args.require_tombstone,
     };
 
     let action = AdminActionV25::Eip8559Import(req);
@@ -156,6 +193,9 @@ pub(crate) fn run_v25_import_eip8559(
         "slot_id": resp.slot_id,
         "merged_interval_count": resp.merged_interval_count,
         "manifest_gen": resp.manifest_gen,
+        "unlocked_handover_lock": resp.unlocked_handover_lock,
+        "verified_tombstone": resp.verified_tombstone,
+        "handover_state": slot_summary.map(|s| format!("{:?}", s.handover_state)),
         "tombstoned": slot_summary.map(|s| s.tombstoned),
         "dpa_strikes": slot_summary.map(|s| s.dpa_strikes),
         "v25_admin_nonce": nonce,

@@ -168,7 +168,8 @@ pub const fn ta_error_http_status(err: TaError) -> u16 {
         TaError::UnknownValidator => 404,
         TaError::SlashingViolation | TaError::LeafReuseViolation | TaError::VrfReplayViolation => 412,
         TaError::PolicyViolation | TaError::LeaseViolation | TaError::BurstRateExceeded
-        | TaError::ValidatorDisabled | TaError::ValidatorLockedDpa | TaError::UnauthorizedAdmin => 403,
+        | TaError::ValidatorDisabled | TaError::ValidatorLockedDpa
+        | TaError::ValidatorHandoverLocked | TaError::UnauthorizedAdmin => 403,
         TaError::InvalidFrame | TaError::InvalidWitness
         | TaError::InvalidScheme | TaError::InvalidAdminNonce | TaError::BatchLimitExceeded => 400,
         TaError::ValidatorPendingRoot | TaError::NotInitialized => 503,

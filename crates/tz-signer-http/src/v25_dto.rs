@@ -12,6 +12,7 @@ use tz_signer_wire::pq_v25_ext::{
     BootStateV25, SignV25Response, StatusResponseV25, StorageFaultV25, TaTelemetryV25,
     ValidatorSlotSummaryV25,
 };
+use tz_signer_wire::pq_v25_handover::SlotHandoverStateV25;
 use tz_signer_wire::{ForkInfo, Root};
 
 use crate::api_types::{encode_hex_0x, eth_serde, parse_hex_fixed, ApiParseError};
@@ -74,6 +75,17 @@ pub struct V25ValidatorSlotSummaryDto {
     pub tombstoned: bool,
     pub dpa_strikes: u8,
     pub next_leaf: u64,
+    pub handover_state: String,
+    pub expected_source_device_pk: Option<String>,
+}
+
+fn handover_state_name(s: SlotHandoverStateV25) -> &'static str {
+    match s {
+        SlotHandoverStateV25::NativeFresh => "NativeFresh",
+        SlotHandoverStateV25::HandoverLocked => "HandoverLocked",
+        SlotHandoverStateV25::UnlockedByTombstone => "UnlockedByTombstone",
+        SlotHandoverStateV25::UnlockedByEmergencySkip => "UnlockedByEmergencySkip",
+    }
 }
 
 impl From<ValidatorSlotSummaryV25> for V25ValidatorSlotSummaryDto {
@@ -94,6 +106,8 @@ impl From<ValidatorSlotSummaryV25> for V25ValidatorSlotSummaryDto {
             tombstoned: s.tombstoned,
             dpa_strikes: s.dpa_strikes,
             next_leaf: s.next_leaf,
+            handover_state: handover_state_name(s.handover_state).into(),
+            expected_source_device_pk: s.expected_source_device_pk.map(|pk| encode_hex_0x(&pk)),
         }
     }
 }
@@ -110,6 +124,9 @@ pub struct V25StatusResponseDto {
     pub slots: Vec<V25ValidatorSlotSummaryDto>,
     pub active_ceremony: Option<V25CeremonyStatusDto>,
     pub telemetry: Option<V25TaTelemetryDto>,
+    pub device_attest_pk: Option<String>,
+    pub import_x25519_pk: Option<String>,
+    pub has_import_pq_psk: bool,
 }
 
 fn boot_state_name(s: BootStateV25) -> &'static str {
@@ -163,6 +180,9 @@ impl From<StatusResponseV25> for V25StatusResponseDto {
             slots: s.slots.into_iter().map(Into::into).collect(),
             active_ceremony: s.active_ceremony.map(Into::into),
             telemetry: s.telemetry.map(Into::into),
+            device_attest_pk: s.device_attest_pk.map(|pk| encode_hex_0x(&pk)),
+            import_x25519_pk: s.import_x25519_pk.map(|pk| encode_hex_0x(&pk)),
+            has_import_pq_psk: s.has_import_pq_psk,
         }
     }
 }

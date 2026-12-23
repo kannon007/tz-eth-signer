@@ -7,8 +7,9 @@ use tz_signer_http::transport::DEFAULT_TA_UUID;
 
 #[cfg(feature = "experimental-suites")]
 use crate::cli_v25::{
-    V25ExportEip8559Args, V25GenerateArgs, V25ImportEip8559Args, V25InitArgs, V25PromoteArgs,
-    V25RegisterArgs, V25RotatePolicyArgs, V25SignPopArgs, V25SlotAdminArgs,
+    V25EmergencyRecoverArgs, V25ExportEip8559Args, V25GenerateArgs, V25ImportEip8559Args,
+    V25ImportValidatorArgs, V25InitArgs, V25PromoteArgs, V25RegisterArgs, V25RotatePolicyArgs,
+    V25SignPopArgs, V25SlotAdminArgs,
 };
 
 #[derive(Debug, Parser)]
@@ -221,4 +222,10 @@ pub enum Command {
     /// Import EIP-8559 v6 handover file with monotonic union anti-rollback (never auto-unlocks disabled/DPA slots).
     #[cfg(feature = "experimental-suites")]
     V25ImportEip8559(V25ImportEip8559Args),
+    /// Import an encrypted V5 validator key (unconditionally starts HandoverLocked until tombstone or recovery).
+    #[cfg(feature = "experimental-suites")]
+    V25ImportValidator(V25ImportValidatorArgs),
+    /// Audited M-of-N emergency skip-ahead recovery for a HandoverLocked slot when the source board is destroyed.
+    #[cfg(feature = "experimental-suites")]
+    V25EmergencyRecover(V25EmergencyRecoverArgs),
 }

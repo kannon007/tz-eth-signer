@@ -77,6 +77,8 @@ fn init_single_pq_admin(
             genesis_time: None,
             stage: "full".into(),
             expected_init_id: None,
+            pq_psk_file: None,
+            pq_psk_stdin: false,
             auth: auth.clone(),
             transport: dummy_targs(),
         }),
@@ -210,7 +212,7 @@ fn dpa_lockout_not_auto_unlocked_by_eip8559_import_and_reset_by_v25_reset_dpa() 
     .unwrap();
     let mut doc: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&h_path).unwrap()).unwrap();
-    doc["closed_intervals"] = serde_json::json!([{"first": 0, "last": 1}]);
+    doc["data"][0]["used_leaf_ranges"] = serde_json::json!([{"first": "0", "last": "1"}]);
     fs::write(&h_path, serde_json::to_string_pretty(&doc).unwrap()).unwrap();
 
     let imp = execute(
@@ -218,6 +220,9 @@ fn dpa_lockout_not_auto_unlocked_by_eip8559_import_and_reset_by_v25_reset_dpa() 
             file: h_path,
             slot_id: None,
             transfer_id: None,
+            expected_source_device_pk: None,
+            allow_unfrozen_merge: true,
+            require_tombstone: false,
             auth: auth.clone(),
             transport: dummy_targs(),
         }),
