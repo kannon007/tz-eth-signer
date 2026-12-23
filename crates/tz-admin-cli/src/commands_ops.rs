@@ -195,9 +195,9 @@ pub(crate) fn run_skip_ahead_recover(
     validate_region_leaf("--min-gen-leaf", min_gen_leaf, b[LeafRegionId::General as usize])?;
     validate_region_leaf("--min-bid-leaf", min_bid_leaf, b[LeafRegionId::BuilderBid as usize])?;
 
-    eprintln!(
+    crate::diag::write_stderr_line_best_effort(&format!(
         "[tz-admin-cli] WARNING: skip-ahead-recover updates the vault-wide EpochLease [{min_epoch}, {max_epoch}] for ALL slots and does NOT advance BLS EIP-3076 slashing watermarks."
-    );
+    ));
     let nonce = auth.nonce.unwrap_or(st.admin_nonce + 1);
     let action = AdminAction::SkipAheadRecover {
         slot_id: ValidatorSlotId(slot_id),
