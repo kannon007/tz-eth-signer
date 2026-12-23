@@ -15,6 +15,8 @@ mod v25_accept_v5_handover;
 #[cfg(feature = "experimental-suites")]
 mod v25_accept_v5_helpers;
 #[cfg(feature = "experimental-suites")]
+mod v25_accept_v5_ledger;
+#[cfg(feature = "experimental-suites")]
 mod v25_harness;
 
 use serde::{Deserialize, Serialize};

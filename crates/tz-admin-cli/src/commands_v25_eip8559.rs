@@ -53,6 +53,12 @@ pub(crate) fn run_v25_export_eip8559(
             args.slot_id
         ));
     }
+    if args.freeze_for_handover && target_slot.tombstoned {
+        return Err(format!(
+            "refusing --freeze-for-handover for already disabled (tombstoned) slot {}: target slot must be active (use non-frozen export without --freeze-for-handover for disabled slots)",
+            args.slot_id
+        ));
+    }
     if args.freeze_for_handover
         && pre_status
             .slots

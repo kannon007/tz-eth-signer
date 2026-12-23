@@ -1,14 +1,8 @@
-use ed25519_dalek::{Signer as _, SigningKey};
+use ed25519_dalek::SigningKey;
 use serde::{Deserialize, Serialize};
-use tz_signer_core::crypto::admin_auth_v25::{
-    compute_admin_signing_digest_v5, compute_init_id_v5_for_request, init_v25_xmss_message,
-};
 use tz_signer_core::crypto::xmss_v25;
 use tz_signer_core::fork::eip8483::compute_eip8483_v5_pop_message;
-use tz_signer_wire::admin_auth_v25::{
-    AdminActionV25, AdminCommandEnvelopeV25, AdminKeyV25, AdminPolicyV25, AdminResponseV25,
-    AdminSignatureV25, InitRequestV25, InitStageV25,
-};
+use tz_signer_wire::admin_auth_v25::{AdminActionV25, AdminKeyV25, AdminResponseV25};
 use tz_signer_wire::pq_v25::{
     Erc8517Role, GenerateValidatorRequestV25, LeanXmssV25PublicKey, V25ConsensusDuty, V5Mode,
     ValidatorPubkeyInfoV25, V25_MESSAGE_LEN, V25_SIGNATURE_LEN, V25_UPPER_PATH_LEN,
@@ -19,8 +13,11 @@ use tz_signer_wire::pq_v25_ext::{
 use tz_signer_wire::*;
 
 use crate::att_data;
-use crate::tee::{make_fork_info, TeeClient, CHAIN_ID, FORK_VER, GVR};
-use crate::v25_harness::default_v25_policy;
+use crate::tee::{make_fork_info, TeeClient, CHAIN_ID, GVR};
+pub use crate::v25_accept_v5_ledger::{
+    make_hybrid_admin_env_v25, make_hybrid_init_v25_req, make_replayed_xmss_admin_env_v25,
+    AdminSigLedger,
+};
 
 pub const CONTRACT_DOMAIN: Bytes32 = [0x5A; 32];
 
@@ -62,7 +59,15 @@ impl HybridAdmin {
         }
     }
 
-    pub fn sign_xmss_at(&self, msg40: &[u8; 40], leaf: u32) -> pq_v25::LeanXmssV25Signature {
+    pub fn sign_xmss_at(
+        &self,
+        msg40: &[u8; 40],
+        leaf: u32,
+        ledger: &mut AdminSigLedger,
+    ) -> pq_v25::LeanXmssV25Signature {
+        let pk_arr: [u8; pq_v25::V25_PUBLIC_KEY_LEN] =
+            self.xmss_pk.as_slice().try_into().expect("40B admin xmss pk");
+        ledger.record(&pk_arr, leaf, AdminSigLedger::digest_msg40(msg40));
         xmss_v25::sign_from_seed_cache(
             &self.xmss_seed,
             &self.xmss_public_key(),
@@ -78,6 +83,7 @@ impl HybridAdmin {
 pub struct V5AcceptState {
     pub admins: Vec<HybridAdmin>,
     pub last_accepted_leaves: Vec<Option<u32>>,
+    pub sig_ledger: AdminSigLedger,
     pub v25_nonce: u64,
     pub bls_pk0: Vec<u8>,
     pub xmss_pk0: Vec<u8>,
@@ -94,99 +100,6 @@ pub fn record_accepted_leaves(
 ) {
     for &idx in quorum {
         last_accepted[idx] = Some(admins[idx].next_leaf - 1);
-    }
-}
-
-pub fn make_hybrid_admins() -> Vec<HybridAdmin> {
-    vec![
-        HybridAdmin::generate([0x61; 32], [0x71; 32]),
-        HybridAdmin::generate([0x62; 32], [0x72; 32]),
-        HybridAdmin::generate([0x63; 32], [0x73; 32]),
-    ]
-}
-
-pub fn make_hybrid_init_v25_req(
-    admins: &mut [HybridAdmin],
-    quorum_indices: &[usize],
-    mode: V5Mode,
-    max_epoch: u64,
-    stage: InitStageV25,
-    expected_init_id: Option<[u8; 32]>,
-    advance_leaves: bool,
-) -> InitRequestV25 {
-    let admin_policy = AdminPolicyV25 {
-        threshold: quorum_indices.len() as u8,
-        signers: admins.iter().map(HybridAdmin::to_admin_key).collect(),
-    };
-    let mut req = InitRequestV25 {
-        genesis_validators_root: GVR,
-        genesis_fork_version: FORK_VER,
-        chain_id: CHAIN_ID,
-        network_class: NetworkClass::Mainnet,
-        slots_per_epoch: 32,
-        mode,
-        epoch_lease: EpochLease {
-            min_epoch: 0,
-            max_epoch,
-        },
-        admin_policy,
-        policy: default_v25_policy(),
-        stage,
-        expected_init_id,
-        admin_signatures: Vec::new(),
-        pq_psk: None,
-    };
-    let init_id = compute_init_id_v5_for_request(&req).expect("compute TZ-INIT-ID-V5");
-    let xmss_msg = init_v25_xmss_message(&init_id);
-    for &idx in quorum_indices {
-        let leaf = admins[idx].next_leaf;
-        let ed_sig = admins[idx].ed_signing_key().sign(&init_id).to_bytes();
-        let xmss_sig = admins[idx].sign_xmss_at(&xmss_msg, leaf);
-        req.admin_signatures.push(AdminSignatureV25 {
-            signer_index: idx as u8,
-            ed25519_sig: ed_sig,
-            xmss_sig: Some(xmss_sig),
-        });
-        if advance_leaves {
-            admins[idx].next_leaf = leaf + 1;
-        }
-    }
-    req
-}
-
-pub fn make_hybrid_admin_env_v25(
-    admins: &mut [HybridAdmin],
-    quorum_indices: &[usize],
-    nonce: u64,
-    action: &AdminActionV25,
-) -> AdminCommandEnvelopeV25 {
-    let raw_action = postcard::to_allocvec(action).expect("encode v25 admin action");
-    let digest = compute_admin_signing_digest_v5(
-        &GVR,
-        CHAIN_ID,
-        NetworkClass::Mainnet,
-        nonce,
-        &raw_action,
-    );
-    let mut msg40 = [0u8; 40];
-    msg40[..32].copy_from_slice(&digest);
-    msg40[32..].copy_from_slice(&nonce.to_be_bytes());
-    let mut signatures = Vec::with_capacity(quorum_indices.len());
-    for &idx in quorum_indices {
-        let leaf = admins[idx].next_leaf;
-        let ed_sig = admins[idx].ed_signing_key().sign(&digest).to_bytes();
-        let xmss_sig = admins[idx].sign_xmss_at(&msg40, leaf);
-        signatures.push(AdminSignatureV25 {
-            signer_index: idx as u8,
-            ed25519_sig: ed_sig,
-            xmss_sig: Some(xmss_sig),
-        });
-        admins[idx].next_leaf = leaf + 1;
-    }
-    AdminCommandEnvelopeV25 {
-        nonce,
-        raw_action,
-        signatures,
     }
 }
 
@@ -250,6 +163,7 @@ pub fn provision_pruned_slot(
     role: Erc8517Role,
     erc8517_account: Option<u32>,
     pop_leaf: Option<u32>,
+    ledger: &mut AdminSigLedger,
 ) -> ValidatorPubkeyInfoV25 {
     *nonce += 1;
     let gen_env = make_hybrid_admin_env_v25(
@@ -263,6 +177,7 @@ pub fn provision_pruned_slot(
             role,
             erc8517_account,
         }),
+        ledger,
     );
     let info = match tee.admin_v25(&gen_env).expect("GenerateValidator") {
         AdminResponseV25::ValidatorGenerated(i) => i,
@@ -288,6 +203,7 @@ pub fn provision_pruned_slot(
             erc8517_account,
             upper_path: None,
         }),
+        ledger,
     );
     let (signed_leaf, pop_sig) = match tee.admin_v25(&pop_env).expect("SignEip8483Pop") {
         AdminResponseV25::Eip8483PopSigned {
@@ -327,6 +243,7 @@ pub fn provision_pruned_slot(
             validator: info.clone(),
             proof_of_possession: pop_sig,
         },
+        ledger,
     );
     assert_eq!(
         tee.admin_v25(&reg_env).expect("RegisterValidator"),
@@ -351,6 +268,7 @@ pub fn verify_pruned_3strike_dpa_and_recovery(
     xmss_pk: &LeanXmssV25PublicKey,
     next_leaf: u32,
     duty: V25ConsensusDuty,
+    ledger: &mut AdminSigLedger,
 ) {
     let slot_strikes = |st: &pq_v25_ext::StatusResponseV25| {
         st.slots
@@ -399,6 +317,7 @@ pub fn verify_pruned_3strike_dpa_and_recovery(
         quorum,
         *nonce,
         &AdminActionV25::ResetDpaLockout(ResetDpaLockoutV25 { slot_id }),
+        ledger,
     );
     assert_eq!(
         tee.admin_v25(&dpa_env).expect("ResetDpaLockout"),

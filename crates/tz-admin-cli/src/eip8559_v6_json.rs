@@ -200,9 +200,8 @@ pub fn build_eip8559_v6_document_for_role(
 }
 
 /// Persists serialized EIP-8559 v6 JSON via `write_fn`. If the TA is already frozen
-/// (`frozen == true`) and writing to disk fails, emits the complete JSON to `err_out`
-/// framed by explicit BEGIN/END markers before returning `Err` so tombstone + leaf history
-/// are never lost.
+/// (`frozen == true`) and writing to disk fails, writes and flushes the complete JSON
+/// framed by BEGIN/END markers to `err_out`, strictly checking both `write_all` and `flush`.
 pub fn persist_eip8559_export_output<W, F>(
     out_path: &Path,
     serialized: &str,
@@ -217,20 +216,44 @@ where
     match write_fn(out_path, serialized.as_bytes()) {
         Ok(()) => Ok(()),
         Err(write_err) => {
-            if frozen {
-                let _ = writeln!(err_out, "{FROZEN_HANDOVER_STDERR_BEGIN}");
-                let _ = writeln!(err_out, "{serialized}");
-                let _ = writeln!(err_out, "{FROZEN_HANDOVER_STDERR_END}");
-                let _ = err_out.flush();
-                Err(format!(
-                    "CRITICAL: TA is already frozen (F3 RevokedTombstone), but writing '{}' failed ({write_err}); full EIP-8559 v6 JSON printed to stderr",
+            if !frozen {
+                return Err(write_err);
+            }
+            let framed = format!(
+                "{FROZEN_HANDOVER_STDERR_BEGIN}\n{serialized}\n{FROZEN_HANDOVER_STDERR_END}\n"
+            );
+            let fallback_res = err_out
+                .write_all(framed.as_bytes())
+                .and_then(|()| err_out.flush());
+            match fallback_res {
+                Ok(()) => Err(format!(
+                    "CRITICAL: source board is already frozen in F3(RevokedTombstone), but writing '{}' failed ({write_err}); complete frozen EIP-8559 v6 JSON was written and flushed to stderr between {FROZEN_HANDOVER_STDERR_BEGIN} and {FROZEN_HANDOVER_STDERR_END} — save it for replacement Board B import",
                     out_path.display()
-                ))
-            } else {
-                Err(write_err)
+                )),
+                Err(stderr_err) => Err(format!(
+                    "CRITICAL DOUBLE FAILURE: source board is ALREADY permanently frozen in F3(RevokedTombstone), writing '{}' failed ({write_err}), AND writing/flushing fallback JSON to stderr ALSO failed ({stderr_err}); frozen handover bundle could NOT be persisted to disk or stderr — perform tombstoneless emergency recovery on replacement Board B via `v25-emergency-recover` (explicit leaf skip + monotonic lease advance)",
+                    out_path.display()
+                )),
             }
         }
     }
+}
+
+/// Persists serialized EIP-8559 v6 JSON atomically to `out_path`, falling back to
+/// `fallback_writer` if `frozen == true` and file persistence fails.
+pub fn persist_eip8559_export_output_with_fallback<W: Write>(
+    out_path: &Path,
+    json_payload: &str,
+    frozen: bool,
+    fallback_writer: &mut W,
+) -> Result<(), String> {
+    persist_eip8559_export_output(
+        out_path,
+        json_payload,
+        frozen,
+        crate::client::write_private_file_atomic,
+        fallback_writer,
+    )
 }
 
 /// Resolves and merges the target validator entry from a parsed EIP-8559 Draft v6 document.

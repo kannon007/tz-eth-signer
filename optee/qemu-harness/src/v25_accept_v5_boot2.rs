@@ -13,6 +13,7 @@ use tz_signer_wire::*;
 
 use crate::tee::{make_fork_info, TeeClient, GVR};
 use crate::v25_accept::sign_and_verify_bls_block;
+use crate::v25_accept_v5_dto::{transfer_bundle_path, HandoverTransferBundle};
 use crate::v25_accept_v5_handover::run_board_a_handover_slot_and_freeze;
 use crate::v25_accept_v5_helpers::{
     make_att_duty, make_blk_duty, make_hybrid_admin_env_v25, record_accepted_leaves,
@@ -143,6 +144,7 @@ pub fn run_v5_boot2(state_path: &str) {
             handover_attestation_sig: None,
             require_verified_tombstone: false,
         }),
+        &mut st.sig_ledger,
     );
     let imp_resp = tee.eip8559_import_v25(&imp_env).expect("CMD_EIP8559_IMPORT_V25");
     record_accepted_leaves(&mut st.last_accepted_leaves, &st.admins, &quorum);
@@ -159,6 +161,7 @@ pub fn run_v5_boot2(state_path: &str) {
             freeze_for_handover: false,
             transfer_id: None,
         }),
+        &mut st.sig_ledger,
     );
     assert_eq!(tee.eip8559_export_v25(&active_exp_env), Err(TaError::PolicyViolation));
 
@@ -173,6 +176,7 @@ pub fn run_v5_boot2(state_path: &str) {
             freeze_for_handover: false,
             transfer_id: None,
         }),
+        &mut st.sig_ledger,
     );
     let b1_exp = tee.eip8559_export_v25(&b1_exp_env).expect("disabled Builder Slot 1 export");
     record_accepted_leaves(&mut st.last_accepted_leaves, &st.admins, &quorum);
@@ -295,8 +299,19 @@ pub fn run_v5_boot3_revoked(state_path: &str) {
         &[0, 1],
         st.v25_nonce + 1,
         &AdminActionV25::ResetDpaLockout(ResetDpaLockoutV25 { slot_id: 0 }),
+        &mut st.sig_ledger,
     );
     assert_eq!(tee.admin_v25(&admin_env), Err(TaError::StorageError));
+
+    // Persist Boot 3's recorded Board A signature into the handover transfer bundle for Board B!
+    let bundle_path = transfer_bundle_path(state_path);
+    if let Ok(raw) = fs::read(&bundle_path) {
+        let mut bundle: HandoverTransferBundle =
+            serde_json::from_slice(&raw).expect("decode handover transfer bundle in boot3");
+        bundle.sig_ledger = st.sig_ledger.clone();
+        fs::write(&bundle_path, serde_json::to_vec(&bundle).unwrap())
+            .expect("update handover transfer bundle ledger");
+    }
 
     println!(
         "{}",

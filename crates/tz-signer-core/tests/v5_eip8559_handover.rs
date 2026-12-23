@@ -153,6 +153,12 @@ fn eip8559_coalescing_anti_rollback_atomic_reject_no_auto_unlock_and_freeze_tomb
     );
     assert_eq!(eng.storage().raw_write_counter, writes_before_exp);
 
+    // Clone active board state before disabling so we can test BOTH:
+    // (3) disabled-slot non-frozen export + import never auto-unlocks, AND
+    // (4) active-slot --freeze-for-handover tombstone generation + cold reopen!
+    let active_storage_snapshot = eng.storage().clone();
+    let nonce_before_disable = nonce;
+
     // 3. Disable validator -> non-freezing export now succeeds with source_init_id & source_device_pk,
     //    and subsequent EIP-8559 import MUST NEVER auto-unlock!
     nonce += 1;
@@ -206,13 +212,19 @@ fn eip8559_coalescing_anti_rollback_atomic_reject_no_auto_unlock_and_freeze_tomb
         Err(TaError::ValidatorDisabled)
     );
 
-    // 4. --freeze-for-handover writes permanent gen==0 AnchorV5 tombstone FIRST, then signs 64B attestation.
-    nonce += 1;
+    // 4. --freeze-for-handover on the ACTIVE sole slot writes permanent gen==0 AnchorV5 tombstone
+    //    FIRST, then signs 64B DeviceAttest attestation.
+    let mut eng_active = SignerEngine::open(
+        active_storage_snapshot,
+        DeterministicTestRng::new([0x66; 32]),
+        TestMonotonicClock::new(0),
+    )
+    .unwrap();
     let tx_id = [0x99; 32];
-    let frozen = eng
+    let frozen = eng_active
         .handle_eip8559_export_v25(&make_v5_admin_frame(
             &admin,
-            nonce,
+            nonce_before_disable + 1,
             &AdminActionV25::Eip8559Export(Eip8559ExportRequestV25 {
                 slot_id: 0,
                 freeze_for_handover: true,
@@ -261,7 +273,7 @@ fn eip8559_coalescing_anti_rollback_atomic_reject_no_auto_unlock_and_freeze_tomb
 
     // Cold reopen permanently refuses signing and reports F3 / RevokedTombstone with device_attest_pk = None!
     let mut reopened = SignerEngine::open(
-        eng.storage().clone(),
+        eng_active.storage().clone(),
         DeterministicTestRng::new([0x68; 32]),
         TestMonotonicClock::new(0),
     )
