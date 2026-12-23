@@ -1,6 +1,6 @@
 # V5 Clean-Slate 验收证据索引
 
-本文件记录 `v0.5.0-rc.2` 候选版本（在 `v0.5.0-rc.1` 基础上新增 `V5_DATA_VERSION = 6`、`DeviceAttestKey` 原子墓碑交接、`HandoverLocked` 5 入口拒签、独立 M-of-N `EmergencySkipAheadRecoverV25`、Round 2 7 P1 + 3 P2 加固与规范 EIP-8559 Draft v6 JSON）已实证取得的证据与明确的物理/发布边界。G6 生产启用门控继续维持关闭（`tz_v5::production_pq_enabled() == false`）。
+本文件记录 `v0.5.0-rc.2` 候选版本（在 `v0.5.0-rc.1` 基础上新增 `V5_DATA_VERSION = 6`、`DeviceAttestKey` 原子墓碑交接、`HandoverLocked` 5 入口拒签、独立 M-of-N `EmergencySkipAheadRecoverV25`、Round 2（7 P1 + 3 P2）与 Round 3（3 P1 + 1 P2，冻结代码提交 `172227f`）加固及规范 EIP-8559 Draft v6 JSON）已实证取得的证据与明确的物理/发布边界。G6 生产启用门控继续维持关闭（`tz_v5::production_pq_enabled() == false`）。
 
 ---
 
@@ -20,12 +20,12 @@
   - `ta/7a519e32-1220-49f0-a831-012209abcdef.ta`（`628,120` B，参考开发签名 — 严禁生产部署；`optee/scripts/build_ta_and_http.sh` 保留 OP-TEE `sign_encrypt.py` 的 `TEE_ALG_RSASSA_PKCS1_PSS_MGF1_SHA256` / `0x70414930` 每次签名 32B 随机盐，因此仅 512 字节 RSA-4096 签名字段 `[52..564)` 每次重签合法变化，其余全部 `627,608` 字节经连续两次独立构建实测 100% 逐字节可复现，`diff_bytes_outside_sig = 0`）：
     - 确定性 SHDR `digest`（`SHA-256(shdr[0..20] || shdr_bootstrap_ta[564..584] || elf[584..])`）：`0d47fb51e3bcfb6fb80e56997c3af1634a5571f86b135f2b1bce39e45f54987d`
     - 确定性 stripped ELF 载荷（`[584..628120)`，`627,536` B）：`5ee4d21e3e8e26f48c4b5f99e3e6a7dee9c5bba99d28355741b9eab6e6eeb86c`（去签名全文件 `[0..52) || [564..628120)` 共 `627,608` B SHA-256：`cd3ef2c819eeefef23a77eb4881692f97358cad6fc50df0776cc68bbe9ee4114`）
-    - 已签 `.ta` 双次构建样本观测 SHA-256（随 RSASSA-PSS 随机盐合法变化）：Build 1 `ab6adf98a883fcf51feea94c4bf366ac1459b8df2f60d70615ca6b2b35111da0` / Build 2 `899675dc6428f73758c92107e71f06b4c5e74fbb821ee52bbc193f90f41b0c35`
+    - 已签 `.ta` RSASSA-PSS 随机盐行为：每次由 `sign_encrypt.py` 重签时仅 512 字节 RSA-4096 签名字段 `[52..564)` 合法变化，双次构建在签名字段之外全部 `627,608` 字节实测 `diff_bytes_outside_sig = 0`（严禁部署 `default_ta.pem` 签名产物）。
     - 独立单行复核命令（对任意新签 `.ta` 提取并校验确定性 SHDR `digest` 与 stripped ELF SHA-256）：
       ```bash
       python3 -c 'import hashlib,pathlib,struct,sys,uuid; d=pathlib.Path(sys.argv[1]).read_bytes(); m,t,n,a,hs,ss=struct.unpack("<IIIIHH",d[:20]); s,e=20+hs,20+hs+ss; bs,elf=d[e:e+20],d[e+20:]; dig=hashlib.sha256(d[:20]+bs+elf).digest(); ver=struct.unpack("<I",bs[16:20])[0]; assert m==0x4f545348 and t==1 and hs==32 and len(elf)==n and d[20:s]==dig; print(f"uuid={uuid.UUID(bytes=bs[:16])} ver={ver} algo=0x{a:08x} sig=[{s}..{e}) ({ss}B) shdr_digest={dig.hex()} elf_sha256={hashlib.sha256(elf).hexdigest()} elf_bytes={n} nosig_sha256={hashlib.sha256(d[:s]+d[e:]).hexdigest()} ta_bytes={len(d)}")' <path/to/7a519e32-1220-49f0-a831-012209abcdef.ta>
       ```
-  - `bin/tz-qemu-harness`（`791,376` B）: SHA-256 `3fcab01f5f5796722512ce508a6f8e111391a36693afcef5c20af32baa1364e8`（`HARNESS_FEATURES=""` 默认 BLS-only，双次构建 100% 逐字节一致）
+  - `bin/tz-qemu-harness`（`791,376` B）: SHA-256 `45c5a89b04ecf2d7f282456947efddce94c0286f8b8d4f75c8448cece2a2a16b`（`HARNESS_FEATURES=""` 默认 BLS-only，双次构建 100% 逐字节一致）
   - `bin/tz-signer-http`（`5,190,032` B）: SHA-256 `9e9c160a17cc2a562dab31bf6370a28d17ac78cecbc445d9a5a4de79f493de8c`（双次构建 100% 逐字节一致）
   - `bin/tz-admin-cli`（`3,610,720` B）: SHA-256 `170d2b20f5d046cdb5a7a1dcef0b622936dc29de3cbe5ef10ea3571d04211df5`（双次构建 100% 逐字节一致）
   - 完整默认构建日志对 `tz-v5|tz_v5|lean_xmss_v25|keccak256_v25|DeviceAttest|device_attest` 严格 **0 命中**，且全部 4 产物经 `strings` 与 `aarch64-linux-gnu-readelf -Ws` 核查均为 **0 命中**。所有隔离构建均在独立临时目录执行并在采集完整校验和后彻底删除，不触碰任何已有部署环境或持久化 RPMB 状态。
@@ -46,15 +46,15 @@
 
 ## G3–G5 实机 QEMU ARMv8 OP-TEE Phase 1a..3e 隔离验收（PASS）
 
-在真实 QEMU ARMv8 + OP-TEE `4.11.0`（`CFG_RPMB_FS=y`、`CFG_REE_FS=n`、`/dev/tee0`）直接由仓内执行隔离 Phase 1a..3e + 双向 F4 全量验收（`verify_v5_p0_qemu.sh --isolated-rpmb <isolated-rpmb-file>`，耗时 `8m30s`，退出码 `0`，零临时源码副本拷贝、零 TA/core 后门）：
+在真实 QEMU ARMv8 + OP-TEE `4.11.0`（`CFG_RPMB_FS=y`、`CFG_REE_FS=n`、`/dev/tee0`）直接由仓内执行隔离 Phase 1a..3e + 双向 F4 全量验收（`verify_v5_p0_qemu.sh --isolated-rpmb <isolated-rpmb-file>`，耗时 `7m14s`，退出码 `0`，零临时源码副本拷贝、零 TA/core 后门）：
 
 - **Phase 1a（V5 默认 BLS-only TA `TA_FEATURES=""`，`627,536 B` ELF）**：11/11 `CMD_*_V25` 全部返回 `InvalidFrame`，默认 BLS 签名健康（`write_counter=56`）。
 - **Phase 2a（实验锁定 TA `experimental-suites`，`631,632 B` ELF）**：11/11 `CMD_*_V25` + 4 个旧 PQ 入口全部返回 `InvalidScheme`，默认 BLS 签名健康。
 - **Phase 3a（F4 双向互斥，dev-unlocked TA `750,176 B` ELF 对 Phase 1a V4 RPMB `write_counter=56`）**：立即硬停 `MixedLegacyV4`，所有 init/admin/pubkeys/sign 均返回 `StorageError`。
 - **Phase 3b（纯净 V5 `B0` Boot 1）**：拒 V4 `CMD_INIT`（`InvalidScheme`）；分步 `BootSeal S1..S5`（`P1 -> P2 -> P3SwmPending -> P4BootSealBPending -> P5Sealed`）2-of-3 混合 PQ 治理（`b=6` 每消息唯一单调管理员 XMSS 叶号、`v25_admin_nonce=13`、`admin_xmss_last_leaves=[17, 18, null]`，叶号重放返回 `UnauthorizedAdmin`）；`b=17..31` 返回 `CapacityExceeded`；`ERC-8517` 路径冲突返回 `PolicyViolation`；4 槽并存（Slot 0 `b=6` `Mode::Orbit` + 80 B PoP `pop_leaf=3` + 原生 BLS+PQ 共存 + 拒 `u32::MAX`；Slot 1 `b=4` Builder + 40 B PoP + Builder 职责隔离拒签 `BlockProposal`/`Attestation` 返回 `PolicyViolation` 零烧叶并签发验真 `VoluntaryExit` + `RotatePolicyV25` + **实机 3 次 DPA 锁死 `dpa_strikes==3` / 第 4 次合法请求拒返 `ValidatorLockedDpa` -> M-of-N `ResetDpaLockout` -> 第 5 次合法 XMSS 签发验真 `"live_3strike_dpa_lockout_and_reset_recovery_verified": true`** + `DisableValidator` 墓碑；Slot 2 `b=4` `Mode::Fixed` + `VoluntaryExit`；Slot 3 `b=32` 流式仪式 subchunks `0..2` + 提前 promote 被拒）。
-- **Phase 3c（冷重启 1 -> Boot 2，`write_counter=517`）**：Slot 3 `b=32` 从 RPMB 续跑（`subchunks 3..=4 -> next_subchunk=5`）；Slot 1 墓碑与罚没重放持久保留；采集稳态 S-EL0 遥测；暴露 Board A `device_attest_pk_a`（`0xcfed...34bf`）与 `import_x25519_pk_a`；实测 `CMD_EIP8559_IMPORT_V25`、活跃槽非冻结导出拒返 `PolicyViolation`、停用 Builder Slot 1 零水位导出、停用 Slot 0 非冻结导出、多活槽 `--freeze-for-handover` 拒返 `PolicyViolation` -> 停用 Slot 0 & 2 -> 单活槽 Slot 4 `--freeze-for-handover`（`AnchorV5.gen==0`、`ANCHOR_FLAG_REVOKED`、回执 `0x545a414e000000000000000098029317d6d7107eed5ce7677a220555fdad8a13b37eb5404ea67a8b46eadd6b01000000` 及 64B Ed25519 `DeviceAttest` 证明），冻结后立刻拒签（`StorageError`）。
+- **Phase 3c（冷重启 1 -> Boot 2，`write_counter=517`）**：Slot 3 `b=32` 从 RPMB 续跑（`subchunks 3..=4 -> next_subchunk=5`）；Slot 1 墓碑与罚没重放持久保留；采集稳态 S-EL0 遥测；暴露 Board A `device_attest_pk_a`（`0x54e4...e028`）与 `import_x25519_pk_a`；实测 `CMD_EIP8559_IMPORT_V25`、活跃槽非冻结导出拒返 `PolicyViolation`、停用 Builder Slot 1 零水位导出、停用 Slot 0 非冻结导出、多活槽 `--freeze-for-handover` 拒返 `PolicyViolation` -> 停用 Slot 0 & 2 -> 单活槽 Slot 4 `--freeze-for-handover`（`AnchorV5.gen==0`、`ANCHOR_FLAG_REVOKED` 及 64B Ed25519 `DeviceAttest` 证明），冻结后立刻拒签（`StorageError`）。
 - **Phase 3d（冷重启 2 -> Boot 3 Revoked，`write_counter=738`）**：`boot_state="F3"`、`storage_fault="Some(RevokedTombstone)"`，PQ/BLS/管理永久拒签。
-- **Phase 3e（替代板 Board B 独立空盘 RPMB + 冷重启，`write_counter=274`）**：生成独立 `device_attest_pk_b`（`0x760c...7b4c` `!= device_attest_pk_a`）；`ImportValidatorV25` 启动即处于 `HandoverLocked` 并拒签；拒收未冻结包与篡改包；Board A 合法墓碑解锁 Slot 0（`UnlockedByTombstone`），拒签旧叶 `[1, 2]` 并成功签发验真叶 `3`；Slot 1 拒空跳过区间，通过 `[0, 7]` `EmergencySkipAheadRecoverV25` 解锁（`UnlockedByEmergencySkip`），拒签叶 `7` 并成功签发验真叶 `8`；Board B 冷重启后持久保持 `P5Sealed`、`UnlockedByTombstone`（拒 `[2, 3]`、签 `4`）与 `UnlockedByEmergencySkip`（拒 `[7, 8]`、签 `9`）。
+- **Phase 3e（替代板 Board B 独立空盘 RPMB + 冷重启，`write_counter=274`）**：使用与 Board A 完全不相交的独立管理员 Ed25519 + leanXMSS 密钥集并执行跨板管理员 XMSS 叶号唯一性账本校验（`"cross_board_admin_leaf_uniqueness_verified": true`、`"verified_unique_admin_xmss_signatures": 79`）；生成独立 `device_attest_pk_b`（`0xd316...7329` `!= device_attest_pk_a`）；`ImportValidatorV25` 启动即处于 `HandoverLocked` 并拒签；拒收未冻结包与篡改包；Board A 合法墓碑解锁 Slot 0（`UnlockedByTombstone`），拒签旧叶 `[1, 2]` 并成功签发验真叶 `3`；Slot 1 拒空跳过区间，通过 `[0, 7]` `EmergencySkipAheadRecoverV25` 解锁（`UnlockedByEmergencySkip`），拒签叶 `7` 并成功签发验真叶 `8`；Board B 冷重启后持久保持 `P5Sealed`、`UnlockedByTombstone`（拒 `[2, 3]`、签 `4`）与 `UnlockedByEmergencySkip`（拒 `[7, 8]`、签 `9`）。
 - **Phase 1b & 2b（反向 F4 拒开）**：默认 TA 与实验锁定 TA 面对 V5 生产态 RPMB（`write_counter=517`）均在会话打开阶段返回 `TEE_ERROR_STORAGE_NOT_AVAILABLE`（`0xF0100003`）。
 
 ### 诚实的物理边界说明
@@ -66,7 +66,7 @@
 ## G6 发布门控与安全卫生
 
 - **G6 保持关闭**：在目标以太坊共识网络冻结分叉表、EIP-8483 合约字节码、`leanXMSS` 参数套件及物理硬件实机/耐久复核前，`tz_v5::production_pq_enabled()` 保持 `false`，默认生产 TA 保持 `TA_FEATURES=""`（纯 BLS）。
-- **代码卫生与零明文凭据**：全部非 vendored `.rs` 文件 `<= 450` 行，`src/` 零 `allow(dead_code)`，全仓零 `#[ignore]`，`crates/tz-admin-cli/src/cli.rs` 零明文密钥 CLI 参数（全部替换为 `Zeroizing` `0600` `--*-file`/`--*-stdin`），`crates/tz-admin-cli/src/**` 零 `unwrap_or(1)` 退避，`codec.rs`/`bounded.rs` 全有界防 OOM 反序列化，`git diff --check 4d4047d..HEAD` 退出码 `0`；仓库自包含的便携式 CI 零密钥/零个人路径扫描器（`.github/workflows/v5-ci.yml`）在全部已跟踪文件上报告 **`0` 命中**；外部正则密钥扫描器（`external regex secret scanner`）在 `4d4047d..HEAD` 变更文件中报告 **`0` 命中**，全仓扫描仅对下表 4 处公开 ERC-2335 基线条目产生已知误报并已正式登记豁免。详细逐项报告见 [`audit/v5_validation_report.md`](../audit/v5_validation_report.md) 与 [`audit/v5_gap_report.md`](../audit/v5_gap_report.md)。
+- **代码卫生与零明文凭据**：全部 `219` 个 `.rs` 文件 `<= 450` 行（最大 `448` 行），`src/` 零 `allow(dead_code)`，全仓零 `#[ignore]`，宿主全量测试 `195` 通过 / `0` 失败，`crates/tz-admin-cli/src/cli.rs` 零明文密钥 CLI 参数（全部替换为 `Zeroizing` `0600` `--*-file`/`--*-stdin`），`crates/tz-admin-cli/src/**` 零 `unwrap_or(1)` 退避，`codec.rs`/`bounded.rs` 全有界防 OOM 反序列化，提交范围 `git diff --check`（含 P2-1 `4/4` 临时仓回归测试）退出码 `0`，`17` 篇仓库文档 `44` 条站内链接 `0` 断链；仓库自包含的便携式 CI 零密钥/零个人路径扫描器（`.github/workflows/v5-ci.yml`）在全部 `299` 个已跟踪文件上报告 **`0` 未豁免命中**（`4/4` 哈希锚定 ERC-2335 豁免全部校验通过）；外部正则密钥扫描器（`external regex secret scanner`）在 `4d4047d..HEAD` 变更文件中报告 **`0` 命中**，全仓扫描仅对下表 4 处公开 ERC-2335 基线条目产生已知误报并已正式登记豁免。详细逐项报告见 [`audit/v5_validation_report.md`](../audit/v5_validation_report.md) 与 [`audit/v5_gap_report.md`](../audit/v5_gap_report.md)。
 
 ### 外部正则密钥扫描器误报正式豁免表（External Regex Secret Scanner False-Positive Waiver Table）
 
