@@ -198,6 +198,13 @@ fn ceremony_promote_power_loss_idempotency_seed_wipe_u32_max_and_dpa_recovery() 
             highest_target_epoch: None,
             source_revocation_receipt: None,
             transfer_id: [0xAB; 32],
+            frozen: false,
+            source_init_id: None,
+            source_anchor_gen: None,
+            source_manifest_hash: None,
+            source_device_pk: None,
+            handover_attestation_sig: None,
+            require_verified_tombstone: false,
         }),
     );
     eng.handle_admin_v25(&imp_f).unwrap();

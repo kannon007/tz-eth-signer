@@ -43,6 +43,8 @@ pub mod v5_init;
 #[cfg(feature = "experimental-suites")]
 pub mod v5_pop;
 #[cfg(feature = "experimental-suites")]
+pub mod v5_recovery;
+#[cfg(feature = "experimental-suites")]
 pub mod v5_rotation;
 #[cfg(feature = "experimental-suites")]
 pub mod v5_sign;

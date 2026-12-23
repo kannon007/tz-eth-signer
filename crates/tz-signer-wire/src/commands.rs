@@ -60,6 +60,7 @@ pub const INIT_ID_V5_DOMAIN_PREFIX: &[u8] = b"TZ-INIT-ID-V5";
 pub const DIRECTORY_V5_DOMAIN_PREFIX: &[u8] = b"TZ-DIRECTORY-V5";
 pub const REVOKE_V5_DOMAIN_PREFIX: &[u8] = b"TZ-REVOKE-V5";
 pub const IMPORT_KEY_DOMAIN_PREFIX: &[u8] = b"TZ-SIGNER-IMPORT-V4";
+pub const IMPORT_KEY_V5_DOMAIN: &[u8] = b"TZ-SIGNER-IMPORT-V5";
 pub const BACKUP_DOMAIN_PREFIX: &[u8] = b"TZ-SIGNER-BACKUP-V4";
 pub const EIP8483_POP_DOMAIN: &[u8] = b"EIP-8483-PQ-POP-V1";
 pub const EIP8483_V25_POP_DOMAIN: &[u8] = b"EIP-8483-V25-POP-V1";
@@ -94,6 +95,7 @@ pub enum TaError {
     CryptoError,
     CapacityExceeded,
     BatchLimitExceeded,
+    ValidatorHandoverLocked,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

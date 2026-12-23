@@ -2,8 +2,8 @@
 
 use tz_signer_wire::{
     ADMIN_DOMAIN_PREFIX_V5, DIRECTORY_V5_DOMAIN_PREFIX, EIP8483_V25_POP_DOMAIN,
-    EIP8559_V5_HANDOVER_DOMAIN, INIT_ID_V5_DOMAIN_PREFIX, INIT_V25_DOMAIN_PREFIX,
-    REVOKE_V5_DOMAIN_PREFIX,
+    EIP8559_V5_HANDOVER_DOMAIN, IMPORT_KEY_V5_DOMAIN, INIT_ID_V5_DOMAIN_PREFIX,
+    INIT_V25_DOMAIN_PREFIX, REVOKE_V5_DOMAIN_PREFIX,
 };
 
 #[test]
@@ -15,6 +15,7 @@ fn v5_domain_prefixes_are_reexported_and_exact() {
     assert_eq!(REVOKE_V5_DOMAIN_PREFIX, b"TZ-REVOKE-V5");
     assert_eq!(EIP8483_V25_POP_DOMAIN, b"EIP-8483-V25-POP-V1");
     assert_eq!(EIP8559_V5_HANDOVER_DOMAIN, b"TZ-EIP8559-HANDOVER-V5");
+    assert_eq!(IMPORT_KEY_V5_DOMAIN, b"TZ-SIGNER-IMPORT-V5");
 }
 
 #[cfg(feature = "experimental-suites")]
@@ -203,6 +204,7 @@ mod v25_experimental {
             stage: InitStageV25::S1Preparing,
             expected_init_id: Some([0x99; 32]),
             admin_signatures: vec![admin_sig],
+            pq_psk: Some([0x77; 32]),
         };
         assert_eq!(req.validate_shape(), Ok(()));
         assert_eq!(decode_frame::<InitRequestV25>(&encode_frame(&req).unwrap()).unwrap(), req);

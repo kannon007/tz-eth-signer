@@ -1,4 +1,4 @@
-//! `clap` derive argument structs for all 12 experimental V5 / v0.25 `tz-admin-cli` subcommands.
+//! `clap` derive argument structs for all 14 experimental V5 / v0.25 `tz-admin-cli` subcommands.
 
 use std::path::PathBuf;
 
@@ -50,6 +50,12 @@ pub struct V25InitArgs {
     /// Optional `TZ-INIT-ID-V5` hex digest checked when resuming `P1..P4`.
     #[arg(long)]
     pub expected_init_id: Option<String>,
+    /// Optional 0600 file containing 32-byte hex post-quantum PSK for `v25-import-validator`.
+    #[arg(long)]
+    pub pq_psk_file: Option<PathBuf>,
+    /// Read optional 32-byte hex post-quantum PSK from stdin (mutually exclusive with `--pq-psk-file`).
+    #[arg(long, default_value_t = false, conflicts_with = "pq_psk_file")]
+    pub pq_psk_stdin: bool,
     #[command(flatten)]
     pub auth: AdminAuthArgs,
     #[command(flatten)]
@@ -213,6 +219,77 @@ pub struct V25ImportEip8559Args {
     pub slot_id: Option<u8>,
     #[arg(long)]
     pub transfer_id: Option<String>,
+    /// Optional expected 32-byte source board `device_attest_pk` (`0x...`) pre-checked before SMC.
+    #[arg(long)]
+    pub expected_source_device_pk: Option<String>,
+    /// Explicitly allow importing an unfrozen standard EIP-8559 file into an already-unlocked slot.
+    #[arg(long, default_value_t = false)]
+    pub allow_unfrozen_merge: bool,
+    /// Require a cryptographically verified frozen revocation tombstone (`req.require_verified_tombstone = true`).
+    #[arg(long, default_value_t = false)]
+    pub require_tombstone: bool,
+    #[command(flatten)]
+    pub auth: AdminAuthArgs,
+    #[command(flatten)]
+    pub transport: TransportArgs,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct V25ImportValidatorArgs {
+    #[arg(long)]
+    pub slot_id: u8,
+    #[arg(long, default_value_t = 8)]
+    pub log_lifetime: u8,
+    #[arg(long, default_value = "orbit")]
+    pub mode: String,
+    #[arg(long, default_value = "validator")]
+    pub role: String,
+    #[arg(long)]
+    pub erc8517_account: Option<u32>,
+    /// Optional pinned source board `device_attest_pk` (`0x...32B`) required for tombstone unlock.
+    #[arg(long)]
+    pub expected_source_device_pk: Option<String>,
+    /// Required 0600 file containing 32-byte hex `leanXMSS` seed.
+    #[arg(long)]
+    pub xmss_seed_file: PathBuf,
+    /// Optional 0600 file containing 32-byte hex BLS secret key (Validator role only).
+    #[arg(long)]
+    pub bls_sk_file: Option<PathBuf>,
+    /// Optional 0600 file containing 32-byte hex import PQ PSK (required when TA `has_import_pq_psk == true`).
+    #[arg(long)]
+    pub pq_psk_file: Option<PathBuf>,
+    /// Read 32-byte hex import PQ PSK from stdin (mutually exclusive with `--pq-psk-file`).
+    #[arg(long, default_value_t = false, conflicts_with = "pq_psk_file")]
+    pub pq_psk_stdin: bool,
+    #[command(flatten)]
+    pub auth: AdminAuthArgs,
+    #[command(flatten)]
+    pub transport: TransportArgs,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct V25EmergencyRecoverArgs {
+    #[arg(long)]
+    pub slot_id: u8,
+    /// Optional 32-byte hex recovery audit ID (generated randomly if omitted).
+    #[arg(long)]
+    pub recovery_id: Option<String>,
+    /// Repeatable inclusive leaf range `FIRST:LAST` to burn (`1..=16` ranges).
+    #[arg(long = "skip-range", required = true)]
+    pub skip_ranges: Vec<String>,
+    #[arg(long)]
+    pub min_epoch: u64,
+    #[arg(long)]
+    pub max_epoch: u64,
+    #[arg(long)]
+    pub min_block_slot: Option<u64>,
+    #[arg(long)]
+    pub min_source_epoch: Option<u64>,
+    #[arg(long)]
+    pub min_target_epoch: Option<u64>,
+    /// Explicit safety confirmation that the old board is permanently destroyed with no tombstone.
+    #[arg(long, default_value_t = false)]
+    pub confirm_dead_board_no_tombstone: bool,
     #[command(flatten)]
     pub auth: AdminAuthArgs,
     #[command(flatten)]

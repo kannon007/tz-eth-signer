@@ -101,6 +101,7 @@ jobs:
           for wire_f in (
               "crates/tz-signer-wire/src/pq_v25.rs",
               "crates/tz-signer-wire/src/pq_v25_ext.rs",
+              "crates/tz-signer-wire/src/pq_v25_handover.rs",
               "crates/tz-signer-wire/src/admin_auth_v25.rs",
           ):
               txt = (root / wire_f).read_text(encoding="utf-8")

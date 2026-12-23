@@ -314,6 +314,11 @@ mod v25_unlocked_routes {
         assert_eq!(sj["v25_admin_nonce"], 3);
         assert_eq!(sj["active_slot_count"], 1);
         assert_eq!(sj["slots"][0]["xmss_pk"], encode_hex_0x(pk.as_bytes()));
+        assert_eq!(sj["slots"][0]["handover_state"], "NativeFresh");
+        assert!(sj["slots"][0]["expected_source_device_pk"].is_null());
+        assert_eq!(sj["device_attest_pk"].as_str().unwrap().len(), 66);
+        assert_eq!(sj["import_x25519_pk"].as_str().unwrap().len(), 66);
+        assert_eq!(sj["has_import_pq_psk"], false);
         assert!(sj["telemetry"].is_object());
 
         let (st, body) = mtls_request_h1(
@@ -373,6 +378,9 @@ mod v25_unlocked_routes {
             closed_intervals: vec![Eip8559IntervalV25 { first: 3, last: 4 }],
             highest_block_slot: None, highest_source_epoch: None, highest_target_epoch: None,
             source_revocation_receipt: None, transfer_id: [0x99; 32],
+            frozen: false, source_init_id: None, source_anchor_gen: None,
+            source_manifest_hash: None, source_device_pk: None,
+            handover_attestation_sig: None, require_verified_tombstone: false,
         }));
         let (st, raw) = mtls_request_h1(
             admin_addr, Arc::clone(&admin_cli), Method::POST, "/api/v1/tz/v25/eip8559/import",

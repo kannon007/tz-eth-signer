@@ -4,6 +4,7 @@
 use alloc::vec::Vec;
 use tz_signer_wire::pq_v25::{CeremonyStatusV25, LeanXmssV25PublicKey};
 use tz_signer_wire::pq_v25_ext::{StatusResponseV25, TaTelemetryV25, ValidatorSlotSummaryV25};
+use tz_signer_wire::pq_v25_handover::SlotHandoverStateV25;
 use tz_signer_wire::TaError;
 use tz_v5::boot_classify::DiskClassification;
 use tz_v5::boot_seal::{
@@ -192,7 +193,12 @@ impl V5CleanSlateStore {
         let mut slots = Vec::new();
         if let (Some(sdir), Some(swm), Some(cold)) = (&self.sdir, &self.swm, &self.cold) {
             for entry in &sdir.entries {
-                let dpa_strikes = cold.slot(entry.slot_id).map_or(0, |c| c.dpa_strikes);
+                let cold_slot = cold.slot(entry.slot_id);
+                let dpa_strikes = cold_slot.map_or(0, |c| c.dpa_strikes);
+                let handover_state = cold_slot
+                    .map_or(SlotHandoverStateV25::NativeFresh, |c| c.handover_state.to_wire());
+                let expected_source_device_pk =
+                    cold_slot.and_then(|c| c.expected_source_device_pk);
                 let next_leaf = swm.slot(entry.slot_id).map_or(0, |(mode, st)| match mode {
                     tz_v5::policy::Mode::Orbit => st.next,
                     tz_v5::policy::Mode::Fixed => st.general,
@@ -210,6 +216,8 @@ impl V5CleanSlateStore {
                     tombstoned: entry.tombstoned,
                     dpa_strikes,
                     next_leaf,
+                    handover_state,
+                    expected_source_device_pk,
                 });
             }
         }
@@ -254,6 +262,9 @@ impl V5CleanSlateStore {
             slots,
             active_ceremony,
             telemetry,
+            device_attest_pk: self.vault.as_ref().map(VaultV5::device_attest_pk),
+            import_x25519_pk: self.vault.as_ref().map(VaultV5::import_x25519_pk),
+            has_import_pq_psk: self.vault.as_ref().is_some_and(|v| v.import_pq_psk.is_some()),
         }
     }
 }

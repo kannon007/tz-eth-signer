@@ -185,3 +185,152 @@ fn handover_bundle_validation_merge_and_revocation_receipt() {
     assert!(receipt.is_revoked());
     assert_eq!(receipt.gen, 0);
 }
+
+fn sample_attestation_input<'a>(
+    closed: &'a Closed,
+    receipt: [u8; 48],
+) -> HandoverAttestationInput<'a> {
+    HandoverAttestationInput {
+        frozen: true,
+        source_init_id: [0x11; 32],
+        source_anchor_gen: 7,
+        source_manifest_hash: [0x22; 32],
+        source_device_pk: [0x33; 32],
+        transfer_id: [0x44; 32],
+        genesis_validators_root: [0x55; 32],
+        xmss_pk: [0x66; 40],
+        closed,
+        highest_block_slot: Some(128),
+        highest_vote: Some((3, 5)),
+        revocation_receipt: receipt,
+    }
+}
+
+#[test]
+fn handover_attestation_digest_determinism_sensitivity_canonical_and_rejections() {
+    assert_eq!(HANDOVER_ATTEST_DOMAIN, b"TZ-EIP8559-HANDOVER-V5");
+    assert_eq!(HANDOVER_ATTEST_DOMAIN.len(), 22);
+    assert_eq!(HANDOVER_ATTEST_SCHEMA_VERSION, 1);
+    assert_eq!(EIP8559_VERSION, 6);
+    assert_eq!(tz_v5::boot_seal::V5_FORMAT_VERSION, 5);
+
+    let active = AnchorV5::active(7, [0x22; 32]).unwrap();
+    let receipt = revocation_receipt([0x11; 32], &active, [0x44; 32])
+        .unwrap()
+        .encode()
+        .unwrap();
+
+    let mut c1 = Closed::default();
+    c1.import(&[(0, 5), (10, 20)]).unwrap();
+    let base_in = sample_attestation_input(&c1, receipt);
+    let base_digest = compute_handover_attestation_digest(&base_in).unwrap();
+    assert_eq!(compute_handover_attestation_digest(&base_in).unwrap(), base_digest);
+
+    // Canonical interval equivalence: unsorted/adjacent/overlapping produce identical digest.
+    let mut c2 = Closed::default();
+    c2.import(&[(15, 20), (3, 5), (0, 2), (10, 16)]).unwrap();
+    assert_eq!(c1, c2);
+    let eq_in = HandoverAttestationInput { closed: &c2, ..base_in.clone() };
+    assert_eq!(compute_handover_attestation_digest(&eq_in).unwrap(), base_digest);
+
+    // None vs Some(0) block watermark and None vs Some((0, 0)) vote watermark are distinct.
+    let mut blk_none = base_in.clone();
+    blk_none.highest_block_slot = None;
+    let mut blk_zero = base_in.clone();
+    blk_zero.highest_block_slot = Some(0);
+    assert_ne!(
+        compute_handover_attestation_digest(&blk_none).unwrap(),
+        compute_handover_attestation_digest(&blk_zero).unwrap()
+    );
+
+    let mut vote_none = base_in.clone();
+    vote_none.highest_vote = None;
+    let mut vote_zero = base_in.clone();
+    vote_zero.highest_vote = Some((0, 0));
+    assert_ne!(
+        compute_handover_attestation_digest(&vote_none).unwrap(),
+        compute_handover_attestation_digest(&vote_zero).unwrap()
+    );
+
+    // Per-field single-byte sensitivity across every byte of every array field.
+    for i in 0..32 {
+        let mut x = base_in.clone();
+        x.source_init_id[i] ^= 0x01;
+        assert_ne!(compute_handover_attestation_digest(&x).unwrap(), base_digest);
+
+        let mut x = base_in.clone();
+        x.source_manifest_hash[i] ^= 0x01;
+        assert_ne!(compute_handover_attestation_digest(&x).unwrap(), base_digest);
+
+        let mut x = base_in.clone();
+        x.source_device_pk[i] ^= 0x01;
+        assert_ne!(compute_handover_attestation_digest(&x).unwrap(), base_digest);
+
+        let mut x = base_in.clone();
+        x.transfer_id[i] ^= 0x01;
+        assert_ne!(compute_handover_attestation_digest(&x).unwrap(), base_digest);
+
+        let mut x = base_in.clone();
+        x.genesis_validators_root[i] ^= 0x01;
+        assert_ne!(compute_handover_attestation_digest(&x).unwrap(), base_digest);
+    }
+    for i in 0..40 {
+        let mut x = base_in.clone();
+        x.xmss_pk[i] ^= 0x01;
+        assert_ne!(compute_handover_attestation_digest(&x).unwrap(), base_digest);
+    }
+    for i in 0..48 {
+        let mut x = base_in.clone();
+        x.revocation_receipt[i] ^= 0x01;
+        assert_ne!(compute_handover_attestation_digest(&x).unwrap(), base_digest);
+    }
+    for shift in 0..8u32 {
+        let mut x = base_in.clone();
+        x.source_anchor_gen ^= 1u64 << (shift * 8);
+        assert_ne!(compute_handover_attestation_digest(&x).unwrap(), base_digest);
+
+        let mut x = base_in.clone();
+        x.highest_block_slot = Some(128 ^ (1u64 << (shift * 8)));
+        assert_ne!(compute_handover_attestation_digest(&x).unwrap(), base_digest);
+    }
+    let mut vote_diff = base_in.clone();
+    vote_diff.highest_vote = Some((4, 5));
+    assert_ne!(compute_handover_attestation_digest(&vote_diff).unwrap(), base_digest);
+    let mut vote_diff2 = base_in.clone();
+    vote_diff2.highest_vote = Some((3, 6));
+    assert_ne!(compute_handover_attestation_digest(&vote_diff2).unwrap(), base_digest);
+
+    let mut c3 = Closed::default();
+    c3.import(&[(0, 5), (10, 21)]).unwrap();
+    let iv_diff = HandoverAttestationInput { closed: &c3, ..base_in.clone() };
+    assert_ne!(compute_handover_attestation_digest(&iv_diff).unwrap(), base_digest);
+
+    // Zero / invalid invariant rejections.
+    let mut bad = base_in.clone();
+    bad.frozen = false;
+    assert_eq!(compute_handover_attestation_digest(&bad), Err(HandoverError::InvalidAttestationInput));
+
+    let mut bad = base_in.clone();
+    bad.source_init_id = [0u8; 32];
+    assert_eq!(compute_handover_attestation_digest(&bad), Err(HandoverError::InvalidAttestationInput));
+
+    let mut bad = base_in.clone();
+    bad.source_anchor_gen = 0;
+    assert_eq!(compute_handover_attestation_digest(&bad), Err(HandoverError::InvalidAttestationInput));
+
+    let mut bad = base_in.clone();
+    bad.source_manifest_hash = [0u8; 32];
+    assert_eq!(compute_handover_attestation_digest(&bad), Err(HandoverError::InvalidAttestationInput));
+
+    let mut bad = base_in.clone();
+    bad.transfer_id = [0u8; 32];
+    assert_eq!(compute_handover_attestation_digest(&bad), Err(HandoverError::InvalidAttestationInput));
+
+    let mut bad = base_in.clone();
+    bad.genesis_validators_root = [0u8; 32];
+    assert_eq!(compute_handover_attestation_digest(&bad), Err(HandoverError::GvrMismatch));
+
+    let mut bad = base_in.clone();
+    bad.highest_vote = Some((5, 5));
+    assert_eq!(compute_handover_attestation_digest(&bad), Err(HandoverError::MalformedFfg));
+}

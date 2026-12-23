@@ -22,7 +22,7 @@ use tz_signer_wire::{decode_frame, NetworkClass, Root};
 use zeroize::Zeroizing;
 
 #[test]
-fn all_12_v25_subcommands_parse_via_clap() {
+fn all_14_v25_subcommands_parse_via_clap() {
     let gvr = "0x1111111111111111111111111111111111111111111111111111111111111111";
     let pk32 = "0x2222222222222222222222222222222222222222222222222222222222222222";
     let pk40 = "0x33333333333333333333333333333333333333333333333333333333333333333333333333333333";
@@ -39,10 +39,12 @@ fn all_12_v25_subcommands_parse_via_clap() {
         &["tz-admin-cli", "v25-reset-dpa", "--slot-id", "0", "--signer", "0:file:k.json", "--tee"],
         &["tz-admin-cli", "v25-rotate-policy", "--slot-id", "0", "--mode", "fixed", "--signer", "0:file:k.json", "--tee"],
         &["tz-admin-cli", "v25-export-eip8559", "--slot-id", "0", "--freeze-for-handover", "--signer", "0:file:k.json", "--tee"],
-        &["tz-admin-cli", "v25-import-eip8559", "--file", "handover.json", "--signer", "0:file:k.json", "--tee"],
+        &["tz-admin-cli", "v25-import-eip8559", "--file", "handover.json", "--require-tombstone", "--signer", "0:file:k.json", "--tee"],
+        &["tz-admin-cli", "v25-import-validator", "--slot-id", "0", "--xmss-seed-file", "seed.hex", "--expected-source-device-pk", pk32, "--signer", "0:file:k.json", "--tee"],
+        &["tz-admin-cli", "v25-emergency-recover", "--slot-id", "0", "--skip-range", "0:99", "--min-epoch", "10", "--max-epoch", "500", "--min-block-slot", "319", "--min-source-epoch", "8", "--min-target-epoch", "9", "--confirm-dead-board-no-tombstone", "--signer", "0:file:k.json", "--tee"],
     ];
 
-    assert_eq!(cases.len(), 12);
+    assert_eq!(cases.len(), 14);
     for argv in cases {
         let parsed = Cli::try_parse_from(*argv).unwrap_or_else(|e| panic!("failed {:?}: {e}", argv));
         assert!(matches!(
@@ -59,6 +61,8 @@ fn all_12_v25_subcommands_parse_via_clap() {
                 | Command::V25RotatePolicy(_)
                 | Command::V25ExportEip8559(_)
                 | Command::V25ImportEip8559(_)
+                | Command::V25ImportValidator(_)
+                | Command::V25EmergencyRecover(_)
         ));
     }
 }

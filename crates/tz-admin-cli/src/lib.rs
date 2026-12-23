@@ -14,7 +14,15 @@ pub mod commands_v25;
 mod commands_v25_eip8559;
 #[cfg(feature = "experimental-suites")]
 mod commands_v25_ops;
+#[cfg(feature = "experimental-suites")]
+mod commands_v25_query;
+#[cfg(feature = "experimental-suites")]
+mod commands_v25_recovery;
 pub mod eip2335;
+#[cfg(feature = "experimental-suites")]
+pub mod eip8559_v6_json;
+#[cfg(feature = "experimental-suites")]
+mod eip8559_v6_parse;
 pub mod secret_input;
 #[cfg(feature = "experimental-suites")]
 pub mod v25_admin_signer;

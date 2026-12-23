@@ -76,22 +76,22 @@ pub fn min_output_capacity_v25(
                 Ok(env) => match env.raw_action.first().copied() {
                     // 6: SignEip8483Pop (~2.4 KiB pq_data + pop_message + 2,264 B sig)
                     Some(6) => 3072,
-                    // 7: Eip8559Export (~320 B with 16 intervals + 48 B revocation receipt)
-                    Some(7) => 1024,
-                    // 1: GenerateValidator | 2: PromoteProductionCeremony
-                    Some(1 | 2) => 512,
-                    // 0, 3, 4, 5, 8: compact responses
+                    // 7: Eip8559Export (~560 B with 16 intervals + 48 B receipt + 64 B DeviceAttest sig)
+                    Some(7) => 1536,
+                    // 1: GenerateValidator | 2: PromoteProductionCeremony | 9: ImportValidator
+                    Some(1 | 2 | 9) => 512,
+                    // 10: EmergencySkipAheadRecover & other compact responses (0, 3, 4, 5, 8)
                     Some(_) => 256,
                     None => 64,
                 },
                 Err(_) => 64,
             },
             CMD_GENERATE_VALIDATOR_V25 | CMD_FINALIZE_TREE_V25 | CMD_FINALIZE_BATCH_V25 => 512,
-            CMD_EIP8559_EXPORT_V25 => 1024,
+            CMD_EIP8559_EXPORT_V25 => 1536,
             CMD_SIGN_V25 => 2560,
-            CMD_STATUS_V25 => 512usize
-                .saturating_add(slot_count.saturating_mul(80))
-                .clamp(512, MAX_WIRE_MESSAGE_SIZE),
+            CMD_STATUS_V25 => 640usize
+                .saturating_add(slot_count.saturating_mul(128))
+                .clamp(640, MAX_WIRE_MESSAGE_SIZE),
             CMD_GET_PUBKEYS_V25 => 64usize
                 .saturating_add(slot_count.saturating_mul(128))
                 .clamp(256, MAX_WIRE_MESSAGE_SIZE),
@@ -136,13 +136,27 @@ pub fn log_public_attestation_v25(
                         core::str::from_utf8(&init_hex),
                         core::str::from_utf8(&hash_hex),
                     ) {
-                        trace_println!(
-                            "[tz-signer-ta] CMD_INIT_V25 OK stage={:?} boot_state={:?} init_id=0x{} admin_set_hash=0x{}",
-                            resp.completed_stage,
-                            resp.boot_state,
-                            id_s,
-                            h_s
-                        );
+                        if let Some(dev_pk) = resp.device_attest_pk {
+                            let dev_hex = hex32(&dev_pk);
+                            if let Ok(d_s) = core::str::from_utf8(&dev_hex) {
+                                trace_println!(
+                                    "[tz-signer-ta] CMD_INIT_V25 OK stage={:?} boot_state={:?} init_id=0x{} admin_set_hash=0x{} device_attest_pk=0x{}",
+                                    resp.completed_stage,
+                                    resp.boot_state,
+                                    id_s,
+                                    h_s,
+                                    d_s
+                                );
+                            }
+                        } else {
+                            trace_println!(
+                                "[tz-signer-ta] CMD_INIT_V25 OK stage={:?} boot_state={:?} init_id=0x{} admin_set_hash=0x{}",
+                                resp.completed_stage,
+                                resp.boot_state,
+                                id_s,
+                                h_s
+                            );
+                        }
                     }
                 }
             }
@@ -207,10 +221,29 @@ pub fn log_public_attestation_v25(
                         }
                         AdminResponseV25::Eip8559Imported(r) => {
                             trace_println!(
-                                "[tz-signer-ta] AdminV25 Eip8559Imported OK slot={} intervals={} manifest_gen={}",
+                                "[tz-signer-ta] AdminV25 Eip8559Imported OK slot={} intervals={} manifest_gen={} unlocked={} verified_tombstone={}",
                                 r.slot_id,
                                 r.merged_interval_count,
-                                r.manifest_gen
+                                r.manifest_gen,
+                                r.unlocked_handover_lock,
+                                r.verified_tombstone
+                            );
+                        }
+                        AdminResponseV25::EmergencyRecovered {
+                            slot_id,
+                            skipped_leaf_count,
+                            merged_interval_count,
+                            new_lease,
+                            manifest_gen,
+                        } => {
+                            trace_println!(
+                                "[tz-signer-ta] AdminV25 EmergencyRecovered OK slot={} skipped_leaves={} intervals={} lease={}..={} manifest_gen={}",
+                                slot_id,
+                                skipped_leaf_count,
+                                merged_interval_count,
+                                new_lease.min_epoch,
+                                new_lease.max_epoch,
+                                manifest_gen
                             );
                         }
                     }

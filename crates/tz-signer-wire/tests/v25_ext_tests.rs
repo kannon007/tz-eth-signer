@@ -5,16 +5,18 @@ use tz_signer_wire::{
     decode_frame, encode_frame, AdminActionV25, AdminKeyV25, AdminPolicyV25, AdminResponseV25,
     BootStateV25, CeremonyStatusV25, DisableValidatorV25, Eip8483PqDataV25,
     Eip8559ExportRequestV25, Eip8559ExportResponseV25, Eip8559ImportRequestV25,
-    Eip8559ImportResponseV25, Eip8559IntervalV25, EpochLease, Erc8517Role, Fork, ForkInfo,
-    GenerateValidatorRequestV25, InitResponseV25, InitStageV25, LeanXmssV25Message,
-    LeanXmssV25PublicKey, LeanXmssV25Signature, PromoteProductionCeremonyV25, ResetDpaLockoutV25,
-    RotatePolicyV25, SignEip8483PopV25, SignV25Request, SignV25Response, StatusResponseV25,
-    StorageFaultV25, TaError, TaTelemetryV25, V25ConsensusDuty, V5Mode, ValidatorPubkeyInfoV25,
+    Eip8559ImportResponseV25, Eip8559IntervalV25, EmergencySkipAheadRecoverV25, EpochLease,
+    Erc8517Role, Fork, ForkInfo, GenerateValidatorRequestV25, ImportValidatorV25, InitResponseV25,
+    InitStageV25, LeanXmssV25Message, LeanXmssV25PublicKey, LeanXmssV25Signature,
+    PromoteProductionCeremonyV25, ResetDpaLockoutV25, RotatePolicyV25, SignEip8483PopV25,
+    SignV25Request, SignV25Response, SlotHandoverStateV25, StatusResponseV25, StorageFaultV25,
+    TaError, TaTelemetryV25, V25ConsensusDuty, V5KeyImportSecret, V5Mode, ValidatorPubkeyInfoV25,
     ValidatorSlotId, ValidatorSlotSummaryV25, ValidatorTargetV25, WireError,
     CMD_EIP8559_EXPORT_V25, CMD_EIP8559_IMPORT_V25, CMD_SIGN_V25, EIP8483_BUILDER_PQ_DATA_LEN,
     EIP8483_VALIDATOR_PQ_DATA_LEN, V25_MESSAGE_LEN, V25_PUBLIC_KEY_LEN, V25_SIGNATURE_LEN,
     V25_UPPER_PATH_LEN, V5_ANCHOR_LEN, V5_MAX_CLOSED_INTERVALS, V5_MAX_VALIDATORS_WIRE,
 };
+use zeroize::Zeroize;
 
 fn sample_pk(seed: u8) -> LeanXmssV25PublicKey {
     LeanXmssV25PublicKey::from_bytes([seed; V25_PUBLIC_KEY_LEN])
@@ -48,6 +50,8 @@ fn status_response_v25_roundtrip_and_bounds() {
             tombstoned: false,
             dpa_strikes: 0,
             next_leaf: 42,
+            handover_state: SlotHandoverStateV25::HandoverLocked,
+            expected_source_device_pk: Some([0x77; 32]),
         }],
         active_ceremony: Some(CeremonyStatusV25 {
             slot_id: ValidatorSlotId(1),
@@ -65,6 +69,9 @@ fn status_response_v25_roundtrip_and_bounds() {
             peak_stack_bytes: 28_672,
             last_batch_rpmb_write_delta: 17,
         }),
+        device_attest_pk: Some([0x44; 32]),
+        import_x25519_pk: Some([0x55; 32]),
+        has_import_pq_psk: true,
     };
     let enc = encode_frame(&status).unwrap();
     assert_eq!(decode_frame::<StatusResponseV25>(&enc).unwrap(), status);
@@ -82,6 +89,8 @@ fn status_response_v25_roundtrip_and_bounds() {
             tombstoned: false,
             dpa_strikes: 0,
             next_leaf: 0,
+            handover_state: SlotHandoverStateV25::NativeFresh,
+            expected_source_device_pk: None,
         })
         .collect();
     assert_eq!(
@@ -169,6 +178,12 @@ fn eip8559_handover_and_sign_v25_and_all_admin_actions_roundtrip() {
         highest_target_epoch: Some(2),
         frozen: true,
         revocation_receipt: Some([0xcc; V5_ANCHOR_LEN]),
+        source_init_id: [0x11; 32],
+        source_device_pk: [0x22; 32],
+        source_anchor_gen: Some(9),
+        source_manifest_hash: Some([0x33; 32]),
+        transfer_id: Some([0xaa; 32]),
+        handover_attestation_sig: Some([0x44; 64]),
     };
     assert!(export_resp.closed_intervals[0].is_valid());
     assert_eq!(
@@ -197,11 +212,20 @@ fn eip8559_handover_and_sign_v25_and_all_admin_actions_roundtrip() {
         highest_target_epoch: Some(2),
         source_revocation_receipt: Some([0xcc; V5_ANCHOR_LEN]),
         transfer_id: [0xaa; 32],
+        frozen: true,
+        source_init_id: Some([0x11; 32]),
+        source_anchor_gen: Some(9),
+        source_manifest_hash: Some([0x33; 32]),
+        source_device_pk: Some([0x22; 32]),
+        handover_attestation_sig: Some([0x44; 64]),
+        require_verified_tombstone: true,
     };
     let import_resp = Eip8559ImportResponseV25 {
         slot_id: 3,
         merged_interval_count: 1,
         manifest_gen: 14,
+        unlocked_handover_lock: true,
+        verified_tombstone: true,
     };
 
     let init_resp = InitResponseV25 {
@@ -209,6 +233,7 @@ fn eip8559_handover_and_sign_v25_and_all_admin_actions_roundtrip() {
         completed_stage: InitStageV25::S5SealAndAnchor,
         boot_state: BootStateV25::P5Sealed,
         admin_set_hash: [0x29; 32],
+        device_attest_pk: Some([0x39; 32]),
     };
     assert_eq!(
         decode_frame::<InitResponseV25>(&encode_frame(&init_resp).unwrap()).unwrap(),
@@ -287,8 +312,29 @@ fn eip8559_handover_and_sign_v25_and_all_admin_actions_roundtrip() {
         }),
         AdminActionV25::Eip8559Export(export_req),
         AdminActionV25::Eip8559Import(import_req),
+        AdminActionV25::ImportValidator(ImportValidatorV25 {
+            slot_id: 4,
+            log_lifetime: 8,
+            mode: V5Mode::Orbit,
+            role: Erc8517Role::Validator,
+            erc8517_account: Some(5),
+            expected_source_device_pk: Some([0x22; 32]),
+            ephemeral_x25519_pk: [0x33; 32],
+            ciphertext: vec![0xab; 48],
+        }),
+        AdminActionV25::EmergencySkipAheadRecover(EmergencySkipAheadRecoverV25 {
+            slot_id: 4,
+            recovery_id: [0x77; 32],
+            skip_closed_intervals: vec![Eip8559IntervalV25 { first: 0, last: 99 }],
+            new_lease: EpochLease { min_epoch: 10, max_epoch: 500 },
+            min_block_slot: Some(319),
+            min_source_epoch: Some(8),
+            min_target_epoch: Some(9),
+        }),
     ];
-    for action in actions {
+    for (idx, action) in actions.into_iter().enumerate() {
+        let raw = postcard::to_allocvec(&action).unwrap();
+        assert_eq!(raw[0], idx as u8);
         assert_eq!(decode_frame::<AdminActionV25>(&encode_frame(&action).unwrap()).unwrap(), action);
     }
 
@@ -308,11 +354,73 @@ fn eip8559_handover_and_sign_v25_and_all_admin_actions_roundtrip() {
         },
         AdminResponseV25::Eip8559Exported(export_resp),
         AdminResponseV25::Eip8559Imported(import_resp),
+        AdminResponseV25::EmergencyRecovered {
+            slot_id: 4,
+            skipped_leaf_count: 100,
+            merged_interval_count: 1,
+            new_lease: EpochLease { min_epoch: 10, max_epoch: 500 },
+            manifest_gen: 19,
+        },
     ];
-    for response in responses {
+    for (idx, response) in responses.into_iter().enumerate() {
+        let raw = postcard::to_allocvec(&response).unwrap();
+        assert_eq!(raw[0], idx as u8);
         assert_eq!(
             decode_frame::<AdminResponseV25>(&encode_frame(&response).unwrap()).unwrap(),
             response
         );
     }
+}
+
+#[test]
+fn ta_error_discriminant_23_and_v5_key_import_secret_redaction_and_zeroize() {
+    assert_eq!(postcard::to_allocvec(&TaError::NotInitialized).unwrap(), vec![0]);
+    assert_eq!(postcard::to_allocvec(&TaError::BatchLimitExceeded).unwrap(), vec![22]);
+    assert_eq!(postcard::to_allocvec(&TaError::ValidatorHandoverLocked).unwrap(), vec![23]);
+    assert_eq!(
+        decode_frame::<TaError>(&encode_frame(&TaError::ValidatorHandoverLocked).unwrap()).unwrap(),
+        TaError::ValidatorHandoverLocked
+    );
+
+    let mut sec = V5KeyImportSecret { xmss_seed: [0xA5; 32], bls_sk: Some([0x5A; 32]) };
+    assert_eq!(format!("{sec:?}"), "V5KeyImportSecret(<redacted>)");
+    assert_eq!(
+        decode_frame::<V5KeyImportSecret>(&encode_frame(&sec).unwrap()).unwrap(),
+        sec
+    );
+    sec.zeroize();
+    assert_eq!(sec.xmss_seed, [0u8; 32]);
+    assert!(sec.bls_sk.is_none());
+
+    let imp = ImportValidatorV25 {
+        slot_id: 0,
+        log_lifetime: 8,
+        mode: V5Mode::Fixed,
+        role: Erc8517Role::Validator,
+        erc8517_account: None,
+        expected_source_device_pk: Some([0x11; 32]),
+        ephemeral_x25519_pk: [0x22; 32],
+        ciphertext: vec![0x33; 32],
+    };
+    assert_eq!(imp.validate_shape(), Ok(()));
+    let mut bad_imp = imp.clone();
+    bad_imp.ciphertext = vec![0x33; 15];
+    assert_eq!(bad_imp.validate_shape(), Err(TaError::InvalidFrame));
+    let mut bad_pk = imp;
+    bad_pk.expected_source_device_pk = Some([0u8; 32]);
+    assert_eq!(bad_pk.validate_shape(), Err(TaError::PolicyViolation));
+
+    let rec = EmergencySkipAheadRecoverV25 {
+        slot_id: 0,
+        recovery_id: [0x99; 32],
+        skip_closed_intervals: vec![Eip8559IntervalV25 { first: 0, last: 10 }],
+        new_lease: EpochLease { min_epoch: 1, max_epoch: 100 },
+        min_block_slot: Some(31),
+        min_source_epoch: Some(0),
+        min_target_epoch: Some(1),
+    };
+    assert_eq!(rec.validate_shape(), Ok(()));
+    let mut empty_rec = rec;
+    empty_rec.skip_closed_intervals.clear();
+    assert_eq!(empty_rec.validate_shape(), Err(TaError::PolicyViolation));
 }

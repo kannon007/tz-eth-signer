@@ -47,6 +47,9 @@ Phases verified live in QEMU ARMv8 OP-TEE (CFG_RPMB_FS=y, CFG_REE_FS=n):
   Phase 3c: Cold reboot 1 -> ceremony resume, multi-slot steady-state signing, real S-EL0 heap/stack/RPMB telemetry,
             EIP-8559 import/export + --freeze-for-handover (Anchor_v5 gen==0 revocation receipt).
   Phase 3d: Cold reboot 2 -> permanent F3/RevokedTombstone refusal across PQ, BLS, and admin commands.
+  Phase 3e: Replacement Board B (independent empty RPMB + cold reboot) -> distinct device_attest_pk,
+            ImportValidatorV25 HandoverLocked, unfrozen/tampered rejections, Board A tombstone unlock,
+            EmergencySkipAheadRecoverV25 ([0, 7]), and cold-reboot persistence.
   Phase 1b/2b: Default & experimental-locked TAs refuse operational V5 RPMB disk with F4 StorageNotAvailable.
 EOF
 }
@@ -93,7 +96,7 @@ check_guardrails() {
     fi
     local base_dir phase_dir
     base_dir="$(dirname "${ISOLATED_RPMB}")"
-    for phase_dir in phase1-default-bls phase2-exp-locked phase3-dev-unlocked phase3-f4-v4-disk phase1-f4-v5-disk phase2-f4-v5-disk v5-operational-snapshot; do
+    for phase_dir in phase1-default-bls phase2-exp-locked phase3-dev-unlocked phase3-f4-v4-disk phase3-replacement-board phase1-f4-v5-disk phase2-f4-v5-disk v5-operational-snapshot; do
       if [[ -e "${base_dir}/${phase_dir}" ]]; then
         die "Isolated RPMB phase directory '${base_dir}/${phase_dir}' already exists; pass --allow-reset-isolated to reset"
       fi
@@ -208,6 +211,9 @@ run_phase3_v5_unlocked_acceptance() {
   qemu_ctl stop
 
   log "  [3b] Boot 1 on clean V5 B0 disk: BootSeal S1..S5 + M-of-N hybrid PQ admin, BLS+PQ coexistence, >=3 slots, b=32 ceremony"
+  if [[ "${DRY_RUN}" == "0" ]]; then
+    rm -f "${ACTIVE_OUT_DIR}/v5-handover-transfer.json"
+  fi
   prepare_phase_rpmb "phase3-dev-unlocked"
   qemu_ctl start
   qemu_ctl exec-guest "${HARNESS_GUEST}" v25_p0_accept "${STATE_GUEST}" --phase v5-boot1
@@ -229,6 +235,14 @@ run_phase3_v5_unlocked_acceptance() {
   log "  [3c->3d] Cold reboot 2: confirm permanent F3/RevokedTombstone refusal after restart"
   qemu_ctl reboot
   qemu_ctl exec-guest "${HARNESS_GUEST}" v25_p0_accept "${STATE_GUEST}" --phase v5-boot3-revoked
+  qemu_ctl stop
+
+  log "  [3e] Replacement Board B (independent empty RPMB + cold reboot): HandoverLocked -> tombstone unlock & emergency skip-ahead"
+  prepare_phase_rpmb "phase3-replacement-board"
+  qemu_ctl start
+  qemu_ctl exec-guest "${HARNESS_GUEST}" v25_p0_accept "${STATE_GUEST}" --phase v5-boot4-handover
+  qemu_ctl reboot
+  qemu_ctl exec-guest "${HARNESS_GUEST}" v25_p0_accept "${STATE_GUEST}" --phase v5-boot4-handover-reboot
   qemu_ctl stop
 }
 

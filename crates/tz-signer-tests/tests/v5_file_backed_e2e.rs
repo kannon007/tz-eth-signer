@@ -84,6 +84,7 @@ fn file_backed_v5_bootstrap_sign_cold_reboot_and_freeze_tombstone() {
         stage: InitStageV25::FullBootstrap,
         expected_init_id: None,
         admin_signatures: Vec::new(),
+        pq_psk: None,
     };
     let init_id = compute_init_id_v5_for_request(&init).unwrap();
     init.admin_signatures.push(AdminSignatureV25 {

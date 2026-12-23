@@ -10,7 +10,7 @@ use tz_signer_wire::pq_v25::{Erc8517Role, LeanXmssV25PublicKey, V5Mode, V5_MAX_V
 use tz_signer_wire::{TaError, ValidatorSlotId};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
-pub const V25_CEREMONY_VERSION: u8 = 5;
+pub const V25_CEREMONY_VERSION: u8 = 6;
 pub const V25_PRODUCTION_CHUNK_LEAVES: u32 = 1 << 20;
 pub const V25_PRODUCTION_CHUNKS: u32 = 4096;
 pub const V25_SUBCHUNKS_PER_CHUNK: u16 = 4096;
@@ -37,6 +37,11 @@ pub struct V25ProductionCeremony {
     pub chunk_frontier: [[u8; 20]; 12],
     pub final_root: Option<[u8; 20]>,
     pub promoted: bool,
+    #[zeroize(skip)]
+    pub handover_locked: bool,
+    #[zeroize(skip)]
+    pub expected_source_device_pk: Option<[u8; 32]>,
+    pub imported_bls_sk: Option<[u8; 32]>,
 }
 
 impl fmt::Debug for V25ProductionCeremony {
@@ -53,6 +58,9 @@ impl fmt::Debug for V25ProductionCeremony {
             .field("next_subchunk", &self.next_subchunk)
             .field("final_root", &self.final_root)
             .field("promoted", &self.promoted)
+            .field("handover_locked", &self.handover_locked)
+            .field("expected_source_device_pk", &self.expected_source_device_pk)
+            .field("has_imported_bls_sk", &self.imported_bls_sk.is_some())
             .finish()
     }
 }
@@ -79,6 +87,26 @@ impl V25ProductionCeremony {
             chunk_frontier: [[0u8; 20]; 12],
             final_root: None,
             promoted: false,
+            handover_locked: false,
+            expected_source_device_pk: None,
+            imported_bls_sk: None,
+        }
+    }
+
+    pub fn new_imported(
+        slot_id: u8,
+        mode: V5Mode,
+        role: Erc8517Role,
+        erc8517_account: Option<u32>,
+        seed: [u8; 32],
+        expected_source_device_pk: Option<[u8; 32]>,
+        imported_bls_sk: Option<[u8; 32]>,
+    ) -> Self {
+        Self {
+            handover_locked: true,
+            expected_source_device_pk,
+            imported_bls_sk,
+            ..Self::new(slot_id, mode, role, erc8517_account, seed)
         }
     }
 
@@ -190,8 +218,13 @@ impl V25ProductionCeremony {
             || (s.next_chunk == V25_PRODUCTION_CHUNKS && s.next_subchunk != 0)
             || (s.final_root.is_some() != (s.next_chunk == V25_PRODUCTION_CHUNKS))
             || (s.promoted && s.final_root.is_none())
+            || (!s.handover_locked && (s.expected_source_device_pk.is_some() || s.imported_bls_sk.is_some()))
         {
             return Err(TaError::StorageError);
+        }
+        if let Some(pk) = s.expected_source_device_pk {
+            crate::crypto::admin_auth::validate_ed25519_pk(&pk)
+                .map_err(|_| TaError::StorageError)?;
         }
         Ok(s)
     }
@@ -202,21 +235,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ceremony_encode_stays_under_580_bytes_and_validates_invariants() {
-        let mut c = V25ProductionCeremony::new(2, V5Mode::Orbit, Erc8517Role::Validator, Some(7), [3; 32]);
+    fn ceremony_encode_stays_under_640_bytes_and_validates_invariants() {
+        let c = V25ProductionCeremony::new(2, V5Mode::Orbit, Erc8517Role::Validator, Some(7), [3; 32]);
         let enc = c.encode().unwrap();
-        assert!(enc.len() <= 580, "ceremony len {} > 580", enc.len());
+        assert!(enc.len() <= 640, "ceremony len {} > 640", enc.len());
         assert_eq!(V25ProductionCeremony::decode(&enc).unwrap(), c);
 
         let mut trailing = enc;
         trailing.push(0);
         assert_eq!(V25ProductionCeremony::decode(&trailing), Err(TaError::StorageError));
 
-        c.next_chunk = 4096;
-        c.final_root = Some([0xAA; 20]);
-        c.next_subchunk = 0;
-        let final_enc = c.encode().unwrap();
-        assert!(final_enc.len() <= 580, "final ceremony len {} > 580", final_enc.len());
-        assert_eq!(V25ProductionCeremony::decode(&final_enc).unwrap(), c);
+        let dev_pk = ed25519_dalek::SigningKey::from_bytes(&[9; 32])
+            .verifying_key()
+            .to_bytes();
+        let mut imp = V25ProductionCeremony::new_imported(
+            2,
+            V5Mode::Orbit,
+            Erc8517Role::Validator,
+            Some(7),
+            [3; 32],
+            Some(dev_pk),
+            Some([4; 32]),
+        );
+        imp.next_chunk = 4096;
+        imp.final_root = Some([0xAA; 20]);
+        imp.next_subchunk = 0;
+        let final_enc = imp.encode().unwrap();
+        assert!(final_enc.len() <= 640, "final ceremony len {} > 640", final_enc.len());
+        assert_eq!(V25ProductionCeremony::decode(&final_enc).unwrap(), imp);
     }
 }

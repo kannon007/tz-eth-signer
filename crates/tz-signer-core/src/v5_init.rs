@@ -1,6 +1,7 @@
 //! Clean-slate `CMD_INIT_V25` (`BootSeal` S1..S5) bootstrap & same-`init_id` resumption.
 
 use alloc::vec::Vec;
+use subtle::ConstantTimeEq;
 use tz_signer_wire::admin_auth_v25::{InitRequestV25, InitResponseV25, InitStageV25};
 use tz_signer_wire::TaError;
 use tz_v5::boot_classify::{DiskClassification, P3ResumeStep, P4ResumeStep};
@@ -10,6 +11,7 @@ use tz_v5::boot_seal::{
 use tz_v5::swm_table::SwmTableV5;
 use zeroize::Zeroizing;
 
+use crate::crypto::admin_auth::validate_ed25519_pk;
 use crate::crypto::admin_auth_v25::{
     compute_admin_set_hash_v25, compute_init_id_v5_for_request, verify_init_v25_self_signatures,
 };
@@ -90,9 +92,22 @@ pub fn execute_init_v25<S: SecureStorage, E: EntropySource>(
     // S2: Vault_v5 (gen = 1)
     if target >= 2 && matches!(store.classification, DiskClassification::P1 { .. }) {
         let mut master_seed = Zeroizing::new([0u8; 32]);
+        let mut device_attest_sk = Zeroizing::new([0u8; 32]);
+        let mut import_x25519_sk = Zeroizing::new([0u8; 32]);
         entropy
             .fill_random(master_seed.as_mut_slice())
             .map_err(|_| TaError::CryptoError)?;
+        entropy
+            .fill_random(device_attest_sk.as_mut_slice())
+            .map_err(|_| TaError::CryptoError)?;
+        entropy
+            .fill_random(import_x25519_sk.as_mut_slice())
+            .map_err(|_| TaError::CryptoError)?;
+        if bool::from(device_attest_sk.ct_eq(&[0u8; 32]))
+            || bool::from(import_x25519_sk.ct_eq(&[0u8; 32]))
+        {
+            return Err(TaError::CryptoError);
+        }
         let vault = VaultV5 {
             version: V5_DATA_VERSION,
             gen: 1,
@@ -109,8 +124,12 @@ pub fn execute_init_v25<S: SecureStorage, E: EntropySource>(
             policy_config: req.policy.clone(),
             epoch_lease: req.epoch_lease,
             master_seed: *master_seed,
+            device_attest_sk: *device_attest_sk,
+            import_x25519_sk: *import_x25519_sk,
+            import_pq_psk: req.pq_psk,
             slots: Vec::new(),
         };
+        validate_ed25519_pk(&vault.device_attest_pk()).map_err(|_| TaError::CryptoError)?;
         let raw = vault.encode()?;
         write_and_verify_raw(storage, V5_OBJ_VAULT_A, &raw)?;
         store.vault_hash = Some(sha256_bytes(&raw));
@@ -223,10 +242,12 @@ pub fn execute_init_v25<S: SecureStorage, E: EntropySource>(
     }
 
     let admin_set_hash = compute_admin_set_hash_v25(&req.admin_policy);
+    let device_attest_pk = store.vault.as_ref().map(VaultV5::device_attest_pk);
     Ok(InitResponseV25 {
         init_id,
         completed_stage: completed,
         boot_state: store.boot_state,
         admin_set_hash,
+        device_attest_pk,
     })
 }

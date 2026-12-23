@@ -198,6 +198,7 @@ foreach ($f in $rsFiles) {
 $panicFreeWire = @(
     'crates\tz-signer-wire\src\pq_v25.rs',
     'crates\tz-signer-wire\src\pq_v25_ext.rs',
+    'crates\tz-signer-wire\src\pq_v25_handover.rs',
     'crates\tz-signer-wire\src\admin_auth_v25.rs'
 )
 foreach ($rel in $panicFreeWire) {

@@ -262,6 +262,7 @@ fn h8_h13_m15_capacity_cli_bool_flags_and_status_codes() {
     assert!(!is_read_only_cmd(CMD_INIT));
 
     assert_eq!(ta_error_http_status(TaError::InvalidSignature), 500);
+    assert_eq!(ta_error_http_status(TaError::ValidatorHandoverLocked), 403);
 
     let d0 = HttpDaemonArgs::try_parse_from(["tz-signer-http"]).unwrap();
     assert!(d0.enable_metrics);

@@ -10,14 +10,13 @@ use tz_signer_http::transport::{
 };
 use tz_signer_wire::admin_auth_v25::{InitRequestV25, InitResponseV25, InitStageV25};
 use tz_signer_wire::pq_v25::{
-    AdminActionV25, AdminPolicyV25, AdminResponseV25, Erc8517Role, GetPubkeysResponseV25,
-    LeanXmssV25PublicKey, LeanXmssV25Signature, V5Mode, ValidatorPubkeyInfoV25, V25_PUBLIC_KEY_LEN,
-    V25_SIGNATURE_LEN,
+    AdminActionV25, AdminPolicyV25, AdminResponseV25, Erc8517Role, LeanXmssV25PublicKey,
+    LeanXmssV25Signature, V5Mode, ValidatorPubkeyInfoV25, V25_PUBLIC_KEY_LEN, V25_SIGNATURE_LEN,
 };
 use tz_signer_wire::pq_v25_ext::{PromoteProductionCeremonyV25, StatusResponseV25};
 use tz_signer_wire::{
     Bytes20, EpochLease, PolicyConfig, PqConsensusMode, StatusResponse, ValidatorSlotId,
-    CMD_ADMIN_V25, CMD_GET_PUBKEYS_V25, CMD_GET_STATUS, CMD_INIT_V25, CMD_STATUS_V25,
+    CMD_ADMIN_V25, CMD_GET_STATUS, CMD_INIT_V25, CMD_STATUS_V25,
 };
 
 use crate::ceremony::{load_signer_spec, parse_hex_fixed};
@@ -28,6 +27,9 @@ use crate::commands_v25_eip8559::{run_v25_export_eip8559, run_v25_import_eip8559
 use crate::commands_v25_ops::{
     run_v25_disable, run_v25_generate, run_v25_reset_dpa, run_v25_rotate_policy, run_v25_sign_pop,
 };
+use crate::commands_v25_query::{run_v25_pubkeys, run_v25_status};
+use crate::commands_v25_recovery::{run_v25_emergency_recover, run_v25_import_validator};
+use crate::secret_input::load_optional_secret_hex32;
 pub use crate::v25_admin_signer::{
     parse_v25_admin_key_spec, sign_v25_admin_action, sign_v25_init_request,
 };
@@ -96,6 +98,16 @@ pub(crate) fn execute_v25(
             let owned = open_if_none(&args.transport, override_transport)?;
             let tr = override_transport.unwrap_or_else(|| owned.as_deref().unwrap());
             run_v25_import_eip8559(tr, &args)
+        }
+        Command::V25ImportValidator(args) => {
+            let owned = open_if_none(&args.transport, override_transport)?;
+            let tr = override_transport.unwrap_or_else(|| owned.as_deref().unwrap());
+            run_v25_import_validator(tr, &args)
+        }
+        Command::V25EmergencyRecover(args) => {
+            let owned = open_if_none(&args.transport, override_transport)?;
+            let tr = override_transport.unwrap_or_else(|| owned.as_deref().unwrap());
+            run_v25_emergency_recover(tr, &args)
         }
         _ => Err("non-v25 command routed to execute_v25".into()),
     }
@@ -195,13 +207,6 @@ pub(crate) fn parse_erc8517_role(s: &str) -> Result<Erc8517Role, String> {
     }
 }
 
-fn format_erc8517_role(r: Erc8517Role) -> &'static str {
-    match r {
-        Erc8517Role::Validator => "validator",
-        Erc8517Role::Builder => "builder",
-    }
-}
-
 fn parse_init_stage(s: &str) -> Result<InitStageV25, String> {
     match s.to_ascii_lowercase().as_str() {
         "s1" | "s1preparing" | "preparing" => Ok(InitStageV25::S1Preparing),
@@ -212,76 +217,6 @@ fn parse_init_stage(s: &str) -> Result<InitStageV25, String> {
         "full" | "fullbootstrap" => Ok(InitStageV25::FullBootstrap),
         _ => Err(format!("invalid --stage '{s}' (s1|s2|s3|s4|s5|full)")),
     }
-}
-
-pub(crate) fn format_v25_validator_info(v: &ValidatorPubkeyInfoV25) -> Value {
-    json!({
-        "slot_id": v.slot_id.0,
-        "bls_pk": v.bls_pk.map(|b| encode_hex_0x(&b)),
-        "xmss_pk": v.xmss_pk.as_ref().map(|x| encode_hex_0x(x.as_bytes())),
-        "xmss_root_finalized": v.xmss_root_finalized,
-    })
-}
-
-pub(crate) fn run_v25_status(tr: &dyn TeeTransport) -> Result<Value, String> {
-    let st = fetch_v25_status(tr)?;
-    let slots: Vec<Value> = st
-        .slots
-        .iter()
-        .map(|s| {
-            json!({
-                "slot_id": s.slot_id,
-                "mode": format_v5_mode(s.mode),
-                "role": format_erc8517_role(s.role),
-                "erc8517_account": s.erc8517_account,
-                "xmss_pk": s.xmss_pk.as_ref().map(|x| encode_hex_0x(x.as_bytes())),
-                "finalized": s.finalized,
-                "tombstoned": s.tombstoned,
-                "dpa_strikes": s.dpa_strikes,
-                "next_leaf": s.next_leaf,
-            })
-        })
-        .collect();
-    let ceremony = st.active_ceremony.as_ref().map(|c| {
-        json!({
-            "slot_id": c.slot_id.0,
-            "next_chunk": c.next_chunk,
-            "subchunk_count": c.subchunk_count,
-            "chunk_count": c.chunk_count,
-            "finalized": c.finalized,
-            "final_root": c.final_root.map(|r| encode_hex_0x(&r)),
-            "xmss_pk": c.xmss_pk.as_ref().map(|x| encode_hex_0x(x.as_bytes())),
-            "promoted": c.promoted,
-        })
-    });
-    let telemetry = st.telemetry.as_ref().map(|t| {
-        json!({
-            "resident_heap_bytes": t.resident_heap_bytes,
-            "peak_heap_bytes": t.peak_heap_bytes,
-            "peak_stack_bytes": t.peak_stack_bytes,
-            "last_batch_rpmb_write_delta": t.last_batch_rpmb_write_delta,
-        })
-    });
-    Ok(json!({
-        "boot_state": format!("{:?}", st.boot_state),
-        "storage_fault": st.storage_fault.map(|f| format!("{f:?}")),
-        "init_id": st.init_id.map(|id| encode_hex_0x(&id)),
-        "manifest_gen": st.manifest_gen,
-        "v25_admin_nonce": st.v25_admin_nonce,
-        "admin_xmss_last_leaves": st.admin_xmss_last_leaves,
-        "active_slot_count": st.active_slot_count,
-        "slots": slots,
-        "active_ceremony": ceremony,
-        "telemetry": telemetry,
-    }))
-}
-
-pub(crate) fn run_v25_pubkeys(tr: &dyn TeeTransport) -> Result<Value, String> {
-    let resp: GetPubkeysResponseV25 = invoke_ta_empty(tr, CMD_GET_PUBKEYS_V25)
-        .map_err(|e| e.to_string())?
-        .map_err(|e| format!("CMD_GET_PUBKEYS_V25 failed: {e:?}"))?;
-    let list: Vec<Value> = resp.validators.iter().map(format_v25_validator_info).collect();
-    Ok(Value::Array(list))
 }
 
 pub(crate) fn run_v25_init(tr: &dyn TeeTransport, args: &V25InitArgs) -> Result<Value, String> {
@@ -335,6 +270,12 @@ pub(crate) fn run_v25_init(tr: &dyn TeeTransport, args: &V25InitArgs) -> Result<
             .map(|id| parse_hex_fixed::<32>(id, "expected-init-id"))
             .transpose()?,
         admin_signatures: Vec::new(),
+        pq_psk: load_optional_secret_hex32(
+            args.pq_psk_file.as_deref(),
+            args.pq_psk_stdin,
+            "pq-psk",
+        )?
+        .map(|z| *z),
     };
 
     let init_id =
@@ -350,6 +291,7 @@ pub(crate) fn run_v25_init(tr: &dyn TeeTransport, args: &V25InitArgs) -> Result<
         "completed_stage": format!("{:?}", resp.completed_stage),
         "boot_state": format!("{:?}", resp.boot_state),
         "admin_set_hash": encode_hex_0x(&resp.admin_set_hash),
+        "device_attest_pk": resp.device_attest_pk.map(|pk| encode_hex_0x(&pk)),
         "threshold": args.threshold,
         "signers": req.admin_policy.signers.len(),
     }))

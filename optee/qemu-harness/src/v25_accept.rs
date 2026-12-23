@@ -11,6 +11,7 @@ use crate::tee::{
 };
 use crate::v25_accept_v5::{run_v5_boot1, run_v5_f4_refuse_v4_disk};
 use crate::v25_accept_v5_boot2::{run_v5_boot2, run_v5_boot3_revoked};
+use crate::v25_accept_v5_handover::{run_v5_boot4_handover, run_v5_boot4_handover_reboot};
 use crate::v25_harness::{default_v25_policy, ALL_V25_CMDS};
 
 pub fn make_v4_init_req(admins: &[SigningKey; 3], max_epoch: u64) -> InitRequest {
@@ -259,7 +260,7 @@ pub fn run_v25_p0_gate_check(phase_label: &str, state_path: Option<&str>) {
 pub fn parse_and_run_v25_accept(args: &[String]) {
     let usage = || -> ! {
         eprintln!(
-            "Usage: {} v25_p0_accept <state.json> --phase <default-bls-only|experimental-locked|f4-refuse-v5-disk-default|f4-refuse-v5-disk-exp|v5-f4-refuse-v4-disk|v5-boot1|v5-boot2|v5-boot3-revoked>",
+            "Usage: {} v25_p0_accept <state.json> --phase <default-bls-only|experimental-locked|f4-refuse-v5-disk-default|f4-refuse-v5-disk-exp|v5-f4-refuse-v4-disk|v5-boot1|v5-boot2|v5-boot3-revoked|v5-boot4-handover|v5-boot4-handover-reboot>",
             args[0]
         );
         std::process::exit(2);
@@ -280,6 +281,8 @@ pub fn parse_and_run_v25_accept(args: &[String]) {
         "v5-boot1" | "dev-unlocked-boot1" => run_v5_boot1(state_path),
         "v5-boot2" | "dev-unlocked-boot2" => run_v5_boot2(state_path),
         "v5-boot3-revoked" => run_v5_boot3_revoked(state_path),
+        "v5-boot4-handover" => run_v5_boot4_handover(state_path),
+        "v5-boot4-handover-reboot" => run_v5_boot4_handover_reboot(state_path),
         _ => usage(),
     }
 }

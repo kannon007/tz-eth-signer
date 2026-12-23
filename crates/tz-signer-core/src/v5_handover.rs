@@ -1,7 +1,9 @@
 //! EIP-8559 v6 offline handover export, `--freeze-for-handover` permanent `gen == 0`
-//! revocation tombstone, and atomic monotonic-union anti-rollback import.
+//! revocation tombstone with `DeviceAttest` Ed25519 attestation, and verified atomic
+//! monotonic-union anti-rollback import.
 
 use alloc::vec::Vec;
+use ed25519_dalek::{Signer as _, SigningKey};
 use subtle::ConstantTimeEq;
 use tz_signer_wire::pq_v25::LeanXmssV25PublicKey;
 use tz_signer_wire::pq_v25_ext::{
@@ -10,16 +12,23 @@ use tz_signer_wire::pq_v25_ext::{
 };
 use tz_signer_wire::TaError;
 use tz_v5::boot_classify::{DiskClassification, PostSealFault};
-use tz_v5::handover::{revocation_receipt, Closed, HandoverBundle, EIP8559_VERSION};
+use tz_v5::boot_seal::{compute_revocation_anchor, AnchorV5, ANCHOR_FLAG_REVOKED};
+use tz_v5::handover::{
+    compute_handover_attestation_digest, revocation_receipt, Closed, HandoverAttestationInput,
+    HandoverBundle, EIP8559_VERSION,
+};
 use tz_v5::policy::Mode;
+use zeroize::Zeroizing;
 
+use crate::crypto::admin_auth::{validate_ed25519_pk, verify_ed25519_strict};
 use crate::ledger::storage::{SecureStorage, V5_OBJ_ANCHOR};
 use crate::v5_store::{classification_to_wire, write_and_verify_raw, V5CleanSlateStore};
-use crate::v5_types::VaultV5;
+use crate::v5_types::{sha256_bytes, HandoverAuditRecord, SlotHandoverState, VaultV5};
 
 /// Exports complete EIP-8559 v6 closed intervals (`U = U_base ∪ hot(state, mode)`) and shared
-/// Block/FFG watermarks. When `freeze_for_handover == true`, writes a permanent `gen == 0`
-/// `AnchorV5` revocation tombstone to RPMB and immediately locks the engine permanently.
+/// Block/FFG watermarks. Refuses `HandoverLocked` slots with `TaError::ValidatorHandoverLocked`
+/// (0 RPMB writes). When `freeze_for_handover == true`, persists permanent `gen == 0` `AnchorV5`
+/// tombstone and locks the engine BEFORE signing the 64-byte `DeviceAttest` Ed25519 proof.
 pub fn execute_eip8559_export_v5<S: SecureStorage>(
     store: &mut V5CleanSlateStore,
     storage: &mut S,
@@ -27,6 +36,16 @@ pub fn execute_eip8559_export_v5<S: SecureStorage>(
     req: &Eip8559ExportRequestV25,
 ) -> Result<Eip8559ExportResponseV25, TaError> {
     store.require_operational()?;
+    let transfer_id_opt = if req.freeze_for_handover {
+        Some(
+            req.transfer_id
+                .filter(|id| *id != [0u8; 32])
+                .ok_or(TaError::PolicyViolation)?,
+        )
+    } else {
+        None
+    };
+
     let vault = store.vault.as_ref().ok_or(TaError::NotInitialized)?;
     let sdir = store.sdir.as_ref().ok_or(TaError::NotInitialized)?;
     let swm = store.swm.as_ref().ok_or(TaError::NotInitialized)?;
@@ -36,6 +55,9 @@ pub fn execute_eip8559_export_v5<S: SecureStorage>(
     let pk_arr = entry.xmss_pk.ok_or(TaError::InvalidScheme)?;
     let (mode, state) = swm.slot(req.slot_id).ok_or(TaError::UnknownValidator)?;
     let cold_slot = cold.slot(req.slot_id).ok_or(TaError::UnknownValidator)?;
+    if cold_slot.is_handover_locked() {
+        return Err(TaError::ValidatorHandoverLocked);
+    }
     let base_closed = cold_slot.to_closed()?;
 
     let expanded =
@@ -51,36 +73,80 @@ pub fn execute_eip8559_export_v5<S: SecureStorage>(
         None => (None, None),
     };
     let gvr = vault.genesis_validators_root;
+    let source_init_id = vault.init_id;
+    let source_device_pk = vault.device_attest_pk();
     let wire_mode = entry.mode;
 
-    let mut receipt_bytes = None;
-    if req.freeze_for_handover {
-        let transfer_id = req
-            .transfer_id
-            .filter(|id| *id != [0u8; 32])
-            .ok_or(TaError::PolicyViolation)?;
+    if let Some(transfer_id) = transfer_id_opt {
         if let Some(sv) = staged_vault {
             store.commit_snapshot(storage, Some(sv), None, None, None)?;
         }
         let cur_anchor = store.anchor.ok_or(TaError::StorageError)?;
-        let init_id = store.init_id.ok_or(TaError::StorageError)?;
-        let tombstone = revocation_receipt(init_id, &cur_anchor, transfer_id)
+        if cur_anchor.gen < 1 || cur_anchor.manifest_hash == [0u8; 32] {
+            return Err(TaError::StorageError);
+        }
+        let source_anchor_gen = cur_anchor.gen;
+        let source_manifest_hash = cur_anchor.manifest_hash;
+        let tombstone = revocation_receipt(source_init_id, &cur_anchor, transfer_id)
             .map_err(|_| TaError::StorageError)?;
         let raw = tombstone.encode().map_err(|_| TaError::StorageError)?;
-        write_and_verify_raw(storage, V5_OBJ_ANCHOR, &raw)?;
 
-        // Permanently lock in-memory engine matching cold-reopen classification.
+        // Persist permanent tombstone & lock in-memory engine BEFORE signing attestation!
+        write_and_verify_raw(storage, V5_OBJ_ANCHOR, &raw)?;
         let revoked = DiskClassification::F3(PostSealFault::RevokedTombstone);
         let (bs, fault) = classification_to_wire(revoked);
         store.anchor = Some(tombstone);
         store.classification = revoked;
         store.boot_state = bs;
         store.storage_fault = fault;
-        receipt_bytes = Some(raw);
-    } else if let Some(sv) = staged_vault {
-        store.commit_snapshot(storage, Some(sv), None, None, None)?;
+
+        let digest = compute_handover_attestation_digest(&HandoverAttestationInput {
+            frozen: true,
+            source_init_id,
+            source_anchor_gen,
+            source_manifest_hash,
+            source_device_pk,
+            transfer_id,
+            genesis_validators_root: gvr,
+            xmss_pk: pk_arr,
+            closed: &expanded,
+            highest_block_slot: state.block,
+            highest_vote: state.vote,
+            revocation_receipt: raw,
+        })
+        .map_err(|_| TaError::CryptoError)?;
+
+        let attest_sk_bytes =
+            Zeroizing::new(store.vault.as_ref().ok_or(TaError::StorageError)?.device_attest_sk);
+        let signing_key = SigningKey::from_bytes(&attest_sk_bytes);
+        let sig = signing_key.sign(&digest).to_bytes();
+        verify_ed25519_strict(&source_device_pk, &digest, &sig)
+            .map_err(|_| TaError::CryptoError)?;
+
+        return Ok(Eip8559ExportResponseV25 {
+            format_version: EIP8559_VERSION,
+            slot_id: req.slot_id,
+            genesis_validators_root: gvr,
+            xmss_pk: LeanXmssV25PublicKey::from_bytes(pk_arr),
+            mode: wire_mode,
+            closed_intervals,
+            highest_block_slot: state.block,
+            highest_source_epoch,
+            highest_target_epoch,
+            frozen: true,
+            revocation_receipt: Some(raw),
+            source_init_id,
+            source_device_pk,
+            source_anchor_gen: Some(source_anchor_gen),
+            source_manifest_hash: Some(source_manifest_hash),
+            transfer_id: Some(transfer_id),
+            handover_attestation_sig: Some(sig),
+        });
     }
 
+    if let Some(sv) = staged_vault {
+        store.commit_snapshot(storage, Some(sv), None, None, None)?;
+    }
     Ok(Eip8559ExportResponseV25 {
         format_version: EIP8559_VERSION,
         slot_id: req.slot_id,
@@ -91,16 +157,108 @@ pub fn execute_eip8559_export_v5<S: SecureStorage>(
         highest_block_slot: state.block,
         highest_source_epoch,
         highest_target_epoch,
-        frozen: req.freeze_for_handover,
-        revocation_receipt: receipt_bytes,
+        frozen: false,
+        revocation_receipt: None,
+        source_init_id,
+        source_device_pk,
+        source_anchor_gen: None,
+        source_manifest_hash: None,
+        transfer_id: None,
+        handover_attestation_sig: None,
     })
 }
 
-/// Atomically imports EIP-8559 v6 closed intervals and watermarks:
-/// - Validates version, GVR, pubkey, non-zero `transfer_id`, FFG pair shape, and `first <= last`.
-/// - Coalesces unsorted/overlapping intervals (`<= 16` segments) via monotonic union anti-rollback.
-/// - Rejects the entire batch atomically on any violation (zero RPMB writes).
-/// - NEVER auto-unlocks a tombstoned or DPA-locked validator!
+fn verify_frozen_tombstone_proof(
+    req: &Eip8559ImportRequestV25,
+    local_device_pk: &[u8; 32],
+    is_locked: bool,
+    expected_source_pk: Option<[u8; 32]>,
+    req_pk: [u8; 40],
+    imported_closed: &Closed,
+    highest_vote: Option<(u64, u64)>,
+) -> Result<HandoverAuditRecord, TaError> {
+    let (
+        Some(source_init_id),
+        Some(source_anchor_gen),
+        Some(source_manifest_hash),
+        Some(source_device_pk),
+        Some(receipt),
+        Some(att_sig),
+    ) = (
+        req.source_init_id,
+        req.source_anchor_gen,
+        req.source_manifest_hash,
+        req.source_device_pk,
+        req.source_revocation_receipt,
+        req.handover_attestation_sig,
+    )
+    else {
+        return Err(TaError::PolicyViolation);
+    };
+
+    if source_init_id == [0u8; 32] || source_anchor_gen < 1 || source_manifest_hash == [0u8; 32] {
+        return Err(TaError::PolicyViolation);
+    }
+    validate_ed25519_pk(&source_device_pk).map_err(|_| TaError::PolicyViolation)?;
+    if bool::from(source_device_pk.ct_eq(local_device_pk)) {
+        return Err(TaError::PolicyViolation);
+    }
+    if is_locked {
+        let pinned = expected_source_pk.ok_or(TaError::PolicyViolation)?;
+        if !bool::from(source_device_pk.ct_eq(&pinned)) {
+            return Err(TaError::PolicyViolation);
+        }
+    }
+
+    let decoded_anchor = AnchorV5::decode(&receipt).map_err(|_| TaError::PolicyViolation)?;
+    if decoded_anchor.gen != 0
+        || decoded_anchor.flags != ANCHOR_FLAG_REVOKED
+        || decoded_anchor.manifest_hash == [0u8; 32]
+    {
+        return Err(TaError::PolicyViolation);
+    }
+    let prev_anchor = AnchorV5::active(source_anchor_gen, source_manifest_hash)
+        .map_err(|_| TaError::PolicyViolation)?;
+    let expected_tombstone = compute_revocation_anchor(source_init_id, &prev_anchor, req.transfer_id)
+        .map_err(|_| TaError::PolicyViolation)?;
+    let expected_receipt = expected_tombstone
+        .encode()
+        .map_err(|_| TaError::PolicyViolation)?;
+    if !bool::from(receipt.ct_eq(&expected_receipt)) {
+        return Err(TaError::PolicyViolation);
+    }
+
+    let digest = compute_handover_attestation_digest(&HandoverAttestationInput {
+        frozen: true,
+        source_init_id,
+        source_anchor_gen,
+        source_manifest_hash,
+        source_device_pk,
+        transfer_id: req.transfer_id,
+        genesis_validators_root: req.genesis_validators_root,
+        xmss_pk: req_pk,
+        closed: imported_closed,
+        highest_block_slot: req.highest_block_slot,
+        highest_vote,
+        revocation_receipt: receipt,
+    })
+    .map_err(|_| TaError::PolicyViolation)?;
+
+    verify_ed25519_strict(&source_device_pk, &digest, &att_sig)
+        .map_err(|_| TaError::InvalidSignature)?;
+
+    Ok(HandoverAuditRecord::Tombstone {
+        source_device_pk,
+        source_init_id,
+        source_anchor_gen,
+        revocation_digest: sha256_bytes(&receipt),
+    })
+}
+
+/// Atomically imports EIP-8559 v6 closed intervals and watermarks (10-step verified chain,
+/// 0 RPMB writes on any failure). Unlocks `HandoverLocked` slots ONLY upon verified frozen
+/// tombstone + pinned `source_device_pk` + strict Ed25519 signature verification.
+/// NEVER auto-unlocks tombstoned or DPA-locked slots!
 pub fn execute_eip8559_import_v5<S: SecureStorage>(
     store: &mut V5CleanSlateStore,
     storage: &mut S,
@@ -116,10 +274,7 @@ pub fn execute_eip8559_import_v5<S: SecureStorage>(
     let swm = store.swm.as_ref().ok_or(TaError::NotInitialized)?;
     let cold = store.cold.as_ref().ok_or(TaError::NotInitialized)?;
 
-    if !bool::from(
-        req.genesis_validators_root
-            .ct_eq(&vault.genesis_validators_root),
-    ) {
+    if !bool::from(req.genesis_validators_root.ct_eq(&vault.genesis_validators_root)) {
         return Err(TaError::PolicyViolation);
     }
     let entry = sdir.entry(req.slot_id).ok_or(TaError::UnknownValidator)?;
@@ -152,6 +307,37 @@ pub fn execute_eip8559_import_v5<S: SecureStorage>(
 
     let (mode, cur_state) = swm.slot(req.slot_id).ok_or(TaError::UnknownValidator)?;
     let cold_slot = cold.slot(req.slot_id).ok_or(TaError::UnknownValidator)?;
+    let is_locked = cold_slot.is_handover_locked();
+
+    if (is_locked || req.require_verified_tombstone) && !req.frozen {
+        return Err(TaError::PolicyViolation);
+    }
+    if !req.frozen
+        && (req.source_init_id.is_some()
+            || req.source_anchor_gen.is_some()
+            || req.source_manifest_hash.is_some()
+            || req.source_device_pk.is_some()
+            || req.source_revocation_receipt.is_some()
+            || req.handover_attestation_sig.is_some())
+    {
+        return Err(TaError::PolicyViolation);
+    }
+
+    let need_tombstone = is_locked || req.require_verified_tombstone || req.frozen;
+    let verified_audit = if need_tombstone {
+        Some(verify_frozen_tombstone_proof(
+            req,
+            &vault.device_attest_pk(),
+            is_locked,
+            cold_slot.expected_source_device_pk,
+            req_pk,
+            &imported_closed,
+            highest_vote,
+        )?)
+    } else {
+        None
+    };
+
     let cur_base = cold_slot.to_closed()?;
     let cur_u = Closed::expand_from_state(cur_state, mode, &cur_base)
         .ok_or(TaError::StorageError)?;
@@ -193,6 +379,11 @@ pub fn execute_eip8559_import_v5<S: SecureStorage>(
     // Explicitly preserve tombstoned & dpa_strikes (NEVER auto-unlock!).
     cs.set_closed(&merged_closed);
     cs.last_handover_transfer_id = Some(req.transfer_id);
+    if is_locked {
+        cs.handover_state = SlotHandoverState::UnlockedByTombstone;
+        cs.expected_source_device_pk = None;
+        cs.handover_audit = verified_audit;
+    }
 
     let manifest_gen = store.commit_snapshot(
         storage,
@@ -205,5 +396,7 @@ pub fn execute_eip8559_import_v5<S: SecureStorage>(
         slot_id: req.slot_id,
         merged_interval_count: merged_closed.len() as u8,
         manifest_gen,
+        unlocked_handover_lock: is_locked,
+        verified_tombstone: need_tombstone,
     })
 }

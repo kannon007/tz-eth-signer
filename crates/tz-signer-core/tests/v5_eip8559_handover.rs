@@ -4,32 +4,74 @@
 //! - Unsorted/overlapping closed interval coalescing & max 16 segments cap
 //! - Monotonic union anti-rollback (closed intervals + block/FFG watermarks)
 //! - Invalid FFG / invalid interval / wrong GVR whole-batch atomic rejection (0 RPMB writes)
-//! - `--freeze-for-handover` permanent `gen == 0` revocation tombstone + `revocation_receipt` + cold reopen
-//! - Import NEVER auto-unlocks a tombstoned or DPA-locked validator!
+//! - `--freeze-for-handover` permanent `gen == 0` revocation tombstone + `DeviceAttest` sig + cold reopen
+//! - `VaultV5` unique `device_attest_sk`/`import_x25519_sk`, S1..S5 resume persistence, `pq_psk` excluded from `init_id`
+//! - `V5_DATA_VERSION == 5` legacy disk fail-closed rejected as `F3` + `ColdV5` 48-slot budget & invariant checks
 
 #[path = "common/v25.rs"]
 mod v25;
 
 use ed25519_dalek::SigningKey;
+use tz_signer_core::crypto::admin_auth::verify_ed25519_strict;
+use tz_signer_core::crypto::admin_auth_v25::compute_init_id_v5_for_request;
 use tz_signer_core::ledger::storage::test_harness::{
     DeterministicTestRng, MemoryStorage, TestMonotonicClock,
 };
-use tz_signer_core::SignerEngine;
-use tz_signer_wire::admin_auth_v25::AdminActionV25;
+use tz_signer_core::ledger::storage::{V5_OBJ_VAULT_A, V5_OBJ_VAULT_B};
+use tz_signer_core::v5_types::{
+    ColdV5, HandoverAuditRecord, SlotHandoverState, V5ColdSlot, COLD_V5_MAX_BYTES, V5_DATA_VERSION,
+};
+use tz_signer_core::{SecureStorage, SignerEngine};
+use tz_signer_wire::admin_auth_v25::{AdminActionV25, InitStageV25};
 use tz_signer_wire::pq_v25::{Erc8517Role, V5Mode};
 use tz_signer_wire::pq_v25_ext::{
     BootStateV25, DisableValidatorV25, Eip8559ExportRequestV25, Eip8559ImportRequestV25,
     Eip8559IntervalV25, SignV25Request, StorageFaultV25, ValidatorTargetV25,
 };
 use tz_signer_wire::{EpochLease, TaError};
-use tz_v5::boot_seal::{AnchorV5, ANCHOR_FLAG_REVOKED};
+use tz_v5::boot_seal::{compute_revocation_anchor, AnchorV5, ANCHOR_FLAG_REVOKED};
+use tz_v5::handover::{compute_handover_attestation_digest, Closed, HandoverAttestationInput};
 use v25::*;
+
+fn plain_import_req(
+    slot_id: u8,
+    gvr: [u8; 32],
+    xmss_pk: tz_signer_wire::LeanXmssV25PublicKey,
+    closed_intervals: Vec<Eip8559IntervalV25>,
+    highest_block_slot: Option<u64>,
+    highest_source_epoch: Option<u64>,
+    highest_target_epoch: Option<u64>,
+    transfer_id: [u8; 32],
+) -> Eip8559ImportRequestV25 {
+    Eip8559ImportRequestV25 {
+        format_version: 6,
+        slot_id,
+        genesis_validators_root: gvr,
+        xmss_pk,
+        closed_intervals,
+        highest_block_slot,
+        highest_source_epoch,
+        highest_target_epoch,
+        source_revocation_receipt: None,
+        transfer_id,
+        frozen: false,
+        source_init_id: None,
+        source_anchor_gen: None,
+        source_manifest_hash: None,
+        source_device_pk: None,
+        handover_attestation_sig: None,
+        require_verified_tombstone: false,
+    }
+}
 
 #[test]
 fn eip8559_coalescing_anti_rollback_atomic_reject_no_auto_unlock_and_freeze_tombstone() {
     let admin = SigningKey::from_bytes(&[0x67; 32]);
     let lease = EpochLease { min_epoch: 0, max_epoch: 500 };
     let mut eng = init_v5_engine_with(MemoryStorage::new(), &admin, CHAIN_ID, V5Mode::Orbit, lease);
+    let st0 = eng.handle_status_v25().unwrap();
+    let board_device_pk = st0.device_attest_pk.unwrap();
+    let board_init_id = st0.init_id.unwrap();
     let mut nonce = 0u64;
 
     let info = gen_pop_register_pruned(
@@ -37,39 +79,20 @@ fn eip8559_coalescing_anti_rollback_atomic_reject_no_auto_unlock_and_freeze_tomb
     );
     let pk = info.xmss_pk.unwrap();
 
-    // 1. Invalid FFG (7,7), (8,7), half-pair, invalid interval (5 > 3), and wrong GVR reject atomically (0 RPMB writes!).
+    // 1. Invalid FFG (7,7), (8,7), half-pair, invalid interval (5 > 3), wrong GVR, and non-frozen
+    //    carrying stray proof fields all reject atomically (0 RPMB writes!).
     let writes_before = eng.storage().raw_write_counter;
+    let mut stray_proof = plain_import_req(
+        0, GVR, pk.clone(), vec![Eip8559IntervalV25 { first: 1, last: 2 }], None, None, None, [0x16; 32],
+    );
+    stray_proof.source_anchor_gen = Some(1);
     let bad_cases = vec![
-        Eip8559ImportRequestV25 {
-            format_version: 6, slot_id: 0, genesis_validators_root: GVR, xmss_pk: pk.clone(),
-            closed_intervals: vec![Eip8559IntervalV25 { first: 1, last: 2 }],
-            highest_block_slot: Some(5), highest_source_epoch: Some(7), highest_target_epoch: Some(7),
-            source_revocation_receipt: None, transfer_id: [0x11; 32],
-        },
-        Eip8559ImportRequestV25 {
-            format_version: 6, slot_id: 0, genesis_validators_root: GVR, xmss_pk: pk.clone(),
-            closed_intervals: vec![Eip8559IntervalV25 { first: 1, last: 2 }],
-            highest_block_slot: Some(5), highest_source_epoch: Some(8), highest_target_epoch: Some(7),
-            source_revocation_receipt: None, transfer_id: [0x15; 32],
-        },
-        Eip8559ImportRequestV25 {
-            format_version: 6, slot_id: 0, genesis_validators_root: GVR, xmss_pk: pk.clone(),
-            closed_intervals: vec![Eip8559IntervalV25 { first: 5, last: 3 }],
-            highest_block_slot: None, highest_source_epoch: None, highest_target_epoch: None,
-            source_revocation_receipt: None, transfer_id: [0x12; 32],
-        },
-        Eip8559ImportRequestV25 {
-            format_version: 6, slot_id: 0, genesis_validators_root: [0xFF; 32], xmss_pk: pk.clone(),
-            closed_intervals: vec![Eip8559IntervalV25 { first: 1, last: 2 }],
-            highest_block_slot: None, highest_source_epoch: None, highest_target_epoch: None,
-            source_revocation_receipt: None, transfer_id: [0x13; 32],
-        },
-        Eip8559ImportRequestV25 {
-            format_version: 6, slot_id: 0, genesis_validators_root: GVR, xmss_pk: pk.clone(),
-            closed_intervals: vec![Eip8559IntervalV25 { first: 1, last: 2 }],
-            highest_block_slot: None, highest_source_epoch: Some(1), highest_target_epoch: None,
-            source_revocation_receipt: None, transfer_id: [0x14; 32],
-        },
+        plain_import_req(0, GVR, pk.clone(), vec![Eip8559IntervalV25 { first: 1, last: 2 }], Some(5), Some(7), Some(7), [0x11; 32]),
+        plain_import_req(0, GVR, pk.clone(), vec![Eip8559IntervalV25 { first: 1, last: 2 }], Some(5), Some(8), Some(7), [0x15; 32]),
+        plain_import_req(0, GVR, pk.clone(), vec![Eip8559IntervalV25 { first: 5, last: 3 }], None, None, None, [0x12; 32]),
+        plain_import_req(0, [0xFF; 32], pk.clone(), vec![Eip8559IntervalV25 { first: 1, last: 2 }], None, None, None, [0x13; 32]),
+        plain_import_req(0, GVR, pk.clone(), vec![Eip8559IntervalV25 { first: 1, last: 2 }], None, Some(1), None, [0x14; 32]),
+        stray_proof,
     ];
     for req in bad_cases {
         let f = make_v5_admin_frame(&admin, nonce + 1, &AdminActionV25::Eip8559Import(req));
@@ -83,47 +106,38 @@ fn eip8559_coalescing_anti_rollback_atomic_reject_no_auto_unlock_and_freeze_tomb
         .handle_eip8559_import_v25(&make_v5_admin_frame(
             &admin,
             nonce,
-            &AdminActionV25::Eip8559Import(Eip8559ImportRequestV25 {
-                format_version: 6,
-                slot_id: 0,
-                genesis_validators_root: GVR,
-                xmss_pk: pk.clone(),
-                closed_intervals: vec![
+            &AdminActionV25::Eip8559Import(plain_import_req(
+                0,
+                GVR,
+                pk.clone(),
+                vec![
                     Eip8559IntervalV25 { first: 10, last: 15 },
                     Eip8559IntervalV25 { first: 2, last: 6 },
                     Eip8559IntervalV25 { first: 5, last: 11 },
                 ],
-                highest_block_slot: Some(50),
-                highest_source_epoch: Some(3),
-                highest_target_epoch: Some(7),
-                source_revocation_receipt: None,
-                transfer_id: [0x21; 32],
-            }),
+                Some(50),
+                Some(3),
+                Some(7),
+                [0x21; 32],
+            )),
         ))
         .unwrap();
-    assert_eq!(imp1.merged_interval_count, 2); // [0,0] and [2,15]
+    assert_eq!(imp1.merged_interval_count, 2);
+    assert!(!imp1.unlocked_handover_lock);
+    assert!(!imp1.verified_tombstone);
 
     // Re-importing smaller range & lower block/FFG never shrinks closed set or watermarks!
     nonce += 1;
     eng.handle_eip8559_import_v25(&make_v5_admin_frame(
         &admin,
         nonce,
-        &AdminActionV25::Eip8559Import(Eip8559ImportRequestV25 {
-            format_version: 6,
-            slot_id: 0,
-            genesis_validators_root: GVR,
-            xmss_pk: pk.clone(),
-            closed_intervals: vec![Eip8559IntervalV25 { first: 1, last: 1 }],
-            highest_block_slot: Some(10),
-            highest_source_epoch: Some(1),
-            highest_target_epoch: Some(2),
-            source_revocation_receipt: None,
-            transfer_id: [0x22; 32],
-        }),
+        &AdminActionV25::Eip8559Import(plain_import_req(
+            0, GVR, pk.clone(), vec![Eip8559IntervalV25 { first: 1, last: 1 }], Some(10), Some(1), Some(2), [0x22; 32],
+        )),
     ))
     .unwrap();
 
-    // Non-freezing export confirms merged [0,15] and high watermarks preserved!
+    // Non-freezing export carries source_init_id & source_device_pk but NO sig/tombstone fields.
     nonce += 1;
     let exp = eng
         .handle_eip8559_export_v25(&make_v5_admin_frame(
@@ -137,7 +151,13 @@ fn eip8559_coalescing_anti_rollback_atomic_reject_no_auto_unlock_and_freeze_tomb
         ))
         .unwrap();
     assert!(!exp.frozen);
+    assert_eq!(exp.source_init_id, board_init_id);
+    assert_eq!(exp.source_device_pk, board_device_pk);
     assert!(exp.revocation_receipt.is_none());
+    assert!(exp.source_anchor_gen.is_none());
+    assert!(exp.source_manifest_hash.is_none());
+    assert!(exp.transfer_id.is_none());
+    assert!(exp.handover_attestation_sig.is_none());
     assert_eq!(exp.closed_intervals, vec![Eip8559IntervalV25 { first: 0, last: 15 }]);
     assert_eq!(exp.highest_block_slot, Some(50));
     assert_eq!(exp.highest_source_epoch, Some(3));
@@ -155,18 +175,9 @@ fn eip8559_coalescing_anti_rollback_atomic_reject_no_auto_unlock_and_freeze_tomb
     eng.handle_eip8559_import_v25(&make_v5_admin_frame(
         &admin,
         nonce,
-        &AdminActionV25::Eip8559Import(Eip8559ImportRequestV25 {
-            format_version: 6,
-            slot_id: 0,
-            genesis_validators_root: GVR,
-            xmss_pk: pk.clone(),
-            closed_intervals: vec![Eip8559IntervalV25 { first: 16, last: 16 }],
-            highest_block_slot: Some(55),
-            highest_source_epoch: None,
-            highest_target_epoch: None,
-            source_revocation_receipt: None,
-            transfer_id: [0x23; 32],
-        }),
+        &AdminActionV25::Eip8559Import(plain_import_req(
+            0, GVR, pk.clone(), vec![Eip8559IntervalV25 { first: 16, last: 16 }], Some(55), None, None, [0x23; 32],
+        )),
     ))
     .unwrap();
     assert_eq!(
@@ -179,8 +190,9 @@ fn eip8559_coalescing_anti_rollback_atomic_reject_no_auto_unlock_and_freeze_tomb
         Err(TaError::ValidatorDisabled)
     );
 
-    // 4. --freeze-for-handover writes permanent gen==0 AnchorV5 revocation tombstone + receipt!
+    // 4. --freeze-for-handover writes permanent gen==0 AnchorV5 tombstone FIRST, then signs 64B attestation.
     nonce += 1;
+    let tx_id = [0x99; 32];
     let frozen = eng
         .handle_eip8559_export_v25(&make_v5_admin_frame(
             &admin,
@@ -188,18 +200,50 @@ fn eip8559_coalescing_anti_rollback_atomic_reject_no_auto_unlock_and_freeze_tomb
             &AdminActionV25::Eip8559Export(Eip8559ExportRequestV25 {
                 slot_id: 0,
                 freeze_for_handover: true,
-                transfer_id: Some([0x99; 32]),
+                transfer_id: Some(tx_id),
             }),
         ))
         .unwrap();
     assert!(frozen.frozen);
+    assert_eq!(frozen.source_init_id, board_init_id);
+    assert_eq!(frozen.source_device_pk, board_device_pk);
+    assert_eq!(frozen.transfer_id, Some(tx_id));
     let receipt = frozen.revocation_receipt.unwrap();
     let decoded_anchor = AnchorV5::decode(&receipt).unwrap();
     assert_eq!(decoded_anchor.gen, 0);
     assert_eq!(decoded_anchor.flags, ANCHOR_FLAG_REVOKED);
-    assert!(decoded_anchor.is_revoked());
 
-    // Cold reopen permanently refuses signing and reports F3 / RevokedTombstone!
+    // Recompute revocation receipt and attestation digest independently from preimage!
+    let prev_anchor =
+        AnchorV5::active(frozen.source_anchor_gen.unwrap(), frozen.source_manifest_hash.unwrap())
+            .unwrap();
+    let expected_receipt = compute_revocation_anchor(board_init_id, &prev_anchor, tx_id)
+        .unwrap()
+        .encode()
+        .unwrap();
+    assert_eq!(receipt, expected_receipt);
+    let mut closed_check = Closed::default();
+    let pairs: Vec<(u32, u32)> = frozen.closed_intervals.iter().map(|i| (i.first, i.last)).collect();
+    closed_check.import(&pairs).unwrap();
+    let digest = compute_handover_attestation_digest(&HandoverAttestationInput {
+        frozen: true,
+        source_init_id: board_init_id,
+        source_anchor_gen: frozen.source_anchor_gen.unwrap(),
+        source_manifest_hash: frozen.source_manifest_hash.unwrap(),
+        source_device_pk: board_device_pk,
+        transfer_id: tx_id,
+        genesis_validators_root: GVR,
+        xmss_pk: pk.try_to_array().unwrap(),
+        closed: &closed_check,
+        highest_block_slot: frozen.highest_block_slot,
+        highest_vote: Some((3, 7)),
+        revocation_receipt: receipt,
+    })
+    .unwrap();
+    verify_ed25519_strict(&board_device_pk, &digest, &frozen.handover_attestation_sig.unwrap())
+        .unwrap();
+
+    // Cold reopen permanently refuses signing and reports F3 / RevokedTombstone with device_attest_pk = None!
     let mut reopened = SignerEngine::open(
         eng.storage().clone(),
         DeterministicTestRng::new([0x68; 32]),
@@ -209,6 +253,7 @@ fn eip8559_coalescing_anti_rollback_atomic_reject_no_auto_unlock_and_freeze_tomb
     let st_rev = reopened.handle_status_v25().unwrap();
     assert_eq!(st_rev.boot_state, BootStateV25::F3);
     assert_eq!(st_rev.storage_fault, Some(StorageFaultV25::RevokedTombstone));
+    assert!(st_rev.device_attest_pk.is_none());
     assert_eq!(
         reopened.handle_sign_v25(&SignV25Request {
             target: ValidatorTargetV25::Slot(0),
@@ -218,4 +263,112 @@ fn eip8559_coalescing_anti_rollback_atomic_reject_no_auto_unlock_and_freeze_tomb
         }),
         Err(TaError::StorageError)
     );
+}
+
+#[test]
+fn vault_v5_unique_keys_s1_s5_resume_pq_psk_excluded_and_legacy_v5_disk_fail_closed() {
+    assert_eq!(V5_DATA_VERSION, 6);
+    let admin = SigningKey::from_bytes(&[0x71; 32]);
+    let lease = EpochLease { min_epoch: 0, max_epoch: 200 };
+
+    // pq_psk is NEVER hashed into public init_id!
+    let mut req_no_psk =
+        make_v5_init_req_full(&admin, None, CHAIN_ID, V5Mode::Orbit, lease, InitStageV25::S1Preparing, None);
+    let id_no_psk = compute_init_id_v5_for_request(&req_no_psk).unwrap();
+    req_no_psk.pq_psk = Some([0xEE; 32]);
+    assert_eq!(compute_init_id_v5_for_request(&req_no_psk).unwrap(), id_no_psk);
+
+    // Stage-by-stage S1 -> S2 -> cold reopen P2 -> S5 preserves device_attest_pk without regenerating.
+    let mut eng = SignerEngine::open(
+        MemoryStorage::new(),
+        DeterministicTestRng::new([0x21; 32]),
+        TestMonotonicClock::new(0),
+    )
+    .unwrap();
+    assert!(eng.handle_status_v25().unwrap().device_attest_pk.is_none());
+
+    let r1 = eng.handle_init_v25(&req_no_psk).unwrap();
+    assert!(r1.device_attest_pk.is_none());
+    assert!(eng.handle_status_v25().unwrap().device_attest_pk.is_none());
+
+    let mut req_s2 =
+        make_v5_init_req_full(&admin, None, CHAIN_ID, V5Mode::Orbit, lease, InitStageV25::S2Vault, Some(id_no_psk));
+    req_s2.pq_psk = Some([0xEE; 32]);
+    let r2 = eng.handle_init_v25(&req_s2).unwrap();
+    let pk_s2 = r2.device_attest_pk.unwrap();
+    let st_p2 = eng.handle_status_v25().unwrap();
+    assert_eq!(st_p2.device_attest_pk, Some(pk_s2));
+    assert!(st_p2.has_import_pq_psk);
+
+    // Cold reopen at P2 and resume to S5 MUST reuse the exact same device_attest_pk & import_x25519_pk.
+    let x25519_p2 = st_p2.import_x25519_pk.unwrap();
+    let mut resumed = SignerEngine::open(
+        eng.storage().clone(),
+        DeterministicTestRng::new([0x99; 32]),
+        TestMonotonicClock::new(0),
+    )
+    .unwrap();
+    let req_s5 =
+        make_v5_init_req_full(&admin, None, CHAIN_ID, V5Mode::Orbit, lease, InitStageV25::S5SealAndAnchor, Some(id_no_psk));
+    let r5 = resumed.handle_init_v25(&req_s5).unwrap();
+    assert_eq!(r5.device_attest_pk, Some(pk_s2));
+    let st_p5 = resumed.handle_status_v25().unwrap();
+    assert_eq!(st_p5.device_attest_pk, Some(pk_s2));
+    assert_eq!(st_p5.import_x25519_pk, Some(x25519_p2));
+    assert!(st_p5.has_import_pq_psk);
+    assert_eq!(resumed.handle_get_status().unwrap().import_x25519_pk, x25519_p2);
+
+    // Independent board with different RNG generates distinct device_attest_pk & import_x25519_pk.
+    let mut eng_b = SignerEngine::open(
+        MemoryStorage::new(),
+        DeterministicTestRng::new([0x55; 32]),
+        TestMonotonicClock::new(0),
+    )
+    .unwrap();
+    let req_full =
+        make_v5_init_req_full(&admin, None, CHAIN_ID, V5Mode::Orbit, lease, InitStageV25::FullBootstrap, None);
+    let rb = eng_b.handle_init_v25(&req_full).unwrap();
+    assert_ne!(rb.device_attest_pk.unwrap(), pk_s2);
+    assert_ne!(eng_b.handle_status_v25().unwrap().import_x25519_pk.unwrap(), x25519_p2);
+
+    // Legacy V5_DATA_VERSION=5 VaultV5 disk fails closed as F3 (PostSealCorruptOrRollback).
+    let mut legacy_storage = resumed.storage().clone();
+    let mut raw_vault = legacy_storage.snapshot_raw(V5_OBJ_VAULT_A).unwrap();
+    raw_vault[4] = 5;
+    legacy_storage.write_raw_object(V5_OBJ_VAULT_A, &raw_vault).unwrap().unwrap();
+    let _ = legacy_storage.write_raw_object(V5_OBJ_VAULT_B, &raw_vault);
+    let failed = SignerEngine::open(
+        legacy_storage,
+        DeterministicTestRng::new([0x33; 32]),
+        TestMonotonicClock::new(0),
+    )
+    .unwrap();
+    let st_f3 = failed.handle_status_v25().unwrap();
+    assert_eq!(st_f3.boot_state, BootStateV25::F3);
+    assert_eq!(st_f3.storage_fault, Some(StorageFaultV25::PostSealCorruptOrRollback));
+
+    // ColdV5 48 full slots with Tombstone audits fit <= COLD_V5_MAX_BYTES (16 KiB) & enforce invariants.
+    let mut cold = ColdV5::new_empty([0x11; 32]);
+    let dev_pk = SigningKey::from_bytes(&[0x44; 32]).verifying_key().to_bytes();
+    for slot_id in 0..48u8 {
+        let mut s = V5ColdSlot::new(slot_id);
+        s.closed_intervals = (0..8u64).map(|k| (k * 100, k * 100 + 50)).collect();
+        s.last_handover_transfer_id = Some([0x77; 32]);
+        s.handover_state = SlotHandoverState::UnlockedByTombstone;
+        s.handover_audit = Some(HandoverAuditRecord::Tombstone {
+            source_device_pk: dev_pk,
+            source_init_id: [0x22; 32],
+            source_anchor_gen: 5,
+            revocation_digest: [0x33; 32],
+        });
+        cold.slots.push(s);
+    }
+    let encoded_cold = cold.encode().unwrap();
+    assert!(encoded_cold.len() <= COLD_V5_MAX_BYTES);
+    assert_eq!(ColdV5::decode(&encoded_cold).unwrap().0, cold);
+
+    // Corrupt handover invariant (UnlockedByTombstone with missing audit) rejected by ColdV5::decode.
+    cold.slots[0].handover_audit = None;
+    let bad_cold = cold.encode().unwrap();
+    assert_eq!(ColdV5::decode(&bad_cold), Err(TaError::StorageError));
 }
