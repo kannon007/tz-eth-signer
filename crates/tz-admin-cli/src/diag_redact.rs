@@ -1,6 +1,7 @@
 //! URL credential/query/fragment redaction and low-sensitivity diagnostic detail sanitization.
 
 pub const MAX_DIAG_LEN: usize = 256;
+pub const REDACTED_URL: &str = "<redacted-url>";
 
 const RECOVERY_MARKERS: &[&str] = &[
     "F3(RevokedTombstone)",
@@ -13,10 +14,15 @@ fn is_scheme_char(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.')
 }
 
-fn is_url_stop_char(ch: char) -> bool {
-    ch.is_whitespace()
-        || ch.is_control()
-        || matches!(ch, '\'' | '"' | '`' | '<' | '>')
+fn is_valid_scheme(scheme: &str) -> bool {
+    let bytes = scheme.as_bytes();
+    !bytes.is_empty()
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1..].iter().all(|&b| is_scheme_char(b))
+}
+
+fn is_valid_port(port: &str) -> bool {
+    !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok()
 }
 
 fn is_valid_host_port(hp: &str) -> bool {
@@ -24,26 +30,14 @@ fn is_valid_host_port(hp: &str) -> bool {
         return false;
     }
     if let Some(after_open) = hp.strip_prefix('[') {
-        let Some((ipv6, rest)) = after_open.split_once(']') else {
-            return false;
-        };
+        let Some((ipv6, rest)) = after_open.split_once(']') else { return false };
         if ipv6.is_empty()
             || !ipv6.contains(':')
-            || !ipv6
-                .bytes()
-                .all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.')
+            || !ipv6.bytes().all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.')
         {
             return false;
         }
-        if rest.is_empty() {
-            return true;
-        }
-        let Some(port) = rest.strip_prefix(':') else {
-            return false;
-        };
-        return !port.is_empty()
-            && port.bytes().all(|b| b.is_ascii_digit())
-            && port.parse::<u16>().is_ok();
+        return rest.is_empty() || rest.strip_prefix(':').is_some_and(is_valid_port);
     }
     let (host, port_opt) = match hp.split_once(':') {
         Some((h, p)) => (h, Some(p)),
@@ -52,128 +46,152 @@ fn is_valid_host_port(hp: &str) -> bool {
     if host.is_empty()
         || host.starts_with(['.', '-'])
         || host.ends_with(['.', '-'])
-        || !host
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+        || !host.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
         || !host.bytes().any(|b| b.is_ascii_alphanumeric())
     {
         return false;
     }
-    if let Some(port) = port_opt {
-        if port.is_empty()
-            || !port.bytes().all(|b| b.is_ascii_digit())
-            || port.parse::<u16>().is_err()
-        {
-            return false;
-        }
-    }
-    true
+    port_opt.is_none_or(is_valid_port)
 }
 
 fn is_valid_path(path: &str) -> bool {
-    if path.is_empty() {
-        return true;
-    }
-    path.starts_with('/')
-        && path
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'.' | b'_' | b'~'))
+    path.is_empty()
+        || (path.starts_with('/')
+            && path.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'.' | b'_' | b'~')))
 }
 
-fn sanitize_single_url(scheme: &str, rest: &str) -> String {
-    let redacted = format!("{scheme}://<redacted>");
-    let before_qf = match rest.find(['?', '#']) {
-        Some(idx) => &rest[..idx],
-        None => rest,
-    };
-    let (authority, raw_path) = match before_qf.find('/') {
-        Some(idx) => (&before_qf[..idx], &before_qf[idx..]),
-        None => (before_qf, ""),
-    };
-    let host_port = match authority.rsplit_once('@') {
-        Some((_, hp)) => hp,
-        None => authority,
-    };
-    if !is_valid_host_port(host_port) {
-        return redacted;
+/// Sanitizes a single user-supplied URL argument fail-closed into either `scheme://host[:port]/path`
+/// (stripping userinfo, matrix params, query, and fragment) or the canonical idempotent
+/// [`REDACTED_URL`] (`<redacted-url>`) placeholder whenever malformed, schemeless, digit-scheme,
+/// apostrophe-bearing, or containing whitespace/control characters.
+pub fn sanitize_url_arg(raw: &str) -> String {
+    if raw == REDACTED_URL
+        || raw.is_empty()
+        || raw.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return REDACTED_URL.to_string();
     }
-    let path = match raw_path.find(';') {
-        Some(idx) => &raw_path[..idx],
-        None => raw_path,
-    };
+    let Some((scheme, rest)) = raw.split_once("://") else { return REDACTED_URL.to_string() };
+    if !is_valid_scheme(scheme) {
+        return REDACTED_URL.to_string();
+    }
+    let before_qf = rest.find(['?', '#']).map_or(rest, |i| &rest[..i]);
+    let (authority, raw_path) = before_qf.find('/').map_or((before_qf, ""), |i| before_qf.split_at(i));
+    let host_port = authority.rsplit_once('@').map_or(authority, |(_, hp)| hp);
+    if !is_valid_host_port(host_port) {
+        return REDACTED_URL.to_string();
+    }
+    let path = raw_path.find(';').map_or(raw_path, |i| &raw_path[..i]);
     if !is_valid_path(path) {
-        return redacted;
+        return REDACTED_URL.to_string();
     }
     format!("{scheme}://{host_port}{path}")
 }
 
+fn unbalanced_closer(slice: &str, open: u8, close: u8) -> bool {
+    slice.bytes().filter(|&b| b == close).count() > slice.bytes().filter(|&b| b == open).count()
+}
+
+fn peel_trailing_punct(tok: &str) -> (&str, &str) {
+    if tok == REDACTED_URL {
+        return (tok, "");
+    }
+    if tok.contains(['?', '#', ';', '@']) {
+        return tok.strip_suffix(':').map_or((tok, ""), |s| (s, ":"));
+    }
+    let bytes = tok.as_bytes();
+    let mut end = bytes.len();
+    while end > 0 {
+        let slice = &tok[..end];
+        if slice == REDACTED_URL || slice == "<redacted>" {
+            break;
+        }
+        let strip = match bytes[end - 1] {
+            b':' | b'.' | b',' => true,
+            b')' => unbalanced_closer(slice, b'(', b')'),
+            b'}' => unbalanced_closer(slice, b'{', b'}'),
+            b']' => unbalanced_closer(slice, b'[', b']'),
+            _ => false,
+        };
+        if strip { end -= 1; } else { break; }
+    }
+    tok.split_at(end)
+}
+
+fn peel_matched_wrapper(s: &str) -> (&str, &str, &str) {
+    if s.len() < 2 || s == REDACTED_URL || s == "<redacted>" {
+        return ("", s, "");
+    }
+    let b = s.as_bytes();
+    let matched = matches!(
+        (b[0], b[b.len() - 1]),
+        (b'\'', b'\'') | (b'"', b'"') | (b'`', b'`') | (b'(', b')') | (b'[', b']') | (b'<', b'>')
+    );
+    if matched { (&s[..1], &s[1..s.len() - 1], &s[s.len() - 1..]) } else { ("", s, "") }
+}
+
+fn is_schemeless_sensitive_url(core: &str) -> bool {
+    if core.split_once('?').is_some_and(|(_, after)| !after.is_empty()) {
+        return true;
+    }
+    if core
+        .split_once('#')
+        .is_some_and(|(pre, post)| !pre.is_empty() && !post.is_empty() && pre.contains(['/', '.', ':']))
+    {
+        return true;
+    }
+    if core
+        .rsplit_once('@')
+        .is_some_and(|(pre, post)| !pre.is_empty() && (pre.contains(':') || post.contains(['.', '/', ':'])))
+    {
+        return true;
+    }
+    core.split_once(';')
+        .is_some_and(|(pre, post)| !pre.is_empty() && !post.is_empty() && pre.contains(['/', '.']))
+}
+
+fn sanitize_token(tok: &str) -> String {
+    let (body, trail) = peel_trailing_punct(tok);
+    let (open, core, close) = peel_matched_wrapper(body);
+    if core == REDACTED_URL || matches!(core, "http://" | "https://") {
+        return tok.to_string();
+    }
+    let replaced = if core.contains("://") {
+        Some(sanitize_url_arg(core))
+    } else if is_schemeless_sensitive_url(core) {
+        Some(REDACTED_URL.to_string())
+    } else {
+        None
+    };
+    match replaced {
+        Some(sanitized) if open == "<" && close == ">" && sanitized == REDACTED_URL => {
+            format!("{sanitized}{trail}")
+        }
+        Some(sanitized) => format!("{open}{sanitized}{close}{trail}"),
+        None => tok.to_string(),
+    }
+}
+
 /// Redacts embedded credentials (`userinfo@`), query strings (`?...`), matrix params (`;...`),
-/// and fragments (`#...`) from every RFC 3986 `scheme://...` URL token in `input`, preserving
-/// only `scheme://host[:port]/path` (or `scheme://<redacted>` fail-closed when malformed).
+/// and fragments (`#...`) from every URL-like token in `input` (including apostrophe-bearing,
+/// digit-scheme, malformed, and schemeless URLs), preserving only valid `scheme://host[:port]/path`
+/// or the canonical idempotent [`REDACTED_URL`] (`<redacted-url>`) placeholder.
 pub fn redact_urls_in_text(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut out = String::with_capacity(input.len());
-    let mut cursor = 0usize;
-
-    while let Some(rel_sep) = input[cursor..].find("://") {
-        let sep_idx = cursor + rel_sep;
-        let mut scheme_start = sep_idx;
-        while scheme_start > cursor && is_scheme_char(bytes[scheme_start - 1]) {
-            scheme_start -= 1;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let start = i;
+        let is_ws = bytes[i].is_ascii_whitespace();
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() == is_ws {
+            i += 1;
         }
-        while scheme_start < sep_idx && !bytes[scheme_start].is_ascii_alphabetic() {
-            scheme_start += 1;
-        }
-        if scheme_start == sep_idx {
-            out.push_str(&input[cursor..sep_idx + 3]);
-            cursor = sep_idx + 3;
-            continue;
-        }
-
-        out.push_str(&input[cursor..scheme_start]);
-
-        let mut end = sep_idx + 3;
-        for (off, ch) in input[sep_idx + 3..].char_indices() {
-            if is_url_stop_char(ch) {
-                end = sep_idx + 3 + off;
-                break;
-            }
-            end = sep_idx + 3 + off + ch.len_utf8();
-        }
-
-        let raw_token = &input[sep_idx + 3..end];
-        let has_sensitive_delim = raw_token.contains(['?', '#', ';', '@']);
-        let mut trailing_start = end;
-        if has_sensitive_delim {
-            if trailing_start > sep_idx + 3
-                && bytes[trailing_start - 1] == b':'
-                && input[end..].starts_with(' ')
-            {
-                trailing_start -= 1;
-            }
+        if is_ws {
+            out.push_str(&input[start..i]);
         } else {
-            while trailing_start > sep_idx + 3 {
-                let last = bytes[trailing_start - 1];
-                let slice = &input[sep_idx + 3..trailing_start];
-                let strip = matches!(last, b':' | b'.' | b')' | b'}')
-                    || (last == b']'
-                        && slice.bytes().filter(|&b| b == b']').count()
-                            > slice.bytes().filter(|&b| b == b'[').count());
-                if strip {
-                    trailing_start -= 1;
-                } else {
-                    break;
-                }
-            }
+            out.push_str(&sanitize_token(&input[start..i]));
         }
-        let scheme = &input[scheme_start..sep_idx];
-        let rest = &input[sep_idx + 3..trailing_start];
-        out.push_str(&sanitize_single_url(scheme, rest));
-        out.push_str(&input[trailing_start..end]);
-        cursor = end;
     }
-
-    out.push_str(&input[cursor..]);
     out
 }
 
@@ -317,9 +335,9 @@ fn take_utf8_bytes(s: &str, max_bytes: usize) -> &str {
 pub fn sanitize_low_sensitivity_diag(raw: &str) -> String {
     let no_blocks = strip_framed_blocks(raw);
     let no_json = strip_json_objects(&no_blocks);
-    let no_urls = redact_urls_in_text(&no_json);
-    let no_hex = strip_long_hex(&no_urls);
-    let clean = collapse_single_line(&no_hex);
+    let no_hex = strip_long_hex(&no_json);
+    let no_urls = redact_urls_in_text(&no_hex);
+    let clean = collapse_single_line(&no_urls);
 
     if clean.len() <= MAX_DIAG_LEN {
         return clean;

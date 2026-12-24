@@ -24,7 +24,7 @@ use tz_admin_cli::ceremony::AdminKeyFile;
 use tz_admin_cli::client::write_private_file_atomic;
 use tz_admin_cli::diag::{
     format_structured_diag_line, redact_urls_in_text, DIAG_LOG_ENV, DIAG_STDOUT_PREFIX,
-    EXIT_CODE_ERROR, EXIT_CODE_STDERR_FAILED, MAX_DIAG_LEN,
+    EXIT_CODE_ERROR, EXIT_CODE_STDERR_FAILED, MAX_DIAG_LEN, REDACTED_URL,
 };
 use tz_signer_core::crypto::admin_auth::compute_admin_signing_digest;
 use tz_signer_wire::{
@@ -57,7 +57,7 @@ fn r6_url_variants() -> [(&'static str, String, &'static str); 4] {
         ("v1_semicolon_query_frag", format!("{scheme}://{host}/test?x=1;token={val}#{frag}"), "example://audit.example/test"),
         ("v2_comma_userinfo_query_frag", format!("{scheme}://{user}:Demo,Pass@{host}/test?token={val}#{frag}"), "example://audit.example/test"),
         ("v3_comma_fragment", format!("{scheme}://{host}/test#part,{frag}"), "example://audit.example/test"),
-        ("v4_semicolon_userinfo_malformed_host", format!("{scheme}://{user}:Demo;Secret@bad,host;tail?k={val}#{frag}"), "example://<redacted>"),
+        ("v4_semicolon_userinfo_malformed_host", format!("{scheme}://{user}:Demo;Secret@bad,host;tail?k={val}#{frag}"), REDACTED_URL),
     ]
 }
 
@@ -71,6 +71,13 @@ fn assert_no_r6_url_leaks(label: &str, channel: &str, text: &str) {
 fn p2_1_r6_proc_4_variants_x_3_channels_zero_leak() {
     let tmp = tempfile::tempdir().unwrap();
     for (name, url, expected) in r6_url_variants() {
+        let expected_stderr = format!(
+            "error: unsupported URL scheme '{expected}' (expected http:// or https://)\n"
+        );
+        let expected_diag = format!(
+            "{DIAG_STDOUT_PREFIX}error_code=cli_runtime_error category=transport detail=unsupported URL scheme '{expected}' (expected http:// or https://)\n"
+        );
+
         // Channel 1: intact stderr -> exit 1, empty stdout, no diag log created.
         let ch1_log = tmp.path().join(format!("{name}_ch1.log"));
         let out1 = Command::new(BIN)
@@ -82,7 +89,7 @@ fn p2_1_r6_proc_4_variants_x_3_channels_zero_leak() {
         let stdout1 = String::from_utf8(out1.stdout).expect("utf8 stdout1");
         let stderr1 = String::from_utf8(out1.stderr).expect("utf8 stderr1");
         assert!(stdout1.is_empty(), "{name} ch1 stdout must be empty: {stdout1}");
-        assert!(stderr1.contains(expected), "{name} ch1 stderr: {stderr1}");
+        assert_eq!(stderr1, expected_stderr, "{name} ch1 exact stderr");
         assert_no_r6_url_leaks(name, "stderr", &stderr1);
         assert!(!ch1_log.exists(), "{name} ch1 diag log must not exist");
 
@@ -94,11 +101,8 @@ fn p2_1_r6_proc_4_variants_x_3_channels_zero_leak() {
             .output().expect("spawn channel 2");
         assert_eq!(out2.status.code(), Some(EXIT_CODE_STDERR_FAILED), "{name} ch2 exit");
         let stdout2 = String::from_utf8(out2.stdout).expect("utf8 stdout2");
-        assert_eq!(stdout2.lines().count(), 1, "{name} ch2 single line: {stdout2}");
-        assert!(stdout2.starts_with(DIAG_STDOUT_PREFIX), "{name} ch2 stdout: {stdout2}");
-        assert!(stdout2.contains(expected), "{name} ch2 stdout: {stdout2}");
+        assert_eq!(stdout2, expected_diag, "{name} ch2 exact stdout");
         assert!(extract_detail_body(&stdout2).len() <= MAX_DIAG_LEN);
-        assert!(!stdout2.contains("panicked at"));
         assert_no_r6_url_leaks(name, "stdout", &stdout2);
 
         // Channel 3: broken stderr + TZ_ADMIN_CLI_DIAG_LOG -> exit 3, diag log matches stdout.
@@ -111,9 +115,8 @@ fn p2_1_r6_proc_4_variants_x_3_channels_zero_leak() {
         assert_eq!(out3.status.code(), Some(EXIT_CODE_STDERR_FAILED), "{name} ch3 exit");
         let stdout3 = String::from_utf8(out3.stdout).expect("utf8 stdout3");
         let logged3 = fs::read_to_string(&ch3_log).expect("ch3 diag log written");
-        assert_eq!(logged3, stdout3);
-        assert!(logged3.starts_with(DIAG_STDOUT_PREFIX), "{name} ch3 log: {logged3}");
-        assert!(logged3.contains(expected), "{name} ch3 log: {logged3}");
+        assert_eq!(stdout3, expected_diag, "{name} ch3 exact stdout");
+        assert_eq!(logged3, expected_diag, "{name} ch3 exact diag log");
         assert!(extract_detail_body(&logged3).len() <= MAX_DIAG_LEN);
         assert_no_r6_url_leaks(name, "diag_log", &logged3);
     }
@@ -126,7 +129,7 @@ fn p2_1_r6_redact_unit_matrix_and_ambiguous_userinfo_fail_closed() {
     let tricky_userinfo = format!("{scheme}://{}:8080;{}@audit.example/test", "secretuser", "Tok");
     assert_eq!(redact_urls_in_text(&tricky_userinfo), "example://audit.example/test");
     assert_eq!(redact_urls_in_text("example://audit.example/test;token=DemoValue"), "example://audit.example/test");
-    assert_eq!(redact_urls_in_text("example://audit.example/test,DemoValue"), "example://<redacted>");
+    assert_eq!(redact_urls_in_text("example://audit.example/test,DemoValue"), REDACTED_URL);
     assert_eq!(redact_urls_in_text("(see https://audit.example/test)."), "(see https://audit.example/test).");
 }
 

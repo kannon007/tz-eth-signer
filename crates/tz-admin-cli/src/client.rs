@@ -49,13 +49,7 @@ impl UreqAdminTransport {
             let cfg = build_rustls_client_config(tls)?;
             builder = builder.tls_config(cfg);
         } else if !base_url.starts_with("http://") {
-            let safe_url = if base_url.contains("://")
-                && !base_url.chars().any(|c| c.is_whitespace() || c.is_control())
-            {
-                crate::diag::redact_urls_in_text(&base_url)
-            } else {
-                "<redacted-url>".to_string()
-            };
+            let safe_url = crate::diag::sanitize_url_arg(&base_url);
             return Err(format!("unsupported URL scheme '{safe_url}' (expected http:// or https://)"));
         } else if tls.ca_cert.is_some() || tls.client_cert.is_some() || tls.client_key.is_some() {
             return Err("TLS flags (--ca-cert/--client-cert/--client-key) require an https:// URL".into());
@@ -66,11 +60,17 @@ impl UreqAdminTransport {
     /// Fetches a pre-warmed `XmssWitness` from the daemon's disk cache (`/api/v1/tz/witness/{slot}/{leaf}`).
     pub fn fetch_witness(&self, slot_id: ValidatorSlotId, leaf_index: u32) -> Result<XmssWitness, String> {
         let url = format!("{}/api/v1/tz/witness/{}/{}", self.base_url, slot_id.0, leaf_index);
+        let safe_url = crate::diag::sanitize_url_arg(&url);
         let resp = self
             .agent
             .get(&url)
             .call()
-            .map_err(|e| crate::diag::redact_urls_in_text(&format!("GET {url}: {e}")))?;
+            .map_err(|e| {
+                format!(
+                    "GET {safe_url}: {}",
+                    crate::diag::redact_urls_in_text(&e.to_string())
+                )
+            })?;
         let mut buf = Vec::new();
         resp.into_reader().take(64 * 1024).read_to_end(&mut buf).map_err(|e| e.to_string())?;
         decode_frame(&buf).map_err(|e| format!("decode witness failed: {e}"))
@@ -125,9 +125,11 @@ impl TeeTransport for UreqAdminTransport {
                 .send_bytes(input_frame),
         }
         .map_err(|e| {
-            TeeError(crate::diag::redact_urls_in_text(&format!(
-                "HTTP {method} {url} failed: {e}"
-            )))
+            let safe_url = crate::diag::sanitize_url_arg(&url);
+            TeeError(format!(
+                "HTTP {method} {safe_url} failed: {}",
+                crate::diag::redact_urls_in_text(&e.to_string())
+            ))
         })?;
 
         let mut out = Vec::new();

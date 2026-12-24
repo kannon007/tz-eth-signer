@@ -11,7 +11,10 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::Path;
 
-pub use crate::diag_redact::{redact_urls_in_text, sanitize_low_sensitivity_diag, MAX_DIAG_LEN};
+pub use crate::diag_redact::{
+    redact_urls_in_text, sanitize_low_sensitivity_diag, sanitize_url_arg, MAX_DIAG_LEN,
+    REDACTED_URL,
+};
 
 pub const EXIT_CODE_ERROR: i32 = 1;
 pub const EXIT_CODE_USAGE: i32 = 2;
