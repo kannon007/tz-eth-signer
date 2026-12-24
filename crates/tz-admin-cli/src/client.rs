@@ -49,7 +49,9 @@ impl UreqAdminTransport {
             let cfg = build_rustls_client_config(tls)?;
             builder = builder.tls_config(cfg);
         } else if !base_url.starts_with("http://") {
-            let safe_url = if base_url.contains("://") {
+            let safe_url = if base_url.contains("://")
+                && !base_url.chars().any(|c| c.is_whitespace() || c.is_control())
+            {
                 crate::diag::redact_urls_in_text(&base_url)
             } else {
                 "<redacted-url>".to_string()
