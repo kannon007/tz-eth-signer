@@ -1,6 +1,6 @@
 [package]
 name = "tz-signer-ta"
-version = "0.5.0-rc.2"
+version = "0.5.0-rc.3"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 description = "OP-TEE Trusted Application (S-EL0, no_std) for Arm TrustZone Ethereum Validator Signer (default BLS-only production; V5 Clean-Slate leanXMSS feature-gated) backed exclusively by TEE_STORAGE_PRIVATE_RPMB"

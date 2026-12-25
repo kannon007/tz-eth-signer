@@ -7,6 +7,8 @@ mod v25_accept;
 #[cfg(feature = "experimental-suites")]
 mod v25_accept_v5;
 #[cfg(feature = "experimental-suites")]
+mod v25_accept_v5_board_c;
+#[cfg(feature = "experimental-suites")]
 mod v25_accept_v5_boot2;
 #[cfg(feature = "experimental-suites")]
 mod v25_accept_v5_dto;

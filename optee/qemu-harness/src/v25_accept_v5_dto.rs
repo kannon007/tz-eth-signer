@@ -19,17 +19,44 @@ use crate::v25_accept_v5_helpers::{
 };
 use crate::v25_accept_v5_ledger::AdminSigLedger;
 
+const BOARD_B_PREINIT_FILE: &str = "v5-board-b-preinit.json";
 const HANDOVER_TRANSFER_FILE: &str = "v5-handover-transfer.json";
+
+pub const BOARD_A_HANDOVER_SLOT: u8 = 4;
+pub const BOARD_A_HANDOVER_SEED: [u8; 32] = [0x44; 32];
+pub const BOARD_B_SKIP_SLOT_SEED: [u8; 32] = [0x55; 32];
+pub const BOARD_B_PQ_PSK: [u8; 32] = [0x9D; 32];
+pub const BOARD_C_PQ_PSK: [u8; 32] = [0x9E; 32];
+pub const HANDOVER_TARGET_NONCE: [u8; 32] = [0x7E; 32];
+
+#[derive(Serialize, Deserialize)]
+pub struct BoardBPreinitState {
+    pub init_id_b: [u8; 32],
+    pub device_attest_pk_b: [u8; 32],
+    pub import_x25519_pk_b: [u8; 32],
+    pub admins: Vec<HybridAdmin>,
+    pub board_b_admin_ed_pks: Vec<[u8; 32]>,
+    pub board_b_admin_xmss_pks: Vec<Vec<u8>>,
+    pub sig_ledger: AdminSigLedger,
+}
 
 #[derive(Serialize, Deserialize)]
 pub struct HandoverTransferBundle {
     pub device_attest_pk_a: [u8; 32],
     pub import_x25519_pk_a: [u8; 32],
+    pub device_attest_pk_b: [u8; 32],
+    pub init_id_b: [u8; 32],
+    pub target_nonce: [u8; 32],
+    pub device_attest_pk_c: Option<[u8; 32]>,
     pub xmss_seed: [u8; 32],
     pub xmss_pk: Vec<u8>,
     pub frozen_export: Eip8559ExportResponseV25,
     pub board_a_admin_ed_pks: Vec<[u8; 32]>,
     pub board_a_admin_xmss_pks: Vec<Vec<u8>>,
+    pub board_b_admin_ed_pks: Vec<[u8; 32]>,
+    pub board_b_admin_xmss_pks: Vec<Vec<u8>>,
+    pub board_c_admin_ed_pks: Vec<[u8; 32]>,
+    pub board_c_admin_xmss_pks: Vec<Vec<u8>>,
     pub sig_ledger: AdminSigLedger,
 }
 
@@ -41,6 +68,13 @@ pub struct BoardBState {
     pub slot0_xmss_pk: Vec<u8>,
     pub slot1_xmss_pk: Vec<u8>,
     pub sig_ledger: AdminSigLedger,
+}
+
+pub fn board_b_preinit_path(state_path: &str) -> PathBuf {
+    Path::new(state_path)
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(BOARD_B_PREINIT_FILE)
 }
 
 pub fn transfer_bundle_path(state_path: &str) -> PathBuf {
@@ -141,6 +175,7 @@ pub fn export_to_import_req(
         source_device_pk: exp.frozen.then_some(exp.source_device_pk),
         handover_attestation_sig: exp.handover_attestation_sig,
         require_verified_tombstone,
+        target_nonce: exp.target_nonce,
     }
 }
 

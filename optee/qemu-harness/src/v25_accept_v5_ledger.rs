@@ -16,10 +16,12 @@ use crate::v25_harness::{default_v25_policy, hex_prefixed};
 
 /// Deterministic unique admin XMSS signature counts enforced at every QEMU acceptance phase.
 pub const EXPECTED_F4_PROBE_SIGS: usize = 4;
+pub const EXPECTED_BOARD_B_PREINIT_SIGS: usize = 2;
 pub const EXPECTED_BOOT1_SIGS: usize = 39;
-pub const EXPECTED_BOOT2_SIGS: usize = 59;
-pub const EXPECTED_BOOT3_REVOKED_SIGS: usize = 61;
-pub const EXPECTED_HANDOVER_SIGS: usize = 79;
+pub const EXPECTED_BOOT2_SIGS: usize = 71;
+pub const EXPECTED_BOOT3_REVOKED_SIGS: usize = 73;
+pub const EXPECTED_BOARD_C_REPLAY_SIGS: usize = 83;
+pub const EXPECTED_HANDOVER_SIGS: usize = 107;
 pub const EXPECTED_REBOOT_SIGS: usize = EXPECTED_HANDOVER_SIGS;
 
 /// One recorded admin/init XMSS signature `(admin_xmss_pk, leaf, msg_digest)`.
@@ -78,6 +80,27 @@ impl AdminSigLedger {
     pub fn record(&mut self, admin_xmss_pk: &[u8; V25_PUBLIC_KEY_LEN], leaf: u32, msg_digest: [u8; 32]) {
         if let Err(err) = self.try_record(admin_xmss_pk, leaf, msg_digest) {
             panic!("{err}");
+        }
+    }
+
+    pub fn merge_from(&mut self, other: &AdminSigLedger) {
+        other.verify_all_unique().unwrap_or_else(|e| {
+            panic!("FATAL invalid source AdminSigLedger in merge_from: {e}")
+        });
+        for e in &other.entries {
+            let pk: [u8; V25_PUBLIC_KEY_LEN] = e
+                .admin_xmss_pk
+                .as_slice()
+                .try_into()
+                .expect("40B admin xmss pk in merge_from");
+            let inserted = self.try_record(&pk, e.leaf, e.msg_digest).unwrap_or_else(|err| {
+                panic!("FATAL cross-board AdminSigLedger merge collision: {err}")
+            });
+            assert!(
+                inserted,
+                "FATAL duplicate entry during cross-board AdminSigLedger merge for leaf {}",
+                e.leaf
+            );
         }
     }
 
@@ -140,12 +163,21 @@ pub fn make_board_a_admins() -> Vec<HybridAdmin> {
     ]
 }
 
-/// Domain-separated admin identities for replacement Board B (`v5-boot4-handover*`).
+/// Domain-separated admin identities for replacement Board B (`v5-board-b-preinit`, `v5-boot4-handover*`).
 pub fn make_board_b_admins() -> Vec<HybridAdmin> {
     vec![
         HybridAdmin::generate([0xB1; 32], [0xC1; 32]),
         HybridAdmin::generate([0xB2; 32], [0xC2; 32]),
         HybridAdmin::generate([0xB3; 32], [0xC3; 32]),
+    ]
+}
+
+/// Domain-separated admin identities for third Board C replay probe (`v5-board-c-replay`).
+pub fn make_board_c_admins() -> Vec<HybridAdmin> {
+    vec![
+        HybridAdmin::generate([0xD1; 32], [0xE1; 32]),
+        HybridAdmin::generate([0xD2; 32], [0xE2; 32]),
+        HybridAdmin::generate([0xD3; 32], [0xE3; 32]),
     ]
 }
 

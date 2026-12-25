@@ -657,7 +657,7 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
 name = "tz-qemu-harness"
-version = "0.5.0-rc.2"
+version = "0.5.0-rc.3"
 dependencies = [
  "ed25519-dalek",
  "keccak256",
@@ -675,7 +675,7 @@ dependencies = [
 
 [[package]]
 name = "tz-signer-core"
-version = "0.5.0-rc.2"
+version = "0.5.0-rc.3"
 dependencies = [
  "blst",
  "chacha20poly1305",
@@ -695,7 +695,7 @@ dependencies = [
 
 [[package]]
 name = "tz-signer-wire"
-version = "0.5.0-rc.2"
+version = "0.5.0-rc.3"
 dependencies = [
  "postcard",
  "serde",
@@ -704,7 +704,7 @@ dependencies = [
 
 [[package]]
 name = "tz-v5"
-version = "0.5.0-rc.2"
+version = "0.5.0-rc.3"
 dependencies = [
  "sha2",
 ]

@@ -41,14 +41,17 @@ Phases verified live in QEMU ARMv8 OP-TEE (CFG_RPMB_FS=y, CFG_REE_FS=n):
   Phase 2a: Experimental-locked TA (TA_FEATURES="experimental-suites") rejects all 11 CMD_*_V25 and legacy
             PQ entrypoints with InvalidScheme at front gate while V4 BLS succeeds.
   Phase 3a: V5-unlocked TA (experimental-suites,v25-dev-unlocked) rejects Phase 1a V4 RPMB disk with F4 hard stop.
+  Phase 3b-pre: Pre-initialize replacement Board B (phase3-replacement-board) to capture hardware device_attest_pk_b.
   Phase 3b: Fresh V5 B0 disk -> stepwise BootSeal S1..S5 + M-of-N hybrid PQ admin, native BLS+PQ coexistence,
             >=3 validator slots (Orbit Validator, Orbit Builder + Rotate/ResetDpa/Disable, Fixed Validator,
             and live b=32 streaming ceremony + premature Promote refusal), ERC-8517, b=17..31, u32::MAX checks.
   Phase 3c: Cold reboot 1 -> ceremony resume, multi-slot steady-state signing, real S-EL0 heap/stack/RPMB telemetry,
-            EIP-8559 import/export + --freeze-for-handover (Anchor_v5 gen==0 revocation receipt).
+            EIP-8559 import/export, target-board export negatives, + --freeze-for-handover targeting Board B.
   Phase 3d: Cold reboot 2 -> permanent F3/RevokedTombstone refusal across PQ, BLS, and admin commands.
-  Phase 3e: Replacement Board B (independent empty RPMB + cold reboot) -> distinct device_attest_pk,
-            ImportValidatorV25 HandoverLocked, unfrozen/tampered rejections, Board A tombstone unlock,
+  Phase 3d-c: Third Board C (isolated phase3-board-c-replay) -> 3-shot hardware TA cross-board replay rejection
+            (untouched A->B bundle, forged transfer_id(pk_C,nonce), forged 48B receipt + original sig).
+  Phase 3e: Resume pre-initialized Board B (phase3-replacement-board, NO wipe + cold reboot) -> verify pk_B,
+            7 negative import checks (incl. 4 target_nonce/transfer_id), Board A tombstone unlock,
             EmergencySkipAheadRecoverV25 ([0, 7]), and cold-reboot persistence.
   Phase 1b/2b: Default & experimental-locked TAs refuse operational V5 RPMB disk with F4 StorageNotAvailable.
 EOF
@@ -96,7 +99,7 @@ check_guardrails() {
     fi
     local base_dir phase_dir
     base_dir="$(dirname "${ISOLATED_RPMB}")"
-    for phase_dir in phase1-default-bls phase2-exp-locked phase3-dev-unlocked phase3-f4-v4-disk phase3-replacement-board phase1-f4-v5-disk phase2-f4-v5-disk v5-operational-snapshot; do
+    for phase_dir in phase1-default-bls phase2-exp-locked phase3-dev-unlocked phase3-f4-v4-disk phase3-board-c-replay phase3-replacement-board phase1-f4-v5-disk phase2-f4-v5-disk v5-operational-snapshot; do
       if [[ -e "${base_dir}/${phase_dir}" ]]; then
         die "Isolated RPMB phase directory '${base_dir}/${phase_dir}' already exists; pass --allow-reset-isolated to reset"
       fi
@@ -162,6 +165,37 @@ prepare_phase_rpmb() {
   fi
 }
 
+resume_phase_rpmb() {
+  local phase="$1"
+  local base_dir
+  base_dir="$(dirname "${ISOLATED_RPMB}")"
+  ACTIVE_RPMB_DIR="${base_dir}/${phase}"
+  ACTIVE_LOG_DIR="${WORK_ROOT}/logs-${phase}-resume"
+  if [[ "${DRY_RUN}" == "1" ]]; then
+    printf '[DRY-RUN] resume pre-initialized isolated scratch RPMB dir (NO wipe): %s\n' "${ACTIVE_RPMB_DIR}"
+    return 0
+  fi
+  [[ -f "${ACTIVE_RPMB_DIR}/rpmb_state.bin" ]] || die "Pre-initialized RPMB file missing for resume: ${ACTIVE_RPMB_DIR}/rpmb_state.bin"
+  rm -f "${ACTIVE_OUT_DIR}/v5-p0-accept-state.json"
+  mkdir -p "${ACTIVE_LOG_DIR}"
+}
+
+log_rpmb_counter() {
+  local label="$1" rpmb_file="$2"
+  if [[ "${DRY_RUN}" == "1" ]]; then
+    printf '[DRY-RUN] rpmb write_counter [%s]: %s\n' "${label}" "${rpmb_file}"
+    return 0
+  fi
+  python3 -B - "${label}" "${rpmb_file}" <<'PY'
+import struct, sys
+label, path = sys.argv[1], sys.argv[2]
+with open(path, "rb") as f:
+    hdr = f.read(20)
+magic, ver, wr_cnt, key_set, dsize = struct.unpack("<IIIII", hdr)
+print(f"[v5-qemu-accept] rpmb_counter[{label}]: write_counter={wr_cnt} key_set={key_set} data_size={dsize} path={path}")
+PY
+}
+
 qemu_ctl() {
   local action="$1"; shift
   if [[ "${DRY_RUN}" == "1" ]]; then
@@ -206,20 +240,30 @@ run_phase3_v5_unlocked_acceptance() {
 
   log "  [3a] F4 refusal: boot V5-unlocked TA on Phase 1a V4 RPMB image"
   prepare_phase_rpmb "phase3-f4-v4-disk" "phase1-default-bls/rpmb_state.bin"
+  log_rpmb_counter "3a-v4-disk-before" "${base_dir}/phase3-f4-v4-disk/rpmb_state.bin"
   qemu_ctl start
   qemu_ctl exec-guest "${HARNESS_GUEST}" v25_p0_accept "${STATE_GUEST}" --phase v5-f4-refuse-v4-disk
   qemu_ctl stop
+  log_rpmb_counter "3a-v4-disk-after" "${base_dir}/phase3-f4-v4-disk/rpmb_state.bin"
 
-  log "  [3b] Boot 1 on clean V5 B0 disk: BootSeal S1..S5 + M-of-N hybrid PQ admin, BLS+PQ coexistence, >=3 slots, b=32 ceremony"
+  log "  [3b-pre] Pre-initialize Replacement Board B (isolated empty RPMB) to obtain hardware device_attest_pk_b"
   if [[ "${DRY_RUN}" == "0" ]]; then
-    rm -f "${ACTIVE_OUT_DIR}/v5-handover-transfer.json"
+    rm -f "${ACTIVE_OUT_DIR}/v5-board-b-preinit.json" "${ACTIVE_OUT_DIR}/v5-handover-transfer.json"
   fi
+  prepare_phase_rpmb "phase3-replacement-board"
+  qemu_ctl start
+  qemu_ctl exec-guest "${HARNESS_GUEST}" v25_p0_accept "${STATE_GUEST}" --phase v5-board-b-preinit
+  qemu_ctl stop
+  log_rpmb_counter "board-b-after-preinit" "${base_dir}/phase3-replacement-board/rpmb_state.bin"
+
+  log "  [3b] Boot 1 on clean V5 B0 disk (Board A): BootSeal S1..S5 + M-of-N hybrid PQ admin, BLS+PQ coexistence, >=3 slots, b=32 ceremony"
   prepare_phase_rpmb "phase3-dev-unlocked"
   qemu_ctl start
   qemu_ctl exec-guest "${HARNESS_GUEST}" v25_p0_accept "${STATE_GUEST}" --phase v5-boot1
 
   log "  [3b->3c] Cold reboot 1: destroy QEMU container (wipes RAM + REE FS), preserve isolated V5 RPMB"
   qemu_ctl stop
+  log_rpmb_counter "board-a-after-boot1" "${base_dir}/phase3-dev-unlocked/rpmb_state.bin"
   if [[ "${DRY_RUN}" == "0" ]]; then
     rm -rf "${v5_snap_dir}"
     mkdir -p "${v5_snap_dir}"
@@ -229,21 +273,34 @@ run_phase3_v5_unlocked_acceptance() {
   fi
   qemu_ctl start
 
-  log "  [3c] Boot 2: b=32 ceremony resume, steady-state signing, S-EL0 telemetry capture, EIP-8559 + --freeze-for-handover"
+  log "  [3c] Boot 2 (Board A): b=32 ceremony resume, steady-state signing, S-EL0 telemetry, target-binding negatives, + --freeze-for-handover"
   qemu_ctl exec-guest "${HARNESS_GUEST}" v25_p0_accept "${STATE_GUEST}" --phase v5-boot2
 
-  log "  [3c->3d] Cold reboot 2: confirm permanent F3/RevokedTombstone refusal after restart"
-  qemu_ctl reboot
+  log "  [3c->3d] Cold reboot 2 (Board A): confirm permanent F3/RevokedTombstone refusal after restart"
+  qemu_ctl stop
+  log_rpmb_counter "board-a-after-boot2" "${base_dir}/phase3-dev-unlocked/rpmb_state.bin"
+  qemu_ctl start
   qemu_ctl exec-guest "${HARNESS_GUEST}" v25_p0_accept "${STATE_GUEST}" --phase v5-boot3-revoked
   qemu_ctl stop
+  log_rpmb_counter "board-a-after-boot3-revoked" "${base_dir}/phase3-dev-unlocked/rpmb_state.bin"
 
-  log "  [3e] Replacement Board B (independent empty RPMB + cold reboot): HandoverLocked -> tombstone unlock & emergency skip-ahead"
-  prepare_phase_rpmb "phase3-replacement-board"
+  log "  [3d-c] Third Board C (isolated 4th empty RPMB): 3-shot hardware TA cross-board replay rejection"
+  prepare_phase_rpmb "phase3-board-c-replay"
+  qemu_ctl start
+  qemu_ctl exec-guest "${HARNESS_GUEST}" v25_p0_accept "${STATE_GUEST}" --phase v5-board-c-replay
+  qemu_ctl stop
+  log_rpmb_counter "board-c-after-replay" "${base_dir}/phase3-board-c-replay/rpmb_state.bin"
+
+  log "  [3e] Resume pre-initialized Board B (NO wipe + cold reboot): target-binding import checks, tombstone unlock & emergency skip-ahead"
+  resume_phase_rpmb "phase3-replacement-board"
   qemu_ctl start
   qemu_ctl exec-guest "${HARNESS_GUEST}" v25_p0_accept "${STATE_GUEST}" --phase v5-boot4-handover
-  qemu_ctl reboot
+  qemu_ctl stop
+  log_rpmb_counter "board-b-after-handover" "${base_dir}/phase3-replacement-board/rpmb_state.bin"
+  qemu_ctl start
   qemu_ctl exec-guest "${HARNESS_GUEST}" v25_p0_accept "${STATE_GUEST}" --phase v5-boot4-handover-reboot
   qemu_ctl stop
+  log_rpmb_counter "board-b-after-reboot" "${base_dir}/phase3-replacement-board/rpmb_state.bin"
 }
 
 run_reverse_f4_checks() {
