@@ -91,32 +91,7 @@ fn board_a_to_board_b_handover_lock_rejections_tombstone_unlock_and_no_auto_unlo
             &AdminActionV25::DisableValidator(DisableValidatorV25 { slot_id: 0 }),
         ))
         .unwrap();
-    let non_frozen_a = eng_a_stopped
-        .handle_eip8559_export_v25(&make_v5_admin_frame(
-            &admin,
-            nonce_a + 2,
-            &AdminActionV25::Eip8559Export(Eip8559ExportRequestV25 {
-                slot_id: 0,
-                freeze_for_handover: false,
-                transfer_id: None,
-            }),
-        ))
-        .unwrap();
-    nonce_a += 1;
-    let frozen_a = eng_a
-        .handle_eip8559_export_v25(&make_v5_admin_frame(
-            &admin,
-            nonce_a,
-            &AdminActionV25::Eip8559Export(Eip8559ExportRequestV25 {
-                slot_id: 0,
-                freeze_for_handover: true,
-                transfer_id: Some([0x7A; 32]),
-            }),
-        ))
-        .unwrap();
-    assert!(frozen_a.frozen);
-
-    // Board B (RNG 0x22, with pq_psk): import into slot 3 pinned to Board A -> HandoverLocked.
+    // Board B (RNG 0x22, with pq_psk): init first so Board A binds freeze to Board B's device_attest_pk!
     let mut eng_b = SignerEngine::open(
         MemoryStorage::new(),
         DeterministicTestRng::new([0x22; 32]),
@@ -129,6 +104,36 @@ fn board_a_to_board_b_handover_lock_rejections_tombstone_unlock_and_no_auto_unlo
     );
     init_b.pq_psk = Some(psk_b);
     eng_b.handle_init_v25(&init_b).unwrap();
+    let pk_b_dev = eng_b.handle_status_v25().unwrap().device_attest_pk.unwrap();
+
+    let non_frozen_a = eng_a_stopped
+        .handle_eip8559_export_v25(&make_v5_admin_frame(
+            &admin,
+            nonce_a + 2,
+            &AdminActionV25::Eip8559Export(Eip8559ExportRequestV25 {
+                slot_id: 0,
+                freeze_for_handover: false,
+                target_device_pk: None,
+                target_nonce: None,
+            }),
+        ))
+        .unwrap();
+    nonce_a += 1;
+    let frozen_a = eng_a
+        .handle_eip8559_export_v25(&make_v5_admin_frame(
+            &admin,
+            nonce_a,
+            &AdminActionV25::Eip8559Export(Eip8559ExportRequestV25 {
+                slot_id: 0,
+                freeze_for_handover: true,
+                target_device_pk: Some(pk_b_dev),
+                target_nonce: Some([0x7A; 32]),
+            }),
+        ))
+        .unwrap();
+    assert!(frozen_a.frozen);
+
+    // Import into Board B slot 3 pinned to Board A -> HandoverLocked.
     let mut nonce_b = 1u64;
     let imp_f = build_import_cmd(
         &eng_b, &admin, nonce_b, 3, 8, V5Mode::Orbit, Erc8517Role::Validator,
@@ -137,6 +142,7 @@ fn board_a_to_board_b_handover_lock_rejections_tombstone_unlock_and_no_auto_unlo
     let AdminResponseV25::ValidatorGenerated(imported_info) = eng_b.handle_admin_v25(&imp_f).unwrap()
     else { panic!("expected ValidatorGenerated") };
     assert_eq!(imported_info.xmss_pk.as_ref().unwrap(), &val_pk);
+    let b_locked_snap = eng_b.storage().clone();
     let st_b = eng_b.handle_status_v25().unwrap();
     assert_eq!(st_b.slots[0].handover_state, SlotHandoverStateV25::HandoverLocked);
     assert_eq!(st_b.slots[0].expected_source_device_pk, Some(pk_a_dev));
@@ -214,41 +220,34 @@ fn board_a_to_board_b_handover_lock_rejections_tombstone_unlock_and_no_auto_unlo
     ));
 
     // Disabled AND 3-strike DPA-locked slots importing valid tombstone NEVER auto-unlock!
-    let mut eng_dis = init_v5_engine_with(MemoryStorage::new(), &admin, CHAIN_ID, V5Mode::Orbit, lease);
-    eng_dis.handle_admin_v25(&build_import_cmd(
-        &eng_dis, &admin, 1, 0, 8, V5Mode::Orbit, Erc8517Role::Validator,
-        Some(pk_a_dev), val_seed, None, None,
-    )).unwrap();
+    let mut eng_dis = SignerEngine::open(
+        b_locked_snap.clone(), DeterministicTestRng::new([0x25; 32]), TestMonotonicClock::new(0),
+    ).unwrap();
     eng_dis.handle_admin_v25(&make_v5_admin_frame(
-        &admin, 2, &AdminActionV25::DisableValidator(DisableValidatorV25 { slot_id: 0 }),
+        &admin, 2, &AdminActionV25::DisableValidator(DisableValidatorV25 { slot_id: 3 }),
     )).unwrap();
     eng_dis.handle_eip8559_import_v25(&make_v5_admin_frame(
-        &admin, 3, &AdminActionV25::Eip8559Import(export_to_import_req(&frozen_a, 0, true)),
+        &admin, 3, &AdminActionV25::Eip8559Import(export_to_import_req(&frozen_a, 3, true)),
     )).unwrap();
     assert_eq!(
         eng_dis.handle_sign_v25(&SignV25Request {
-            target: ValidatorTargetV25::Slot(0), leaf_index: None,
+            target: ValidatorTargetV25::Slot(3), leaf_index: None,
             duty: make_block_duty(70, 0x70), upper_path: None,
         }),
         Err(TaError::ValidatorDisabled)
     );
 
-    let mut eng_dpa = init_v5_engine_with(MemoryStorage::new(), &admin, CHAIN_ID, V5Mode::Orbit, lease);
-    eng_dpa.handle_admin_v25(&build_import_cmd(
-        &eng_dpa, &admin, 1, 0, 8, V5Mode::Orbit, Erc8517Role::Validator,
-        Some(pk_a_dev), val_seed, None, None,
-    )).unwrap();
-    let mut st_dpa = eng_dpa.storage().clone();
-    commit_dpa_strikes(&mut st_dpa, 0, 3);
+    let mut st_dpa = b_locked_snap;
+    commit_dpa_strikes(&mut st_dpa, 3, 3);
     let mut eng_dpa = SignerEngine::open(
         st_dpa, DeterministicTestRng::new([0x24; 32]), TestMonotonicClock::new(0),
     ).unwrap();
     eng_dpa.handle_eip8559_import_v25(&make_v5_admin_frame(
-        &admin, 2, &AdminActionV25::Eip8559Import(export_to_import_req(&frozen_a, 0, true)),
+        &admin, 2, &AdminActionV25::Eip8559Import(export_to_import_req(&frozen_a, 3, true)),
     )).unwrap();
     assert_eq!(
         eng_dpa.handle_sign_v25(&SignV25Request {
-            target: ValidatorTargetV25::Slot(0), leaf_index: None,
+            target: ValidatorTargetV25::Slot(3), leaf_index: None,
             duty: make_block_duty(70, 0x70), upper_path: None,
         }),
         Err(TaError::ValidatorLockedDpa)

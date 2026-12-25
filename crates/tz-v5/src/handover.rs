@@ -6,9 +6,35 @@ use crate::{journal::*, policy::*, storage::*};
 use sha2::{Digest, Sha256};
 
 pub const HANDOVER_ATTEST_DOMAIN: &[u8] = b"TZ-EIP8559-HANDOVER-V5";
+/// Domain separation prefix binding `transfer_id` to a single replacement board's
+/// hardware `DeviceAttestKey` public key (`device_attest_pk`) and a 32-byte fresh nonce.
+pub const HANDOVER_TARGET_TRANSFER_ID_DOMAIN: &[u8] = b"TZ-EIP8559-TARGET-V5";
 pub const HANDOVER_ATTEST_SCHEMA_VERSION: u8 = 1;
 pub const EIP8559_VERSION: u8 = 6;
 pub const MAX_CLOSED_SEGMENTS: usize = 16;
+
+/// Computes deterministic target-board-bound 32-byte `transfer_id`:
+/// `SHA-256(b"TZ-EIP8559-TARGET-V5" || target_device_pk(32) || target_nonce(32))` (84 B preimage).
+/// Rejects all-zero `target_device_pk`, all-zero `target_nonce`, or all-zero output.
+/// Full RFC 8032 Ed25519 curve-point & non-small-order checks are enforced in `tz-signer-core`
+/// via `validate_ed25519_pk`.
+pub fn compute_target_bound_transfer_id(
+    target_device_pk: &[u8; 32],
+    target_nonce: &[u8; 32],
+) -> Result<Hash, HandoverError> {
+    if *target_device_pk == [0u8; 32] || *target_nonce == [0u8; 32] {
+        return Err(HandoverError::InvalidAttestationInput);
+    }
+    let mut h = Sha256::new();
+    h.update(HANDOVER_TARGET_TRANSFER_ID_DOMAIN);
+    h.update(target_device_pk);
+    h.update(target_nonce);
+    let out: Hash = h.finalize().into();
+    if out == [0u8; 32] {
+        return Err(HandoverError::InvalidAttestationInput);
+    }
+    Ok(out)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HandoverError {

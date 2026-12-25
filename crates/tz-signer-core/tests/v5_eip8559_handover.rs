@@ -30,7 +30,10 @@ use tz_signer_wire::pq_v25_ext::{
 };
 use tz_signer_wire::{EpochLease, TaError};
 use tz_v5::boot_seal::{compute_revocation_anchor, AnchorV5, ANCHOR_FLAG_REVOKED};
-use tz_v5::handover::{compute_handover_attestation_digest, Closed, HandoverAttestationInput};
+use tz_v5::handover::{
+    compute_handover_attestation_digest, compute_target_bound_transfer_id, Closed,
+    HandoverAttestationInput,
+};
 use v25::*;
 
 fn plain_import_req(
@@ -61,6 +64,7 @@ fn plain_import_req(
         source_device_pk: None,
         handover_attestation_sig: None,
         require_verified_tombstone: false,
+        target_nonce: None,
     }
 }
 
@@ -146,7 +150,8 @@ fn eip8559_coalescing_anti_rollback_atomic_reject_no_auto_unlock_and_freeze_tomb
             &AdminActionV25::Eip8559Export(Eip8559ExportRequestV25 {
                 slot_id: 0,
                 freeze_for_handover: false,
-                transfer_id: None,
+                target_device_pk: None,
+                target_nonce: None,
             }),
         )),
         Err(TaError::PolicyViolation)
@@ -176,7 +181,8 @@ fn eip8559_coalescing_anti_rollback_atomic_reject_no_auto_unlock_and_freeze_tomb
             &AdminActionV25::Eip8559Export(Eip8559ExportRequestV25 {
                 slot_id: 0,
                 freeze_for_handover: false,
-                transfer_id: None,
+                target_device_pk: None,
+                target_nonce: None,
             }),
         ))
         .unwrap();
@@ -188,6 +194,8 @@ fn eip8559_coalescing_anti_rollback_atomic_reject_no_auto_unlock_and_freeze_tomb
     assert!(exp.source_manifest_hash.is_none());
     assert!(exp.transfer_id.is_none());
     assert!(exp.handover_attestation_sig.is_none());
+    assert!(exp.target_device_pk.is_none());
+    assert!(exp.target_nonce.is_none());
     assert_eq!(exp.closed_intervals, vec![Eip8559IntervalV25 { first: 0, last: 15 }]);
     assert_eq!(exp.highest_block_slot, Some(50));
     assert_eq!(exp.highest_source_epoch, Some(3));
@@ -220,7 +228,9 @@ fn eip8559_coalescing_anti_rollback_atomic_reject_no_auto_unlock_and_freeze_tomb
         TestMonotonicClock::new(0),
     )
     .unwrap();
-    let tx_id = [0x99; 32];
+    let target_pk = SigningKey::from_bytes(&[0x9A; 32]).verifying_key().to_bytes();
+    let target_nonce = [0x99; 32];
+    let tx_id = compute_target_bound_transfer_id(&target_pk, &target_nonce).unwrap();
     let frozen = eng_active
         .handle_eip8559_export_v25(&make_v5_admin_frame(
             &admin,
@@ -228,7 +238,8 @@ fn eip8559_coalescing_anti_rollback_atomic_reject_no_auto_unlock_and_freeze_tomb
             &AdminActionV25::Eip8559Export(Eip8559ExportRequestV25 {
                 slot_id: 0,
                 freeze_for_handover: true,
-                transfer_id: Some(tx_id),
+                target_device_pk: Some(target_pk),
+                target_nonce: Some(target_nonce),
             }),
         ))
         .unwrap();
@@ -236,6 +247,8 @@ fn eip8559_coalescing_anti_rollback_atomic_reject_no_auto_unlock_and_freeze_tomb
     assert_eq!(frozen.source_init_id, board_init_id);
     assert_eq!(frozen.source_device_pk, board_device_pk);
     assert_eq!(frozen.transfer_id, Some(tx_id));
+    assert_eq!(frozen.target_device_pk, Some(target_pk));
+    assert_eq!(frozen.target_nonce, Some(target_nonce));
     let receipt = frozen.revocation_receipt.unwrap();
     let decoded_anchor = AnchorV5::decode(&receipt).unwrap();
     assert_eq!(decoded_anchor.gen, 0);

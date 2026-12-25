@@ -205,6 +205,7 @@ fn ceremony_promote_power_loss_idempotency_seed_wipe_u32_max_and_dpa_recovery() 
             source_device_pk: None,
             handover_attestation_sig: None,
             require_verified_tombstone: false,
+            target_nonce: None,
         }),
     );
     eng.handle_admin_v25(&imp_f).unwrap();

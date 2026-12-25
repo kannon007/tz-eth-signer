@@ -122,6 +122,7 @@ fn plain_import(
         source_revocation_receipt: None, transfer_id, frozen: false,
         source_init_id: None, source_anchor_gen: None, source_manifest_hash: None,
         source_device_pk: None, handover_attestation_sig: None, require_verified_tombstone: false,
+        target_nonce: None,
     }
 }
 
@@ -176,10 +177,12 @@ fn p1_1_anchor_write_and_readback_failures_poison_f3_immediately() {
             DeterministicTestRng::new([0xA2; 32]),
             TestMonotonicClock::new(0),
         ).unwrap();
+        let target_pk = SigningKey::from_bytes(&[0xD2; 32]).verifying_key().to_bytes();
         let freeze_f = make_v5_admin_frame(
             &admin, nonce + 1,
             &AdminActionV25::Eip8559Export(Eip8559ExportRequestV25 {
-                slot_id: 0, freeze_for_handover: true, transfer_id: Some([0xD1; 32]),
+                slot_id: 0, freeze_for_handover: true,
+                target_device_pk: Some(target_pk), target_nonce: Some([0xD1; 32]),
             }),
         );
         assert_eq!(eng.handle_eip8559_export_v25(&freeze_f), Err(TaError::StorageError));
@@ -209,11 +212,13 @@ fn p1_2_multi_active_slot_freeze_rejected_until_others_disabled() {
         );
     }
 
+    let target_pk = SigningKey::from_bytes(&[0x79; 32]).verifying_key().to_bytes();
     let w0 = eng.storage().raw_write_counter;
     let bad = make_v5_admin_frame(
         &admin, nonce + 1,
         &AdminActionV25::Eip8559Export(Eip8559ExportRequestV25 {
-            slot_id: 0, freeze_for_handover: true, transfer_id: Some([0x77; 32]),
+            slot_id: 0, freeze_for_handover: true,
+            target_device_pk: Some(target_pk), target_nonce: Some([0x77; 32]),
         }),
     );
     assert_eq!(eng.handle_eip8559_export_v25(&bad), Err(TaError::PolicyViolation));
@@ -228,7 +233,8 @@ fn p1_2_multi_active_slot_freeze_rejected_until_others_disabled() {
     let ok = eng.handle_eip8559_export_v25(&make_v5_admin_frame(
         &admin, nonce,
         &AdminActionV25::Eip8559Export(Eip8559ExportRequestV25 {
-            slot_id: 0, freeze_for_handover: true, transfer_id: Some([0x78; 32]),
+            slot_id: 0, freeze_for_handover: true,
+            target_device_pk: Some(target_pk), target_nonce: Some([0x78; 32]),
         }),
     )).unwrap();
     assert!(ok.frozen);
