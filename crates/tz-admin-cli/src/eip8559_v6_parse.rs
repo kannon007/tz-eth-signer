@@ -2,14 +2,31 @@
 //! and internal EIP-3076 double-vote / surround-vote conflict checker.
 
 use serde_json::Value;
-use tz_signer_core::offline_v5::handover::HANDOVER_ATTEST_SCHEMA_VERSION;
+use tz_signer_core::crypto::admin_auth::validate_ed25519_pk;
+use tz_signer_core::offline_v5::handover::{
+    compute_target_bound_transfer_id, HANDOVER_ATTEST_SCHEMA_VERSION,
+};
 use tz_signer_wire::pq_v25::{V25_PUBLIC_KEY_LEN, V5_ANCHOR_LEN};
 use tz_signer_wire::pq_v25_ext::Eip8559IntervalV25;
 
 use crate::ceremony::parse_hex_fixed;
 use crate::eip8559_v6_json::{ParsedEip8559DocumentV6, ParsedEip8559Entry, ParsedTzHandover};
 
-pub const LEGACY_RC1_LAYOUT_ERR: &str = "unsupported legacy v0.5.0-rc.1 flat JSON layout; v0.5.0-rc.2 requires canonical EIP-8559 Draft v6 JSON ({metadata, data[]})";
+pub const LEGACY_RC1_LAYOUT_ERR: &str = "unsupported legacy v0.5.0-rc.1 flat JSON layout; v0.5.0-rc.2+ requires canonical EIP-8559 Draft v6 JSON ({metadata, data[]})";
+
+/// Validates a 32-byte Ed25519 public key strictly (valid curve point, non-small-order, and
+/// canonical RFC 8032 `y < 2^255 - 19`), matching `tz-signer-core`'s TA check.
+pub(crate) fn validate_canonical_ed25519_pk(pk: &[u8; 32], label: &str) -> Result<(), String> {
+    if *pk == [0u8; 32] {
+        return Err(format!("{label}: must not be all-zero"));
+    }
+    validate_ed25519_pk(pk).map_err(|_| format!("{label}: invalid or weak Ed25519 public key"))?;
+    let non_canon = (pk[31] & 0x7F) == 0x7F && pk[1..31] == [0xFF; 30] && pk[0] >= 0xED;
+    if non_canon {
+        return Err(format!("{label}: non-canonical Ed25519 public key encoding (y >= p)"));
+    }
+    Ok(())
+}
 
 fn parse_strict_dec_str<'a>(val: &'a Value, field: &str) -> Result<&'a str, String> {
     let s = val
@@ -87,6 +104,8 @@ fn parse_tz_handover(val: &Value) -> Result<ParsedTzHandover, String> {
         for k in [
             "source_anchor_gen",
             "source_manifest_hash",
+            "target_device_pk",
+            "target_nonce",
             "transfer_id",
             "revocation_receipt",
             "handover_attestation_sig",
@@ -103,6 +122,8 @@ fn parse_tz_handover(val: &Value) -> Result<ParsedTzHandover, String> {
             source_device_pk,
             source_anchor_gen: None,
             source_manifest_hash: None,
+            target_device_pk: None,
+            target_nonce: None,
             transfer_id: None,
             revocation_receipt: None,
             handover_attestation_sig: None,
@@ -117,9 +138,30 @@ fn parse_tz_handover(val: &Value) -> Result<ParsedTzHandover, String> {
     }
     let source_manifest_hash =
         parse_hex_fixed::<32>(req_str(obj, "source_manifest_hash")?, "source_manifest_hash")?;
+    let target_device_pk = parse_hex_fixed::<32>(
+        req_str(obj, "target_device_pk")?,
+        "tz_handover.target_device_pk",
+    )?;
+    validate_canonical_ed25519_pk(&target_device_pk, "tz_handover.target_device_pk")?;
+    if target_device_pk == source_device_pk {
+        return Err("tz_handover.target_device_pk must not equal source_device_pk".into());
+    }
+    let target_nonce =
+        parse_hex_fixed::<32>(req_str(obj, "target_nonce")?, "tz_handover.target_nonce")?;
+    if target_nonce == [0u8; 32] {
+        return Err("tz_handover.target_nonce must not be all-zero".into());
+    }
     let transfer_id = parse_hex_fixed::<32>(req_str(obj, "transfer_id")?, "transfer_id")?;
     if source_manifest_hash == [0u8; 32] || transfer_id == [0u8; 32] {
         return Err("tz_handover: zero source_manifest_hash or transfer_id".into());
+    }
+    let expected_transfer_id = compute_target_bound_transfer_id(&target_device_pk, &target_nonce)
+        .map_err(|_| "tz_handover: failed to derive target-bound transfer_id".to_string())?;
+    if transfer_id != expected_transfer_id {
+        return Err(
+            "tz_handover.transfer_id does not match SHA-256(TZ-EIP8559-TARGET-V5 || target_device_pk || target_nonce)"
+                .into(),
+        );
     }
     let revocation_receipt = parse_hex_fixed::<V5_ANCHOR_LEN>(
         req_str(obj, "revocation_receipt")?,
@@ -137,6 +179,8 @@ fn parse_tz_handover(val: &Value) -> Result<ParsedTzHandover, String> {
         source_device_pk,
         source_anchor_gen: Some(source_anchor_gen),
         source_manifest_hash: Some(source_manifest_hash),
+        target_device_pk: Some(target_device_pk),
+        target_nonce: Some(target_nonce),
         transfer_id: Some(transfer_id),
         revocation_receipt: Some(revocation_receipt),
         handover_attestation_sig: Some(handover_attestation_sig),

@@ -334,3 +334,52 @@ fn handover_attestation_digest_determinism_sensitivity_canonical_and_rejections(
     bad.highest_vote = Some((5, 5));
     assert_eq!(compute_handover_attestation_digest(&bad), Err(HandoverError::MalformedFfg));
 }
+
+#[test]
+fn target_bound_transfer_id_determinism_preimage_sensitivity_and_zero_rejections() {
+    use sha2::{Digest, Sha256};
+
+    assert_eq!(HANDOVER_TARGET_TRANSFER_ID_DOMAIN, b"TZ-EIP8559-TARGET-V5");
+    assert_eq!(HANDOVER_TARGET_TRANSFER_ID_DOMAIN.len(), 20);
+
+    let pk = [0x3Au8; 32];
+    let nonce = [0xC5u8; 32];
+    let tid = compute_target_bound_transfer_id(&pk, &nonce).unwrap();
+    assert_eq!(compute_target_bound_transfer_id(&pk, &nonce).unwrap(), tid);
+    assert_ne!(tid, [0u8; 32]);
+
+    // Exact 84-byte preimage SHA-256 verification.
+    let mut preimage = [0u8; 84];
+    preimage[..20].copy_from_slice(b"TZ-EIP8559-TARGET-V5");
+    preimage[20..52].copy_from_slice(&pk);
+    preimage[52..84].copy_from_slice(&nonce);
+    let manual: [u8; 32] = Sha256::digest(preimage).into();
+    assert_eq!(tid, manual);
+
+    // Every single bit across all 64 input bytes (32B pk + 32B nonce) alters transfer_id.
+    for i in 0..32 {
+        for bit in 0..8 {
+            let mut pk_mut = pk;
+            pk_mut[i] ^= 1u8 << bit;
+            assert_ne!(compute_target_bound_transfer_id(&pk_mut, &nonce).unwrap(), tid);
+
+            let mut nonce_mut = nonce;
+            nonce_mut[i] ^= 1u8 << bit;
+            assert_ne!(compute_target_bound_transfer_id(&pk, &nonce_mut).unwrap(), tid);
+        }
+    }
+
+    // All-zero pk or all-zero nonce rejected.
+    assert_eq!(
+        compute_target_bound_transfer_id(&[0u8; 32], &nonce),
+        Err(HandoverError::InvalidAttestationInput)
+    );
+    assert_eq!(
+        compute_target_bound_transfer_id(&pk, &[0u8; 32]),
+        Err(HandoverError::InvalidAttestationInput)
+    );
+    assert_eq!(
+        compute_target_bound_transfer_id(&[0u8; 32], &[0u8; 32]),
+        Err(HandoverError::InvalidAttestationInput)
+    );
+}

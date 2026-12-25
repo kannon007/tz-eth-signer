@@ -6,6 +6,7 @@
 
 use std::fs;
 
+use ed25519_dalek::SigningKey;
 use tz_admin_cli::cli::{AdminAuthArgs, Command, TransportArgs};
 use tz_admin_cli::cli_v25::{
     V25ExportEip8559Args, V25GenerateArgs, V25ImportEip8559Args, V25InitArgs, V25RegisterArgs,
@@ -18,7 +19,7 @@ use tz_signer_core::ledger::storage::test_harness::{
     DeterministicTestRng, MemoryStorage, TestMonotonicClock,
 };
 use tz_signer_core::SignerEngine;
-use tz_signer_http::api_types::parse_hex_vec;
+use tz_signer_http::api_types::{encode_hex_0x, parse_hex_vec};
 use tz_signer_http::transport::{InProcessTransport, DEFAULT_TA_UUID};
 use tz_signer_wire::pq_v25::{LeanXmssV25PublicKey, LeanXmssV25Signature};
 
@@ -306,7 +307,8 @@ fn v25_cli_full_12_subcommand_closed_loop_with_live_nonce() {
         Command::V25ExportEip8559(V25ExportEip8559Args {
             slot_id: 1,
             freeze_for_handover: false,
-            transfer_id: None,
+            target_device_pk: None,
+            target_nonce: None,
             out: Some(h1_path.clone()),
             auth: auth.clone(),
             transport: dummy_targs(),
@@ -349,11 +351,13 @@ fn v25_cli_full_12_subcommand_closed_loop_with_live_nonce() {
 
     // 10b. v25-export-eip8559 --freeze-for-handover emits 48B revocation_receipt & permanently freezes TA.
     let frozen_path = tmp.path().join("handover_frozen.json");
+    let target_pk_hex = encode_hex_0x(&SigningKey::from_bytes(&[0x9A; 32]).verifying_key().to_bytes());
     let exp_frozen = execute(
         Command::V25ExportEip8559(V25ExportEip8559Args {
             slot_id: 0,
             freeze_for_handover: true,
-            transfer_id: None,
+            target_device_pk: Some(target_pk_hex.clone()),
+            target_nonce: None,
             out: Some(frozen_path.clone()),
             auth,
             transport: dummy_targs(),
@@ -362,6 +366,9 @@ fn v25_cli_full_12_subcommand_closed_loop_with_live_nonce() {
     )
     .unwrap();
     assert_eq!(exp_frozen["frozen"], true);
+    assert_eq!(exp_frozen["target_device_pk"], target_pk_hex);
+    assert_eq!(exp_frozen["target_nonce"].as_str().unwrap().len(), 66);
+    assert_eq!(exp_frozen["transfer_id"].as_str().unwrap().len(), 66);
     assert_eq!(exp_frozen["v25_admin_nonce"], 11);
     let receipt_hex = exp_frozen["revocation_receipt"].as_str().unwrap();
     assert_eq!(parse_hex_vec(receipt_hex, "receipt").unwrap().len(), 48);

@@ -1,6 +1,6 @@
 [package]
 name = "tz-qemu-harness"
-version = "0.5.0-rc.2"
+version = "0.5.0-rc.3"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 description = "Stage-3 direct /dev/tee0 AArch64 QEMU ARMv8 OP-TEE 4.11.0 verification runner (default BLS-only production + feature-gated V5 Clean-Slate leanXMSS and cold-reboot RPMB anti-rollback)"

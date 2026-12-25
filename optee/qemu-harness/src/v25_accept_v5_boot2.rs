@@ -148,6 +148,7 @@ pub fn run_v5_boot2(state_path: &str) {
             source_device_pk: None,
             handover_attestation_sig: None,
             require_verified_tombstone: false,
+            target_nonce: None,
         }),
         &mut st.sig_ledger,
     );
@@ -164,7 +165,8 @@ pub fn run_v5_boot2(state_path: &str) {
         &AdminActionV25::Eip8559Export(Eip8559ExportRequestV25 {
             slot_id: 0,
             freeze_for_handover: false,
-            transfer_id: None,
+            target_device_pk: None,
+            target_nonce: None,
         }),
         &mut st.sig_ledger,
     );
@@ -179,7 +181,8 @@ pub fn run_v5_boot2(state_path: &str) {
         &AdminActionV25::Eip8559Export(Eip8559ExportRequestV25 {
             slot_id: 1,
             freeze_for_handover: false,
-            transfer_id: None,
+            target_device_pk: None,
+            target_nonce: None,
         }),
         &mut st.sig_ledger,
     );
@@ -192,9 +195,9 @@ pub fn run_v5_boot2(state_path: &str) {
             && b1_exp.highest_target_epoch.is_none()
     );
 
-    // 7. Slot 4 handover flow + live --freeze-for-handover: writes permanent gen==0 AnchorV5
-    // revocation tombstone + signed DeviceAttest bundle persisted for Board B (Phase 3e).
-    let (anchor, receipt, device_attest_pk_a, import_x25519_pk_a, slot4_pk) =
+    // 7. Slot 4 handover flow + live --freeze-for-handover targeting Board B: writes permanent
+    // gen==0 AnchorV5 revocation tombstone + signed DeviceAttest bundle persisted for Board C/B.
+    let (anchor, receipt, device_attest_pk_a, import_x25519_pk_a, device_attest_pk_b, target_nonce, transfer_id, slot4_pk) =
         run_board_a_handover_slot_and_freeze(&mut tee, &mut st, &quorum, state_path);
 
     // Immediate post-freeze signing MUST fail closed with StorageError on both Slot 0 & Slot 4.
@@ -220,6 +223,10 @@ pub fn run_v5_boot2(state_path: &str) {
             "verified_unique_admin_xmss_signatures": verified_boot2_sigs,
             "device_attest_pk_a": hex_prefixed(&device_attest_pk_a),
             "import_x25519_pk_a": hex_prefixed(&import_x25519_pk_a),
+            "target_device_pk_b": hex_prefixed(&device_attest_pk_b),
+            "target_nonce": hex_prefixed(&target_nonce),
+            "transfer_id": hex_prefixed(&transfer_id),
+            "export_target_negatives_rejected_zero_writes": true,
             "ceremony_resumed_subchunks": resumed.next_subchunk,
             "slot1_tombstone_persisted": true,
             "replays_and_slashing_rejected": true,

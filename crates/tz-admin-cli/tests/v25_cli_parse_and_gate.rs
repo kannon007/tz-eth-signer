@@ -38,13 +38,18 @@ fn all_14_v25_subcommands_parse_via_clap() {
         &["tz-admin-cli", "v25-disable", "--slot-id", "0", "--signer", "0:file:k.json", "--tee"],
         &["tz-admin-cli", "v25-reset-dpa", "--slot-id", "0", "--signer", "0:file:k.json", "--tee"],
         &["tz-admin-cli", "v25-rotate-policy", "--slot-id", "0", "--mode", "fixed", "--signer", "0:file:k.json", "--tee"],
-        &["tz-admin-cli", "v25-export-eip8559", "--slot-id", "0", "--freeze-for-handover", "--out", "frozen.json", "--signer", "0:file:k.json", "--tee"],
+        &["tz-admin-cli", "v25-export-eip8559", "--slot-id", "0", "--freeze-for-handover", "--target-device-pk", pk32, "--target-nonce", gvr, "--out", "frozen.json", "--signer", "0:file:k.json", "--tee"],
         &["tz-admin-cli", "v25-import-eip8559", "--file", "handover.json", "--require-tombstone", "--confirm-signer-stopped", "--signer", "0:file:k.json", "--tee"],
         &["tz-admin-cli", "v25-import-validator", "--slot-id", "0", "--xmss-seed-file", "seed.hex", "--expected-source-device-pk", pk32, "--signer", "0:file:k.json", "--tee"],
         &["tz-admin-cli", "v25-emergency-recover", "--slot-id", "0", "--skip-range", "0:99", "--min-epoch", "10", "--max-epoch", "500", "--min-block-slot", "319", "--min-source-epoch", "8", "--min-target-epoch", "9", "--confirm-dead-board-no-tombstone", "--signer", "0:file:k.json", "--tee"],
     ];
 
     assert_eq!(cases.len(), 14);
+    // Removed --transfer-id on v25-export-eip8559 must be rejected by clap.
+    assert!(Cli::try_parse_from([
+        "tz-admin-cli", "v25-export-eip8559", "--slot-id", "0", "--freeze-for-handover",
+        "--transfer-id", gvr, "--out", "frozen.json", "--signer", "0:file:k.json", "--tee",
+    ]).is_err());
     for argv in cases {
         let parsed = Cli::try_parse_from(*argv).unwrap_or_else(|e| panic!("failed {:?}: {e}", argv));
         assert!(matches!(

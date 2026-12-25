@@ -173,6 +173,7 @@ fn file_backed_v5_bootstrap_sign_cold_reboot_and_freeze_tombstone() {
         .unwrap();
     assert_eq!(sig.leaf_index, 1);
 
+    let target_pk = SigningKey::from_bytes(&[0xBC; 32]).verifying_key().to_bytes();
     let frozen = eng
         .handle_eip8559_export_v25(&sign_admin(
             &admin,
@@ -180,7 +181,8 @@ fn file_backed_v5_bootstrap_sign_cold_reboot_and_freeze_tombstone() {
             &AdminActionV25::Eip8559Export(Eip8559ExportRequestV25 {
                 slot_id: 0,
                 freeze_for_handover: true,
-                transfer_id: Some([0xBB; 32]),
+                target_device_pk: Some(target_pk),
+                target_nonce: Some([0xBB; 32]),
             }),
         ))
         .unwrap();

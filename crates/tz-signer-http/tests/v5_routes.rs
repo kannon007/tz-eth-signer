@@ -380,7 +380,7 @@ mod v25_unlocked_routes {
             source_revocation_receipt: None, transfer_id: [0x99; 32],
             frozen: false, source_init_id: None, source_anchor_gen: None,
             source_manifest_hash: None, source_device_pk: None,
-            handover_attestation_sig: None, require_verified_tombstone: false,
+            handover_attestation_sig: None, require_verified_tombstone: false, target_nonce: None,
         }));
         let (st, raw) = mtls_request_h1(
             admin_addr, Arc::clone(&admin_cli), Method::POST, "/api/v1/tz/v25/eip8559/import",
@@ -401,7 +401,7 @@ mod v25_unlocked_routes {
         );
 
         let exp_f = sign_v5_admin(&admin, 6, &AdminActionV25::Eip8559Export(Eip8559ExportRequestV25 {
-            slot_id: 0, freeze_for_handover: false, transfer_id: None,
+            slot_id: 0, freeze_for_handover: false, target_device_pk: None, target_nonce: None,
         }));
         let (st, raw) = mtls_request_h1(
             admin_addr, admin_cli, Method::POST, "/api/v1/tz/v25/eip8559/export",

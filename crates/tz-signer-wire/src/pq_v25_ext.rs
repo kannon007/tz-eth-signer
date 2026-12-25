@@ -222,7 +222,8 @@ impl Eip8559IntervalV25 {
 pub struct Eip8559ExportRequestV25 {
     pub slot_id: u8,
     pub freeze_for_handover: bool,
-    pub transfer_id: Option<Bytes32>,
+    pub target_device_pk: Option<[u8; 32]>,
+    pub target_nonce: Option<Bytes32>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -248,6 +249,8 @@ pub struct Eip8559ExportResponseV25 {
     pub transfer_id: Option<Bytes32>,
     #[serde(with = "crate::codec::opt_fixed_bytes")]
     pub handover_attestation_sig: Option<[u8; 64]>,
+    pub target_device_pk: Option<[u8; 32]>,
+    pub target_nonce: Option<Bytes32>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -272,6 +275,7 @@ pub struct Eip8559ImportRequestV25 {
     #[serde(with = "crate::codec::opt_fixed_bytes")]
     pub handover_attestation_sig: Option<[u8; 64]>,
     pub require_verified_tombstone: bool,
+    pub target_nonce: Option<Bytes32>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

@@ -71,6 +71,7 @@ fn p1_2a_zero_active_slot_freeze_rejected_zero_rpmb_writes_stays_p5sealed() {
     let writes_before = eng.storage().raw_write_counter;
     let bytes_before = snapshot_all_v5_objects(eng.storage());
 
+    let target_pk = SigningKey::from_bytes(&[0x70; 32]).verifying_key().to_bytes();
     // Attempting --freeze-for-handover on either disabled slot MUST fail with PolicyViolation,
     // perform 0 RPMB writes (storage completely unchanged), and leave board P5Sealed!
     for slot in [0u8, 1u8] {
@@ -80,7 +81,8 @@ fn p1_2a_zero_active_slot_freeze_rejected_zero_rpmb_writes_stays_p5sealed() {
             &AdminActionV25::Eip8559Export(Eip8559ExportRequestV25 {
                 slot_id: slot,
                 freeze_for_handover: true,
-                transfer_id: Some([0x71 + slot; 32]),
+                target_device_pk: Some(target_pk),
+                target_nonce: Some([0x71 + slot; 32]),
             }),
         );
         assert_eq!(eng.handle_eip8559_export_v25(&freeze_frame), Err(TaError::PolicyViolation));
@@ -111,7 +113,8 @@ fn p1_2a_zero_active_slot_freeze_rejected_zero_rpmb_writes_stays_p5sealed() {
             &AdminActionV25::Eip8559Export(Eip8559ExportRequestV25 {
                 slot_id: 0,
                 freeze_for_handover: false,
-                transfer_id: None,
+                target_device_pk: None,
+                target_nonce: None,
             }),
         ))
         .unwrap();
@@ -192,24 +195,7 @@ fn p1_2a_valid_frozen_tombstone_from_active_source_never_auto_unlocks_disabled_t
         1
     );
 
-    nonce_a += 1;
-    let frozen_bundle = eng_a
-        .handle_eip8559_export_v25(&make_v5_admin_frame(
-            &admin,
-            nonce_a,
-            &AdminActionV25::Eip8559Export(Eip8559ExportRequestV25 {
-                slot_id: 0,
-                freeze_for_handover: true,
-                transfer_id: Some([0x9C; 32]),
-            }),
-        ))
-        .unwrap();
-    assert!(frozen_bundle.frozen && frozen_bundle.revocation_receipt.is_some());
-    assert_eq!(eng_a.handle_status_v25().unwrap().boot_state, BootStateV25::F3);
-
-    // Receiving Board B (distinct device_attest_pk): import same key into Slot 0 pinned to Board A,
-    // disable Slot 0 (`tombstoned = true`), then import valid frozen tombstone bundle ->
-    // MUST verify tombstone & merge history, yet NEVER auto-unlock disabled Slot 0!
+    // Receiving Board B (distinct device_attest_pk): init first so Board A binds freeze to device_pk_b!
     let mut eng_b = SignerEngine::open(
         MemoryStorage::new(),
         DeterministicTestRng::new([0xB2; 32]),
@@ -226,7 +212,28 @@ fn p1_2a_valid_frozen_tombstone_from_active_source_never_auto_unlocks_disabled_t
         None,
     );
     eng_b.handle_init_v25(&init_b).unwrap();
-    assert_ne!(eng_b.handle_status_v25().unwrap().device_attest_pk.unwrap(), device_pk_a);
+    let device_pk_b = eng_b.handle_status_v25().unwrap().device_attest_pk.unwrap();
+    assert_ne!(device_pk_b, device_pk_a);
+
+    nonce_a += 1;
+    let frozen_bundle = eng_a
+        .handle_eip8559_export_v25(&make_v5_admin_frame(
+            &admin,
+            nonce_a,
+            &AdminActionV25::Eip8559Export(Eip8559ExportRequestV25 {
+                slot_id: 0,
+                freeze_for_handover: true,
+                target_device_pk: Some(device_pk_b),
+                target_nonce: Some([0x9C; 32]),
+            }),
+        ))
+        .unwrap();
+    assert!(frozen_bundle.frozen && frozen_bundle.revocation_receipt.is_some());
+    assert_eq!(eng_a.handle_status_v25().unwrap().boot_state, BootStateV25::F3);
+
+    // Import same key into Board B Slot 0 pinned to Board A, disable Slot 0 (`tombstoned = true`),
+    // then import valid frozen tombstone bundle -> MUST verify tombstone & merge history, yet NEVER
+    // auto-unlock disabled Slot 0!
 
     let mut nonce_b = 1u64;
     eng_b

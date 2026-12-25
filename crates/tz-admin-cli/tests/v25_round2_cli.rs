@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
+use ed25519_dalek::SigningKey;
 use serde_json::json;
 use tz_admin_cli::cli::{AdminAuthArgs, Command, TransportArgs};
 use tz_admin_cli::cli_v25::{
@@ -26,6 +27,7 @@ use tz_signer_core::ledger::storage::test_harness::{
     DeterministicTestRng, MemoryStorage, TestMonotonicClock,
 };
 use tz_signer_core::SignerEngine;
+use tz_signer_http::api_types::encode_hex_0x;
 use tz_signer_http::transport::{InProcessTransport, TeeError, TeeTransport, DEFAULT_TA_UUID};
 use tz_signer_wire::{CMD_EIP8559_EXPORT_V25, CMD_EIP8559_IMPORT_V25};
 
@@ -156,13 +158,15 @@ fn p1_2_freeze_requires_out_prechecks_writability_and_falls_back_to_stderr() {
     )
     .unwrap();
 
+    let target_pk = encode_hex_0x(&SigningKey::from_bytes(&[0xD2; 32]).verifying_key().to_bytes());
     // 1. --freeze-for-handover without --out -> 0 SMC sent!
     tr.reset_counts();
     let err = execute(
         Command::V25ExportEip8559(V25ExportEip8559Args {
             slot_id: 0,
             freeze_for_handover: true,
-            transfer_id: None,
+            target_device_pk: Some(target_pk.clone()),
+            target_nonce: None,
             out: None,
             auth: auth.clone(),
             transport: dummy_targs(),
@@ -183,7 +187,8 @@ fn p1_2_freeze_requires_out_prechecks_writability_and_falls_back_to_stderr() {
             Command::V25ExportEip8559(V25ExportEip8559Args {
                 slot_id: 0,
                 freeze_for_handover: true,
-                transfer_id: None,
+                target_device_pk: Some(target_pk.clone()),
+                target_nonce: None,
                 out: Some(bad_out),
                 auth: auth.clone(),
                 transport: dummy_targs(),
@@ -234,7 +239,8 @@ fn p1_2_freeze_requires_out_prechecks_writability_and_falls_back_to_stderr() {
         Command::V25ExportEip8559(V25ExportEip8559Args {
             slot_id: 0,
             freeze_for_handover: true,
-            transfer_id: None,
+            target_device_pk: Some(target_pk),
+            target_nonce: None,
             out: Some(doomed_out),
             auth,
             transport: dummy_targs(),
@@ -289,7 +295,8 @@ fn p1_6_cli_builder_watermarks_active_export_and_confirm_signer_stopped_gates() 
         Command::V25ExportEip8559(V25ExportEip8559Args {
             slot_id: 0,
             freeze_for_handover: false,
-            transfer_id: None,
+            target_device_pk: None,
+            target_nonce: None,
             out: Some(tmp.path().join("active_v.json")),
             auth: auth.clone(),
             transport: dummy_targs(),
@@ -407,7 +414,8 @@ fn p1_6_cli_builder_watermarks_active_export_and_confirm_signer_stopped_gates() 
         Command::V25ExportEip8559(V25ExportEip8559Args {
             slot_id: 1,
             freeze_for_handover: false,
-            transfer_id: None,
+            target_device_pk: None,
+            target_nonce: None,
             out: Some(b_out.clone()),
             auth,
             transport: dummy_targs(),

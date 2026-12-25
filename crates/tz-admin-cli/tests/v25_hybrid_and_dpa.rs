@@ -203,7 +203,8 @@ fn dpa_lockout_not_auto_unlocked_by_eip8559_import_and_reset_by_v25_reset_dpa() 
         Command::V25ExportEip8559(V25ExportEip8559Args {
             slot_id: 0,
             freeze_for_handover: false,
-            transfer_id: None,
+            target_device_pk: None,
+            target_nonce: None,
             out: Some(h_path.clone()),
             auth: auth.clone(),
             transport: dummy_targs(),

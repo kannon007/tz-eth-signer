@@ -96,6 +96,7 @@ pub fn export_to_import_req(
         source_device_pk: exp.frozen.then_some(exp.source_device_pk),
         handover_attestation_sig: exp.handover_attestation_sig,
         require_verified_tombstone,
+        target_nonce: exp.target_nonce,
     }
 }
 
@@ -178,7 +179,8 @@ pub fn assert_all_5_entrypoints_locked(
         &AdminActionV25::Eip8559Export(Eip8559ExportRequestV25 {
             slot_id,
             freeze_for_handover: false,
-            transfer_id: None,
+            target_device_pk: None,
+            target_nonce: None,
         }),
     );
     assert_eq!(eng.handle_eip8559_export_v25(&exp_f), Err(TaError::ValidatorHandoverLocked));

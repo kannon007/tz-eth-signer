@@ -13,8 +13,8 @@ use tz_signer_wire::pq_v25_ext::{
 use tz_signer_wire::TaError;
 use tz_v5::boot_seal::{compute_revocation_anchor, AnchorV5, ANCHOR_FLAG_REVOKED};
 use tz_v5::handover::{
-    compute_handover_attestation_digest, revocation_receipt, Closed, HandoverAttestationInput,
-    HandoverBundle, EIP8559_VERSION,
+    compute_handover_attestation_digest, compute_target_bound_transfer_id, revocation_receipt,
+    Closed, HandoverAttestationInput, HandoverBundle, EIP8559_VERSION,
 };
 use zeroize::Zeroizing;
 
@@ -35,20 +35,12 @@ pub fn execute_eip8559_export_v5<S: SecureStorage>(
     req: &Eip8559ExportRequestV25,
 ) -> Result<Eip8559ExportResponseV25, TaError> {
     store.require_operational()?;
-    let transfer_id_opt = if req.freeze_for_handover {
-        Some(
-            req.transfer_id
-                .filter(|id| *id != [0u8; 32])
-                .ok_or(TaError::PolicyViolation)?,
-        )
-    } else {
-        None
-    };
 
     let vault = store.vault.as_ref().ok_or(TaError::NotInitialized)?;
     let sdir = store.sdir.as_ref().ok_or(TaError::NotInitialized)?;
     let swm = store.swm.as_ref().ok_or(TaError::NotInitialized)?;
     let cold = store.cold.as_ref().ok_or(TaError::NotInitialized)?;
+    let source_device_pk = vault.device_attest_pk();
 
     let entry = sdir.entry(req.slot_id).ok_or(TaError::UnknownValidator)?;
     let pk_arr = entry.xmss_pk.ok_or(TaError::InvalidScheme)?;
@@ -72,6 +64,30 @@ pub fn execute_eip8559_export_v5<S: SecureStorage>(
     if entry.role == Erc8517Role::Builder && (state.block.is_some() || state.vote.is_some()) {
         return Err(TaError::StorageError);
     }
+    let target_binding = if req.freeze_for_handover {
+        let (Some(target_device_pk), Some(target_nonce)) =
+            (req.target_device_pk, req.target_nonce)
+        else {
+            return Err(TaError::PolicyViolation);
+        };
+        if bool::from(target_nonce.ct_eq(&[0u8; 32])) {
+            return Err(TaError::PolicyViolation);
+        }
+        validate_ed25519_pk(&target_device_pk).map_err(|_| TaError::PolicyViolation)?;
+        let non_canon = (target_device_pk[31] & 0x7F) == 0x7F
+            && target_device_pk[1..31] == [0xFF; 30] && target_device_pk[0] >= 0xED;
+        if non_canon || bool::from(target_device_pk.ct_eq(&source_device_pk)) {
+            return Err(TaError::PolicyViolation);
+        }
+        let transfer_id = compute_target_bound_transfer_id(&target_device_pk, &target_nonce)
+            .map_err(|_| TaError::PolicyViolation)?;
+        Some((target_device_pk, target_nonce, transfer_id))
+    } else {
+        if req.target_device_pk.is_some() || req.target_nonce.is_some() {
+            return Err(TaError::PolicyViolation);
+        }
+        None
+    };
     let base_closed = cold_slot.to_closed()?;
 
     let expanded =
@@ -88,10 +104,9 @@ pub fn execute_eip8559_export_v5<S: SecureStorage>(
     };
     let gvr = vault.genesis_validators_root;
     let source_init_id = vault.init_id;
-    let source_device_pk = vault.device_attest_pk();
     let wire_mode = entry.mode;
 
-    if let Some(transfer_id) = transfer_id_opt {
+    if let Some((target_device_pk, target_nonce, transfer_id)) = target_binding {
         if let Some(sv) = staged_vault {
             store.commit_snapshot(storage, Some(sv), None, None, None)?;
         }
@@ -149,6 +164,8 @@ pub fn execute_eip8559_export_v5<S: SecureStorage>(
             source_manifest_hash: Some(source_manifest_hash),
             transfer_id: Some(transfer_id),
             handover_attestation_sig: Some(sig),
+            target_device_pk: Some(target_device_pk),
+            target_nonce: Some(target_nonce),
         });
     }
 
@@ -173,6 +190,8 @@ pub fn execute_eip8559_export_v5<S: SecureStorage>(
         source_manifest_hash: None,
         transfer_id: None,
         handover_attestation_sig: None,
+        target_device_pk: None,
+        target_nonce: None,
     })
 }
 
@@ -192,6 +211,7 @@ fn verify_frozen_tombstone_proof(
         Some(source_device_pk),
         Some(receipt),
         Some(att_sig),
+        Some(target_nonce),
     ) = (
         req.source_init_id,
         req.source_anchor_gen,
@@ -199,12 +219,17 @@ fn verify_frozen_tombstone_proof(
         req.source_device_pk,
         req.source_revocation_receipt,
         req.handover_attestation_sig,
+        req.target_nonce,
     )
     else {
         return Err(TaError::PolicyViolation);
     };
 
-    if source_init_id == [0u8; 32] || source_anchor_gen < 1 || source_manifest_hash == [0u8; 32] {
+    if source_init_id == [0u8; 32]
+        || source_anchor_gen < 1
+        || source_manifest_hash == [0u8; 32]
+        || bool::from(target_nonce.ct_eq(&[0u8; 32]))
+    {
         return Err(TaError::PolicyViolation);
     }
     validate_ed25519_pk(&source_device_pk).map_err(|_| TaError::PolicyViolation)?;
@@ -216,6 +241,11 @@ fn verify_frozen_tombstone_proof(
         if !bool::from(source_device_pk.ct_eq(&pinned)) {
             return Err(TaError::PolicyViolation);
         }
+    }
+    let expected_transfer_id = compute_target_bound_transfer_id(local_device_pk, &target_nonce)
+        .map_err(|_| TaError::PolicyViolation)?;
+    if !bool::from(req.transfer_id.ct_eq(&expected_transfer_id)) {
+        return Err(TaError::PolicyViolation);
     }
 
     let decoded_anchor = AnchorV5::decode(&receipt).map_err(|_| TaError::PolicyViolation)?;
@@ -333,7 +363,8 @@ pub fn execute_eip8559_import_v5<S: SecureStorage>(
             || req.source_manifest_hash.is_some()
             || req.source_device_pk.is_some()
             || req.source_revocation_receipt.is_some()
-            || req.handover_attestation_sig.is_some())
+            || req.handover_attestation_sig.is_some()
+            || req.target_nonce.is_some())
     {
         return Err(TaError::PolicyViolation);
     }

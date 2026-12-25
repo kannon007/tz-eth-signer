@@ -159,67 +159,59 @@ fn eip8559_handover_and_sign_v25_and_all_admin_actions_roundtrip() {
     };
 
     let export_req = Eip8559ExportRequestV25 {
-        slot_id: 3,
-        freeze_for_handover: true,
-        transfer_id: Some([0xaa; 32]),
+        slot_id: 3, freeze_for_handover: true, target_device_pk: Some([0x55; 32]), target_nonce: Some([0x66; 32]),
     };
+    assert_eq!(decode_frame::<Eip8559ExportRequestV25>(&encode_frame(&export_req).unwrap()).unwrap(), export_req);
+    let nf_export_req = Eip8559ExportRequestV25 {
+        slot_id: 3, freeze_for_handover: false, target_device_pk: None, target_nonce: None,
+    };
+    assert_eq!(decode_frame::<Eip8559ExportRequestV25>(&encode_frame(&nf_export_req).unwrap()).unwrap(), nf_export_req);
     let export_resp = Eip8559ExportResponseV25 {
-        format_version: 6,
-        slot_id: 3,
-        genesis_validators_root: [0xbb; 32],
-        xmss_pk: pk.clone(),
+        format_version: 6, slot_id: 3, genesis_validators_root: [0xbb; 32], xmss_pk: pk.clone(),
         mode: V5Mode::Fixed,
         closed_intervals: vec![
-            Eip8559IntervalV25 { first: 0, last: 10 },
-            Eip8559IntervalV25 { first: 1081, last: 1081 },
+            Eip8559IntervalV25 { first: 0, last: 10 }, Eip8559IntervalV25 { first: 1081, last: 1081 },
         ],
-        highest_block_slot: Some(10),
-        highest_source_epoch: Some(1),
-        highest_target_epoch: Some(2),
-        frozen: true,
-        revocation_receipt: Some([0xcc; V5_ANCHOR_LEN]),
-        source_init_id: [0x11; 32],
-        source_device_pk: [0x22; 32],
-        source_anchor_gen: Some(9),
-        source_manifest_hash: Some([0x33; 32]),
-        transfer_id: Some([0xaa; 32]),
-        handover_attestation_sig: Some([0x44; 64]),
+        highest_block_slot: Some(10), highest_source_epoch: Some(1), highest_target_epoch: Some(2),
+        frozen: true, revocation_receipt: Some([0xcc; V5_ANCHOR_LEN]),
+        source_init_id: [0x11; 32], source_device_pk: [0x22; 32],
+        source_anchor_gen: Some(9), source_manifest_hash: Some([0x33; 32]),
+        transfer_id: Some([0xaa; 32]), handover_attestation_sig: Some([0x44; 64]),
+        target_device_pk: Some([0x55; 32]), target_nonce: Some([0x66; 32]),
     };
     assert!(export_resp.closed_intervals[0].is_valid());
-    assert_eq!(
-        decode_frame::<Eip8559ExportResponseV25>(&encode_frame(&export_resp).unwrap()).unwrap(),
-        export_resp
-    );
+    assert_eq!(decode_frame::<Eip8559ExportResponseV25>(&encode_frame(&export_resp).unwrap()).unwrap(), export_resp);
+    let nf_export_resp = Eip8559ExportResponseV25 {
+        frozen: false, revocation_receipt: None, source_anchor_gen: None, source_manifest_hash: None,
+        transfer_id: None, handover_attestation_sig: None, target_device_pk: None, target_nonce: None,
+        ..export_resp.clone()
+    };
+    assert_eq!(decode_frame::<Eip8559ExportResponseV25>(&encode_frame(&nf_export_resp).unwrap()).unwrap(), nf_export_resp);
 
     // Exceeding V5_MAX_CLOSED_INTERVALS (16) rejected at decode time.
     let mut bad_export = export_resp.clone();
     bad_export.closed_intervals = (0..=(V5_MAX_CLOSED_INTERVALS as u32))
         .map(|i| Eip8559IntervalV25 { first: i * 10, last: i * 10 + 1 })
         .collect();
-    assert_eq!(
-        decode_frame::<Eip8559ExportResponseV25>(&encode_frame(&bad_export).unwrap()),
-        Err(WireError::CodecError)
-    );
+    assert_eq!(decode_frame::<Eip8559ExportResponseV25>(&encode_frame(&bad_export).unwrap()), Err(WireError::CodecError));
 
     let import_req = Eip8559ImportRequestV25 {
-        format_version: 6,
-        slot_id: 3,
-        genesis_validators_root: [0xbb; 32],
-        xmss_pk: pk.clone(),
+        format_version: 6, slot_id: 3, genesis_validators_root: [0xbb; 32], xmss_pk: pk.clone(),
         closed_intervals: vec![Eip8559IntervalV25 { first: 0, last: 10 }],
-        highest_block_slot: Some(10),
-        highest_source_epoch: Some(1),
-        highest_target_epoch: Some(2),
-        source_revocation_receipt: Some([0xcc; V5_ANCHOR_LEN]),
-        transfer_id: [0xaa; 32],
-        frozen: true,
-        source_init_id: Some([0x11; 32]),
-        source_anchor_gen: Some(9),
-        source_manifest_hash: Some([0x33; 32]),
-        source_device_pk: Some([0x22; 32]),
-        handover_attestation_sig: Some([0x44; 64]),
-        require_verified_tombstone: true,
+        highest_block_slot: Some(10), highest_source_epoch: Some(1), highest_target_epoch: Some(2),
+        source_revocation_receipt: Some([0xcc; V5_ANCHOR_LEN]), transfer_id: [0xaa; 32],
+        frozen: true, source_init_id: Some([0x11; 32]), source_anchor_gen: Some(9),
+        source_manifest_hash: Some([0x33; 32]), source_device_pk: Some([0x22; 32]),
+        handover_attestation_sig: Some([0x44; 64]), require_verified_tombstone: true,
+        target_nonce: Some([0x66; 32]),
     };
+    assert_eq!(decode_frame::<Eip8559ImportRequestV25>(&encode_frame(&import_req).unwrap()).unwrap(), import_req);
+    let nf_import_req = Eip8559ImportRequestV25 {
+        source_revocation_receipt: None, frozen: false, source_init_id: None, source_anchor_gen: None,
+        source_manifest_hash: None, source_device_pk: None, handover_attestation_sig: None,
+        require_verified_tombstone: false, target_nonce: None, ..import_req.clone()
+    };
+    assert_eq!(decode_frame::<Eip8559ImportRequestV25>(&encode_frame(&nf_import_req).unwrap()).unwrap(), nf_import_req);
     let import_resp = Eip8559ImportResponseV25 {
         slot_id: 3,
         merged_interval_count: 1,
