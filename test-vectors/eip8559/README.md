@@ -8,20 +8,106 @@ These files are canonical EIP-8559 Draft v6 (`interchange_format_version: "6"`, 
 
 | File | Description |
 | :--- | :--- |
-| `earlier_unfrozen_v6.json` | Stopped-slot non-frozen snapshot exported after signing PoP leaf `0`, block slot `32` (leaf `1`), attestation `(0 -> 1)` (leaf `2`), and explicitly stopping the slot via `DisableValidatorV25`. `tz_handover.frozen` is `false` and frozen-only proof fields are omitted. |
-| `frozen_handover_v6.json` | Frozen handover export from the **same** sole active validator key after signing additional block slot `64` (leaf `3`) and attestation `(1 -> 2)` (leaf `4`) with `--freeze-for-handover`. Carries a real 48-byte `AnchorV5(gen == 0, ANCHOR_FLAG_REVOKED)` `revocation_receipt` and a real 64-byte `DeviceAttest` Ed25519 `handover_attestation_sig`. |
+| `earlier_unfrozen_v6.json` | Stopped-slot non-frozen snapshot exported after signing PoP leaf `0`, block slot `32` (leaf `1`), attestation `(0 -> 1)` (leaf `2`), and explicitly stopping the slot via `DisableValidatorV25`. `tz_handover.frozen` is `false` and frozen-only proof fields (including `target_device_pk` and `target_nonce`) are omitted. |
+| `frozen_handover_v6.json` | Frozen handover export from the **same** sole active validator key after signing additional block slot `64` (leaf `3`) and attestation `(1 -> 2)` (leaf `4`) with `--freeze-for-handover --target-device-pk <board_b_pk> --target-nonce <32B>`. Binds `transfer_id` to deterministic replacement Board B (`device_attest_pk` `0xb84db2b6...19db`), carries a real 48-byte `AnchorV5(gen == 0, ANCHOR_FLAG_REVOKED)` `revocation_receipt`, and carries a real 64-byte `DeviceAttest` Ed25519 `handover_attestation_sig`. |
 | `builder_stopped_v6.json` | Stopped-slot non-frozen export from an `Erc8517Role::Builder` key after signing 40-byte PoP leaf `0`, two real `VoluntaryExit` duties (leaves `1` and `2`), and stopping the slot via `DisableValidatorV25`. Carries `signed_blocks: []` and `signed_attestations: []`. |
+
+## Target-Board-Bound `frozen_handover_v6.json` Fields
+
+- `tz_handover.source_device_pk`: `0xfeefe9c682fd9275243c5095b0d1bba4e43512cd605c782f664cd6837205ed07`
+- `tz_handover.target_device_pk`: `0xb84db2b6b08b1d7e74ddc7551dc26f4e2084feb02d9d7c8a95c932d9977f19db`
+- `tz_handover.target_nonce`: `0x8585858585858585858585858585858585858585858585858585858585858585`
+- `tz_handover.transfer_id`: `0xf76d7e134eb0ae97621a166b89870692532ac66c93a1ceff86fa23036bc557c1`
+- `tz_handover.revocation_receipt`: `0x545a414e0000000000000000bb236988cca8ac5d83d8a03cb63bb5db421f7c8900393e2ec084d63fcdad734801000000`
+- `tz_handover.handover_attestation_sig`: `0x49679254a49c0287166271272e76de382984ff634c29734f02377cb0989844e053e9af454f211014884cf8785861e3c9091b5bd9fdf7a97f3bd6a251fa7a170f`
 
 ## Offline Verification Procedure
 
-1. **Tombstone preimage check**:
-   - Reconstruct active `AnchorV5::active(source_anchor_gen, source_manifest_hash)`.
-   - Recompute `tz_v5::boot_seal::compute_revocation_anchor(source_init_id, &prev_anchor, transfer_id)` and verify its 48-byte encoding matches `tz_handover.revocation_receipt` exactly.
-2. **`DeviceAttest` signature check**:
+1. **Target-board `transfer_id` derivation check**:
+   - Verify `target_nonce != 0^32`, `target_device_pk` is a canonical non-small-order Ed25519 public key distinct from `source_device_pk`, and recompute:
+     `transfer_id == SHA-256(b"TZ-EIP8559-TARGET-V5" || target_device_pk(32) || target_nonce(32))` (84-byte preimage).
+2. **Tombstone preimage check**:
+   - Reconstruct active `AnchorV5::active(source_anchor_gen, source_manifest_hash)` (`b"TZAN" || gen(u64 LE) || manifest_hash(32) || 0u32 LE`).
+   - Recompute `tz_v5::boot_seal::compute_revocation_anchor(source_init_id, &prev_anchor, transfer_id)` (`b"TZAN" || 0u64 LE || SHA-256(b"TZ-REVOKE-V5" || source_init_id || prev_anchor(48) || transfer_id) || 1u32 LE`) and verify its 48-byte encoding matches `tz_handover.revocation_receipt` exactly.
+3. **`DeviceAttest` signature check**:
    - Normalize `used_leaf_ranges` into canonical `Closed` segments and compute `tz_v5::handover::compute_handover_attestation_digest(...)` over `TZ-EIP8559-HANDOVER-V5`.
    - Verify `tz_handover.handover_attestation_sig` strictly under Ed25519 public key `tz_handover.source_device_pk`.
-3. **Automated Rust test**:
+4. **Automated Rust test**:
    - `cargo +1.96.0 test -p tz-admin-cli --features experimental-suites,v25-dev-unlocked --test v25_eip8559_v6`
+
+## Standalone Python 3 Offline Verifier
+
+Requires Python 3 and `cryptography`:
+
+```bash
+python3 - test-vectors/eip8559/frozen_handover_v6.json <<'PY'
+import hashlib, json, pathlib, struct, sys
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+def hbytes(val: str, n: int) -> bytes:
+    raw = bytes.fromhex(val[2:] if val.startswith(("0x", "0X")) else val)
+    assert len(raw) == n, f"expected {n} bytes, got {len(raw)}"
+    return raw
+
+doc = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+assert doc["metadata"]["interchange_format_version"] == "6"
+gvr = hbytes(doc["metadata"]["genesis_validators_root"], 32)
+item = doc["data"][0]
+xmss_pk = hbytes(item["pubkey"], 40)
+h = item["tz_handover"]
+assert h["attest_schema_version"] == 1 and h["frozen"] is True
+
+src_init = hbytes(h["source_init_id"], 32)
+src_pk = hbytes(h["source_device_pk"], 32)
+src_gen = int(h["source_anchor_gen"])
+src_mf = hbytes(h["source_manifest_hash"], 32)
+tgt_pk = hbytes(h["target_device_pk"], 32)
+tgt_nonce = hbytes(h["target_nonce"], 32)
+transfer_id = hbytes(h["transfer_id"], 32)
+receipt = hbytes(h["revocation_receipt"], 48)
+sig = hbytes(h["handover_attestation_sig"], 64)
+
+assert tgt_nonce != b"\x00" * 32 and tgt_pk != src_pk
+expected_tid = hashlib.sha256(b"TZ-EIP8559-TARGET-V5" + tgt_pk + tgt_nonce).digest()
+assert transfer_id == expected_tid, "transfer_id derivation mismatch"
+
+prev_anchor = b"TZAN" + struct.pack("<Q", src_gen) + src_mf + struct.pack("<I", 0)
+tomb_digest = hashlib.sha256(b"TZ-REVOKE-V5" + src_init + prev_anchor + transfer_id).digest()
+expected_receipt = b"TZAN" + struct.pack("<Q", 0) + tomb_digest + struct.pack("<I", 1)
+assert receipt == expected_receipt, "revocation_receipt preimage mismatch"
+
+intervals = sorted((int(r["first"]), int(r["last"])) for r in item["used_leaf_ranges"])
+merged = []
+for lo, hi in intervals:
+    assert 0 <= lo <= hi <= 0xFFFFFFFF
+    if merged and lo <= merged[-1][1] + 1:
+        merged[-1] = (merged[-1][0], max(merged[-1][1], hi))
+    else:
+        merged.append((lo, hi))
+
+d = hashlib.sha256()
+d.update(b"TZ-EIP8559-HANDOVER-V5" + bytes([1, 6, 1]))
+d.update(src_init + struct.pack(">Q", src_gen) + src_mf + src_pk + transfer_id + gvr + xmss_pk)
+d.update(struct.pack(">H", len(merged)))
+for lo, hi in merged:
+    d.update(struct.pack(">II", lo, hi))
+if item["signed_blocks"]:
+    d.update(b"\x01" + struct.pack(">Q", max(int(b["slot"]) for b in item["signed_blocks"])))
+else:
+    d.update(b"\x00")
+if item["signed_attestations"]:
+    ms = max(int(a["source_epoch"]) for a in item["signed_attestations"])
+    mt = max(int(a["target_epoch"]) for a in item["signed_attestations"])
+    d.update(b"\x01" + struct.pack(">QQ", ms, mt))
+else:
+    d.update(b"\x00")
+d.update(receipt)
+digest = d.digest()
+
+Ed25519PublicKey.from_public_bytes(src_pk).verify(sig, digest)
+print(f"OK target_device_pk=0x{tgt_pk.hex()} transfer_id=0x{transfer_id.hex()} digest=0x{digest.hex()}")
+PY
+```
 
 ## External Cross-Verification (`leafcheck.py`)
 

@@ -61,6 +61,10 @@ pub struct TzHandoverExtensionJson {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_manifest_hash: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_device_pk: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_nonce: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transfer_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revocation_receipt: Option<String>,
@@ -93,6 +97,8 @@ pub struct ParsedTzHandover {
     pub source_device_pk: [u8; 32],
     pub source_anchor_gen: Option<u64>,
     pub source_manifest_hash: Option<[u8; 32]>,
+    pub target_device_pk: Option<[u8; 32]>,
+    pub target_nonce: Option<[u8; 32]>,
     pub transfer_id: Option<[u8; 32]>,
     pub revocation_receipt: Option<[u8; V5_ANCHOR_LEN]>,
     pub handover_attestation_sig: Option<[u8; 64]>,
@@ -155,6 +161,14 @@ pub fn build_eip8559_v6_document(resp: &Eip8559ExportResponseV25) -> Eip8559Docu
         source_manifest_hash: resp
             .frozen
             .then(|| resp.source_manifest_hash.map(|h| encode_hex_0x(&h)))
+            .flatten(),
+        target_device_pk: resp
+            .frozen
+            .then(|| resp.target_device_pk.map(|pk| encode_hex_0x(&pk)))
+            .flatten(),
+        target_nonce: resp
+            .frozen
+            .then(|| resp.target_nonce.map(|n| encode_hex_0x(&n)))
             .flatten(),
         transfer_id: resp.frozen.then(|| resp.transfer_id.map(|t| encode_hex_0x(&t))).flatten(),
         revocation_receipt: resp

@@ -37,6 +37,8 @@ pub const HOODI_GVR_HEX: &str =
     "0x212f13fc4df078b6cb7db228f1c8307566dcecf900867401a92023d7ba99cb5f";
 pub const HOODI_CHAIN_ID: u64 = 560_048;
 pub const HOODI_GFV: Version = [0x10, 0x00, 0x09, 0x10];
+pub const HOODI_BOARD_B_RNG_SEED: [u8; 32] = [0x77; 32];
+pub const HOODI_TARGET_NONCE: [u8; 32] = [0x85; 32];
 
 pub struct RealHoodiVectors {
     pub earlier_json: String,
@@ -45,6 +47,7 @@ pub struct RealHoodiVectors {
     pub seed: [u8; 32],
     pub bls_sk: [u8; 32],
     pub dev_pk: [u8; 32],
+    pub target_dev_pk: [u8; 32],
 }
 
 fn sign_admin_raw(
@@ -252,10 +255,14 @@ pub fn build_real_hoodi_vectors() -> RealHoodiVectors {
             &AdminActionV25::Eip8559Export(Eip8559ExportRequestV25 {
                 slot_id: 0,
                 freeze_for_handover: false,
-                transfer_id: None,
+                target_device_pk: None,
+                target_nonce: None,
             }),
         ))
         .unwrap();
+
+    // Deterministic replacement Board B device_attest_pk bound into frozen_handover_v6.json.
+    let (_, target_dev_pk) = init_hoodi_engine(HOODI_BOARD_B_RNG_SEED, &admin, gvr);
 
     // Advance monotonic clock past 1 epoch (384s) before signing slot 64 & att (1 -> 2), then freeze.
     eng.clock().advance_ms(400_000);
@@ -292,7 +299,8 @@ pub fn build_real_hoodi_vectors() -> RealHoodiVectors {
             &AdminActionV25::Eip8559Export(Eip8559ExportRequestV25 {
                 slot_id: 0,
                 freeze_for_handover: true,
-                transfer_id: Some([0x85; 32]),
+                target_device_pk: Some(target_dev_pk),
+                target_nonce: Some(HOODI_TARGET_NONCE),
             }),
         ))
         .unwrap();
@@ -336,7 +344,8 @@ pub fn build_real_hoodi_vectors() -> RealHoodiVectors {
             &AdminActionV25::Eip8559Export(Eip8559ExportRequestV25 {
                 slot_id: 0,
                 freeze_for_handover: false,
-                transfer_id: None,
+                target_device_pk: None,
+                target_nonce: None,
             }),
         ))
         .unwrap();
@@ -356,5 +365,6 @@ pub fn build_real_hoodi_vectors() -> RealHoodiVectors {
         seed: vslot.xmss_seed.unwrap(),
         bls_sk: vslot.bls_sk.unwrap(),
         dev_pk,
+        target_dev_pk,
     }
 }

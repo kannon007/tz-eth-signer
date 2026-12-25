@@ -14,6 +14,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use clap::Parser;
+use ed25519_dalek::SigningKey;
 use serde_json::{json, Value};
 use tz_admin_cli::cli::Cli;
 use tz_admin_cli::client::write_private_file_atomic;
@@ -183,12 +184,13 @@ fn p1_2a_cli_freeze_rejects_disabled_target_slot_before_sending_export_smc() {
 
     let out_file = tmp.path().join("should_not_freeze.json");
     let out_str = out_file.to_string_lossy().to_string();
+    let target_pk = encode_hex_0x(&SigningKey::from_bytes(&[0x77; 32]).verifying_key().to_bytes());
     tr.reset();
     let err = run_cli(
         &tr,
         &[
             "v25-export-eip8559", "--slot-id", "0", "--freeze-for-handover",
-            "--out", &out_str, "--signer", &signer_arg, "--tee",
+            "--target-device-pk", &target_pk, "--out", &out_str, "--signer", &signer_arg, "--tee",
         ],
     )
     .unwrap_err();
@@ -312,20 +314,7 @@ fn p1_7_e2e_empty_board_default_v25_init_normal_handover_and_emergency_recovery(
     .unwrap();
     sign_and_verify_block(&tr_a, &val_pk, 0, 1, 32, 0x11);
 
-    let frozen_path = tmp.path().join("board_a_frozen.json");
-    let frozen_str = frozen_path.to_string_lossy().to_string();
-    let exp_a = run_cli(
-        &tr_a,
-        &[
-            "v25-export-eip8559", "--slot-id", "0", "--freeze-for-handover",
-            "--out", &frozen_str, "--signer", &signer_a, "--tee",
-        ],
-    )
-    .unwrap();
-    assert_eq!(exp_a["frozen"], true);
-    assert_eq!(run_cli(&tr_a, &["v25-status", "--tee"]).unwrap()["boot_state"], "F3");
-
-    // --- Flow 1: Brand-new empty Board B normal handover with DEFAULT v25-init params ---
+    // --- Flow 1 setup: Init brand-new empty Board B first so Board A binds freeze to dev_pk_b ---
     let (tr_b, signer_b, st_b) = init_default_board(tmp.path(), "admin_b.json", 6, [0xB2; 32]);
     let dev_pk_b = st_b["device_attest_pk"].as_str().unwrap().to_string();
     assert_ne!(dev_pk_b, zero_pk32);
@@ -335,6 +324,20 @@ fn p1_7_e2e_empty_board_default_v25_init_normal_handover_and_emergency_recovery(
         tr_b.inner.with_engine(|e| e.v5_store().vault.as_ref().unwrap().epoch_lease.max_epoch),
         100_000
     );
+
+    let frozen_path = tmp.path().join("board_a_frozen.json");
+    let frozen_str = frozen_path.to_string_lossy().to_string();
+    let exp_a = run_cli(
+        &tr_a,
+        &[
+            "v25-export-eip8559", "--slot-id", "0", "--freeze-for-handover",
+            "--target-device-pk", &dev_pk_b, "--out", &frozen_str, "--signer", &signer_a, "--tee",
+        ],
+    )
+    .unwrap();
+    assert_eq!(exp_a["frozen"], true);
+    assert_eq!(exp_a["target_device_pk"], dev_pk_b);
+    assert_eq!(run_cli(&tr_a, &["v25-status", "--tee"]).unwrap()["boot_state"], "F3");
 
     let imp_b = run_cli(
         &tr_b,
@@ -382,6 +385,17 @@ fn p1_7_e2e_empty_board_default_v25_init_normal_handover_and_emergency_recovery(
     )
     .unwrap();
     assert_eq!(imp_c["handover_locked"], true);
+
+    // Board C MUST reject Board A->B's frozen bundle before emergency recovery!
+    let err_c = run_cli(
+        &tr_c,
+        &[
+            "v25-import-eip8559", "--file", &frozen_str, "--require-tombstone",
+            "--signer", &signer_c, "--tee",
+        ],
+    )
+    .unwrap_err();
+    assert!(err_c.contains("target_device_pk mismatch"), "unexpected err: {err_c}");
 
     let rec_c = run_cli(
         &tr_c,

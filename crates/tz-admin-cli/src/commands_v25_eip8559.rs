@@ -6,6 +6,7 @@ use std::fs;
 use std::io;
 
 use serde_json::{json, Value};
+use tz_signer_core::offline_v5::handover::compute_target_bound_transfer_id;
 use tz_signer_http::api_types::encode_hex_0x;
 use tz_signer_http::transport::{decode_ta_result, TeeTransport};
 use tz_signer_wire::pq_v25::{
@@ -26,22 +27,67 @@ use crate::eip8559_v6_json::{
     build_eip8559_v6_document_for_role, parse_eip8559_v6_json, persist_eip8559_export_output,
     resolve_eip8559_target,
 };
+use crate::eip8559_v6_parse::validate_canonical_ed25519_pk;
+
+fn random_nonzero_bytes_32() -> Result<[u8; 32], String> {
+    loop {
+        let candidate = *random_bytes_32()?;
+        if candidate != [0u8; 32] {
+            return Ok(candidate);
+        }
+    }
+}
 
 pub(crate) fn run_v25_export_eip8559(
     tr: &dyn TeeTransport,
     args: &V25ExportEip8559Args,
 ) -> Result<Value, String> {
-    if args.freeze_for_handover && args.out.is_none() {
-        return Err(
-            "--freeze-for-handover requires --out <path> so the frozen revocation receipt and leaf history are persisted atomically"
-                .into(),
-        );
-    }
+    let (target_device_pk, target_nonce) = if !args.freeze_for_handover {
+        if args.target_device_pk.is_some() || args.target_nonce.is_some() {
+            return Err(
+                "--target-device-pk and --target-nonce are forbidden without --freeze-for-handover"
+                    .into(),
+            );
+        }
+        (None, None)
+    } else {
+        if args.out.is_none() {
+            return Err(
+                "--freeze-for-handover requires --out <path> so the frozen revocation receipt and leaf history are persisted atomically"
+                    .into(),
+            );
+        }
+        let pk_hex = args.target_device_pk.as_deref().ok_or_else(|| {
+            "--freeze-for-handover requires --target-device-pk <64-hex> binding the handover to a single replacement board"
+                .to_string()
+        })?;
+        let target_pk = parse_hex_fixed::<32>(pk_hex, "target-device-pk")?;
+        validate_canonical_ed25519_pk(&target_pk, "target-device-pk")?;
+        let nonce = match args.target_nonce.as_deref() {
+            Some(hex_str) => {
+                let parsed = parse_hex_fixed::<32>(hex_str, "target-nonce")?;
+                if parsed == [0u8; 32] {
+                    return Err("target-nonce: must not be all-zero".into());
+                }
+                parsed
+            }
+            None => random_nonzero_bytes_32()?,
+        };
+        (Some(target_pk), Some(nonce))
+    };
     if let Some(ref out_path) = args.out {
         probe_private_file_writable(out_path)?;
     }
 
     let pre_status = fetch_v25_status(tr)?;
+    if let Some(target_pk) = target_device_pk {
+        if pre_status.device_attest_pk == Some(target_pk) {
+            return Err(
+                "refusing --freeze-for-handover: --target-device-pk matches source board device_attest_pk (self-binding forbidden)"
+                    .into(),
+            );
+        }
+    }
     let target_slot = pre_status
         .slots
         .iter()
@@ -72,15 +118,11 @@ pub(crate) fn run_v25_export_eip8559(
     }
     let target_role = target_slot.role;
 
-    let transfer_id = match args.transfer_id.as_deref() {
-        Some(hex_str) => Some(parse_hex_fixed::<32>(hex_str, "transfer-id")?),
-        None if args.freeze_for_handover => Some(*random_bytes_32()?),
-        None => None,
-    };
     let req = Eip8559ExportRequestV25 {
         slot_id: args.slot_id,
         freeze_for_handover: args.freeze_for_handover,
-        transfer_id,
+        target_device_pk,
+        target_nonce,
     };
     let action = AdminActionV25::Eip8559Export(req);
     let (frame, _, _, nonce) = build_v25_admin_frame(tr, &args.auth, &action)?;
@@ -90,6 +132,19 @@ pub(crate) fn run_v25_export_eip8559(
     let resp = decode_ta_result::<Eip8559ExportResponseV25>(&raw)
         .map_err(|e| e.to_string())?
         .map_err(|e| format!("CMD_EIP8559_EXPORT_V25 failed: {e:?}"))?;
+    if let (Some(tpk), Some(tnonce)) = (target_device_pk, target_nonce) {
+        let expected_tid = compute_target_bound_transfer_id(&tpk, &tnonce)
+            .map_err(|e| format!("failed to derive expected target transfer_id: {e:?}"))?;
+        if resp.target_device_pk != Some(tpk)
+            || resp.target_nonce != Some(tnonce)
+            || resp.transfer_id != Some(expected_tid)
+        {
+            return Err(
+                "TA export response target_device_pk/target_nonce/transfer_id binding mismatch"
+                    .into(),
+            );
+        }
+    }
 
     let doc = build_eip8559_v6_document_for_role(&resp, target_role)?;
     let serialized =
@@ -115,6 +170,8 @@ pub(crate) fn run_v25_export_eip8559(
         "source_device_pk": encode_hex_0x(&resp.source_device_pk),
         "source_anchor_gen": resp.source_anchor_gen.map(|g| g.to_string()),
         "source_manifest_hash": resp.source_manifest_hash.map(|h| encode_hex_0x(&h)),
+        "target_device_pk": resp.target_device_pk.map(|p| encode_hex_0x(&p)),
+        "target_nonce": resp.target_nonce.map(|n| encode_hex_0x(&n)),
         "transfer_id": resp.transfer_id.map(|t| encode_hex_0x(&t)),
         "revocation_receipt": resp.revocation_receipt.map(|r| encode_hex_0x(&r)),
         "handover_attestation_sig": resp.handover_attestation_sig.map(|s| encode_hex_0x(&s)),
@@ -216,8 +273,22 @@ pub(crate) fn run_v25_import_eip8559(
         source_revocation_receipt,
         handover_attestation_sig,
         file_transfer_id,
+        target_nonce,
     ) = if frozen {
         let h = resolved.tz_handover.as_ref().unwrap();
+        let file_target_pk = h.target_device_pk.ok_or_else(|| {
+            "frozen EIP-8559 file missing required tz_handover.target_device_pk".to_string()
+        })?;
+        let local_device_pk = pre_status.device_attest_pk.ok_or_else(|| {
+            "target TA did not report device_attest_pk in CMD_STATUS_V25".to_string()
+        })?;
+        if file_target_pk != local_device_pk {
+            return Err(format!(
+                "target_device_pk mismatch: frozen bundle targets {}, but this board's device_attest_pk is {}",
+                encode_hex_0x(&file_target_pk),
+                encode_hex_0x(&local_device_pk)
+            ));
+        }
         (
             Some(h.source_init_id),
             h.source_anchor_gen,
@@ -226,17 +297,32 @@ pub(crate) fn run_v25_import_eip8559(
             h.revocation_receipt,
             h.handover_attestation_sig,
             h.transfer_id,
+            h.target_nonce,
         )
     } else {
-        (None, None, None, None, None, None, None)
+        (None, None, None, None, None, None, None, None)
     };
 
-    let transfer_id = match args.transfer_id.as_deref() {
-        Some(s) => parse_hex_fixed::<32>(s, "transfer-id")?,
-        None => match file_transfer_id {
-            Some(tid) => tid,
-            None => *random_bytes_32()?,
-        },
+    let transfer_id = if frozen {
+        let expected_tid = file_transfer_id.ok_or_else(|| {
+            "frozen EIP-8559 file missing required tz_handover.transfer_id".to_string()
+        })?;
+        if let Some(s) = args.transfer_id.as_deref() {
+            let cli_tid = parse_hex_fixed::<32>(s, "transfer-id")?;
+            if cli_tid != expected_tid {
+                return Err(format!(
+                    "--transfer-id {} does not match frozen file tz_handover.transfer_id {}",
+                    encode_hex_0x(&cli_tid),
+                    encode_hex_0x(&expected_tid)
+                ));
+            }
+        }
+        expected_tid
+    } else {
+        match args.transfer_id.as_deref() {
+            Some(s) => parse_hex_fixed::<32>(s, "transfer-id")?,
+            None => random_nonzero_bytes_32()?,
+        }
     };
 
     let req = Eip8559ImportRequestV25 {
@@ -257,6 +343,7 @@ pub(crate) fn run_v25_import_eip8559(
         source_device_pk,
         handover_attestation_sig,
         require_verified_tombstone: args.require_tombstone,
+        target_nonce,
     };
 
     let action = AdminActionV25::Eip8559Import(req);

@@ -28,7 +28,8 @@ use tz_signer_core::offline_v5::boot_seal::{
     compute_revocation_anchor, AnchorV5, ANCHOR_FLAG_REVOKED,
 };
 use tz_signer_core::offline_v5::handover::{
-    compute_handover_attestation_digest, Closed, HandoverAttestationInput,
+    compute_handover_attestation_digest, compute_target_bound_transfer_id, Closed,
+    HandoverAttestationInput,
 };
 use tz_signer_core::SignerEngine;
 use tz_signer_http::api_types::{encode_hex_0x, parse_hex_fixed};
@@ -36,7 +37,10 @@ use tz_signer_http::transport::{InProcessTransport, DEFAULT_TA_UUID};
 use tz_signer_wire::pq_v25::{LeanXmssV25PublicKey, V25ConsensusDuty};
 use tz_signer_wire::pq_v25_ext::{SignV25Request, ValidatorTargetV25};
 use tz_signer_wire::{Fork, ForkInfo};
-use v25_eip8559_gen::{build_real_hoodi_vectors, HOODI_CHAIN_ID, HOODI_GFV, HOODI_GVR_HEX};
+use v25_eip8559_gen::{
+    build_real_hoodi_vectors, HOODI_BOARD_B_RNG_SEED, HOODI_CHAIN_ID, HOODI_GFV, HOODI_GVR_HEX,
+    HOODI_TARGET_NONCE,
+};
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -125,11 +129,17 @@ fn real_hoodi_vectors_offline_verify_and_board_b_cli_handover_and_emergency_reco
     assert!(p_builder.entries[0].signed_blocks.is_empty());
     assert!(p_builder.entries[0].signed_attestations.is_empty());
 
-    // Offline Ed25519 + tombstone preimage verification on committed frozen_handover_v6.json!
+    // Offline target_id derivation + Ed25519 + tombstone preimage verification on committed frozen_handover_v6.json!
     let p_frozen = parse_eip8559_v6_json(&disk_frozen).unwrap();
     let e = &p_frozen.entries[0];
     let h = e.tz_handover.as_ref().unwrap();
     assert!(h.frozen && h.source_device_pk == vecs.dev_pk);
+    assert_eq!(h.target_device_pk, Some(vecs.target_dev_pk));
+    assert_eq!(h.target_nonce, Some(HOODI_TARGET_NONCE));
+    assert_eq!(
+        h.transfer_id,
+        Some(compute_target_bound_transfer_id(&vecs.target_dev_pk, &HOODI_TARGET_NONCE).unwrap())
+    );
     let receipt = h.revocation_receipt.unwrap();
     let anchor = AnchorV5::decode(&receipt).unwrap();
     assert_eq!(anchor.gen, 0);
@@ -171,7 +181,7 @@ fn real_hoodi_vectors_offline_verify_and_board_b_cli_handover_and_emergency_reco
 
     let eng_b = SignerEngine::open(
         MemoryStorage::new(),
-        DeterministicTestRng::new([0x77; 32]),
+        DeterministicTestRng::new(HOODI_BOARD_B_RNG_SEED),
         TestMonotonicClock::new(100_000),
     )
     .unwrap();
