@@ -37,7 +37,7 @@ const O_NONBLOCK: i32 = 0;
 /// its canonical 32-byte Ed25519 `device_attest_pk`.
 ///
 /// Rejects symlinks, directories, FIFOs, device nodes, empty files, files larger than `256 KiB`,
-/// non-`P5Sealed` `boot_state`, non-`null` `storage_fault`, invalid/weak/non-canonical
+/// non-`P5Sealed` `boot_state`, missing or non-`null` `storage_fault`, invalid/weak/non-canonical
 /// `device_attest_pk`, and malformed or all-zero `init_id` (when present and non-`null`).
 /// Allows standard readable permissions such as `0644` and `0600`.
 pub(crate) fn parse_target_status_file(path: &Path) -> Result<[u8; 32], String> {
@@ -118,10 +118,17 @@ pub(crate) fn parse_target_status_file(path: &Path) -> Result<[u8; 32], String> 
         ));
     }
 
-    if let Some(fault) = obj.get("storage_fault") {
-        if !fault.is_null() {
+    match obj.get("storage_fault") {
+        Some(Value::Null) => {}
+        Some(fault) => {
             return Err(format!(
                 "target-status-file '{}': storage_fault must be null, got {fault}",
+                path.display()
+            ));
+        }
+        None => {
+            return Err(format!(
+                "target-status-file '{}': missing required field 'storage_fault' (must be null)",
                 path.display()
             ));
         }

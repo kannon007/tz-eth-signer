@@ -9,7 +9,7 @@ Bounded exhaustive state-space models of the `tz-eth-signer` V5 Clean-Slate Secu
   - Single-anchor atomic A/B commit protocol (stage inactive `SWM_v5` + `ManifestV5`, then flip `AnchorV5` **before** WOTS+C signing)
   - Arbitrary power loss & cold-reboot recovery via `classify_disk` (`V5CleanSlateStore::open`)
   - Permanent `gen == 0` `ANCHOR_FLAG_REVOKED` handover freeze (`F3(RevokedTombstone)`) & write-error `poison_f3`
-  - Stale-generation rollback probes
+  - Monotonic `AnchorV5` generation tracking (`maxCommittedGen`) & anti-rollback verification (`NoRollbackToStaleGen`)
   - Verified invariants: `TypeOK`, `NoLeafReuse`, `NoUnsealedOperationalSign`, `RevokedIsPermanent`, `NoRollbackToStaleGen`
 - **`V5Handover.tla` / `V5Handover.cfg`** (`FaultMode = "None"`):
   - 4 independent hardware boards (`BoardA`, `BoardB`, `BoardC_v2`, `BoardC_v1`) sharing the same backup validator seed
