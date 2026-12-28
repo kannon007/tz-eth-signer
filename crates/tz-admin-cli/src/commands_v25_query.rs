@@ -1,4 +1,9 @@
-//! Read-only V5 / v0.25 status and pubkey CLI handlers (`v25-status`, `v25-pubkeys`).
+//! Read-only V5 / v0.25 status and pubkey CLI handlers (`v25-status`, `v25-pubkeys`),
+//! plus strict `--target-status-file` parser for target-board-bound handover export.
+
+use std::fs::{self, OpenOptions};
+use std::io::Read;
+use std::path::Path;
 
 use serde_json::{json, Value};
 use tz_signer_http::api_types::encode_hex_0x;
@@ -6,7 +11,153 @@ use tz_signer_http::transport::{invoke_ta_empty, TeeTransport};
 use tz_signer_wire::pq_v25::{Erc8517Role, GetPubkeysResponseV25, ValidatorPubkeyInfoV25};
 use tz_signer_wire::CMD_GET_PUBKEYS_V25;
 
+use crate::ceremony::parse_hex_fixed;
 use crate::commands_v25::{fetch_v25_status, format_v5_mode};
+use crate::eip8559_v6_parse::validate_canonical_ed25519_pk;
+
+pub(crate) const MAX_TARGET_STATUS_FILE_BYTES: usize = 256 * 1024;
+
+#[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+const O_NOFOLLOW: i32 = 0o100_000;
+#[cfg(all(target_os = "linux", not(any(target_arch = "aarch64", target_arch = "arm"))))]
+const O_NOFOLLOW: i32 = 0o400_000;
+#[cfg(target_os = "macos")]
+const O_NOFOLLOW: i32 = 0x0100;
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+const O_NOFOLLOW: i32 = 0;
+
+#[cfg(target_os = "linux")]
+const O_NONBLOCK: i32 = 0o4_000;
+#[cfg(target_os = "macos")]
+const O_NONBLOCK: i32 = 0x0004;
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+const O_NONBLOCK: i32 = 0;
+
+/// Strictly reads and validates a replacement board's `v25-status --tee` JSON file and returns
+/// its canonical 32-byte Ed25519 `device_attest_pk`.
+///
+/// Rejects symlinks, directories, FIFOs, device nodes, empty files, files larger than `256 KiB`,
+/// non-`P5Sealed` `boot_state`, non-`null` `storage_fault`, invalid/weak/non-canonical
+/// `device_attest_pk`, and malformed or all-zero `init_id` (when present and non-`null`).
+/// Allows standard readable permissions such as `0644` and `0600`.
+pub(crate) fn parse_target_status_file(path: &Path) -> Result<[u8; 32], String> {
+    let smeta = fs::symlink_metadata(path)
+        .map_err(|e| format!("target-status-file '{}': stat failed: {e}", path.display()))?;
+    if smeta.file_type().is_symlink() {
+        return Err(format!(
+            "target-status-file '{}': symlink is forbidden",
+            path.display()
+        ));
+    }
+    if !smeta.file_type().is_file() {
+        return Err(format!(
+            "target-status-file '{}': must be a regular file (directory/FIFO/device forbidden)",
+            path.display()
+        ));
+    }
+
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(O_NOFOLLOW | O_NONBLOCK);
+    }
+    let file = opts
+        .open(path)
+        .map_err(|e| format!("target-status-file '{}': open failed: {e}", path.display()))?;
+    let fmeta = file
+        .metadata()
+        .map_err(|e| format!("target-status-file '{}': fstat failed: {e}", path.display()))?;
+    if !fmeta.file_type().is_file() {
+        return Err(format!(
+            "target-status-file '{}': opened target is not a regular file",
+            path.display()
+        ));
+    }
+
+    let mut buf = Vec::new();
+    file.take(MAX_TARGET_STATUS_FILE_BYTES as u64 + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("target-status-file '{}': read failed: {e}", path.display()))?;
+    if buf.is_empty() {
+        return Err(format!(
+            "target-status-file '{}': file is empty",
+            path.display()
+        ));
+    }
+    if buf.len() > MAX_TARGET_STATUS_FILE_BYTES {
+        return Err(format!(
+            "target-status-file '{}': exceeds maximum size of {MAX_TARGET_STATUS_FILE_BYTES} bytes",
+            path.display()
+        ));
+    }
+
+    let root: Value = serde_json::from_slice(&buf)
+        .map_err(|e| format!("target-status-file '{}': invalid JSON: {e}", path.display()))?;
+    let obj = root.as_object().ok_or_else(|| {
+        format!(
+            "target-status-file '{}': top-level JSON value must be an object",
+            path.display()
+        )
+    })?;
+
+    let boot_state = obj
+        .get("boot_state")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            format!(
+                "target-status-file '{}': missing or non-string 'boot_state'",
+                path.display()
+            )
+        })?;
+    if boot_state != "P5Sealed" {
+        return Err(format!(
+            "target-status-file '{}': boot_state must be \"P5Sealed\", got \"{boot_state}\"",
+            path.display()
+        ));
+    }
+
+    if let Some(fault) = obj.get("storage_fault") {
+        if !fault.is_null() {
+            return Err(format!(
+                "target-status-file '{}': storage_fault must be null, got {fault}",
+                path.display()
+            ));
+        }
+    }
+
+    if let Some(init_val) = obj.get("init_id") {
+        if !init_val.is_null() {
+            let init_hex = init_val.as_str().ok_or_else(|| {
+                format!(
+                    "target-status-file '{}': init_id must be a 32-byte hex string or null",
+                    path.display()
+                )
+            })?;
+            let init_id = parse_hex_fixed::<32>(init_hex, "target-status-file.init_id")?;
+            if init_id == [0u8; 32] {
+                return Err(format!(
+                    "target-status-file '{}': init_id must not be all-zero",
+                    path.display()
+                ));
+            }
+        }
+    }
+
+    let pk_hex = obj
+        .get("device_attest_pk")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            format!(
+                "target-status-file '{}': missing or non-string 'device_attest_pk'",
+                path.display()
+            )
+        })?;
+    let pk = parse_hex_fixed::<32>(pk_hex, "target-status-file.device_attest_pk")?;
+    validate_canonical_ed25519_pk(&pk, "target-status-file.device_attest_pk")?;
+    Ok(pk)
+}
 
 fn format_erc8517_role(r: Erc8517Role) -> &'static str {
     match r {

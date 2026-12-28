@@ -11,7 +11,9 @@ mod v25;
 #[path = "common/v25_handover.rs"]
 mod v25_handover;
 
-use ed25519_dalek::SigningKey;
+use ed25519_dalek::{Signer as _, SigningKey};
+use sha2::{Digest, Sha256};
+use tz_signer_core::crypto::admin_auth::verify_ed25519_strict;
 use tz_signer_core::crypto::xmss_v25;
 use tz_signer_core::ledger::storage::test_harness::{
     DeterministicTestRng, MemoryStorage, TestMonotonicClock,
@@ -355,4 +357,84 @@ fn board_c_cross_board_replay_attack_and_board_b_import_negatives_and_cold_reboo
         .unwrap();
     assert_eq!(sig_b3.leaf_index, 3);
     xmss_v25::verify(&val_pk, &sig_b3.signing_message.try_to_array().unwrap(), &sig_b3.signature).unwrap();
+}
+
+#[test]
+fn v1_v2_handover_attestation_bidirectional_incompatibility() {
+    let admin = SigningKey::from_bytes(&[0x71; 32]);
+    let lease = EpochLease { min_epoch: 0, max_epoch: 500 };
+    let (mut eng_a, pk_a) = boot_board([0x41; 32], &admin, lease);
+    let (mut eng_b, pk_b) = boot_board([0x42; 32], &admin, lease);
+
+    let mut nonce_a = 0u64;
+    let info_a = gen_pop_register_pruned(
+        &mut eng_a, &admin, &mut nonce_a, 0, 8, V5Mode::Orbit, Erc8517Role::Validator, Some(0), Some(0),
+    );
+    let val_pk = info_a.xmss_pk.clone().unwrap();
+    let val_seed = eng_a.v5_store().vault.as_ref().unwrap().slot(0).unwrap().xmss_seed.unwrap();
+    let val_bls_sk = eng_a.v5_store().vault.as_ref().unwrap().slot(0).unwrap().bls_sk.unwrap();
+    let dev_sk_a = eng_a.v5_store().vault.as_ref().unwrap().device_attest_sk;
+
+    eng_b
+        .handle_admin_v25(&build_import_cmd(
+            &eng_b, &admin, 1, 2, 8, V5Mode::Orbit, Erc8517Role::Validator,
+            Some(pk_a), val_seed, Some(val_bls_sk), None,
+        ))
+        .unwrap();
+
+    let target_nonce = [0x99u8; 32];
+    nonce_a += 1;
+    let frozen_a = eng_a
+        .handle_eip8559_export_v25(&make_v5_admin_frame(
+            &admin, nonce_a, &AdminActionV25::Eip8559Export(exp_req(0, true, Some(pk_b), Some(target_nonce))),
+        ))
+        .unwrap();
+
+    let manual_digest = |schema_ver: u8| -> [u8; 32] {
+        let mut h = Sha256::new();
+        h.update(b"TZ-EIP8559-HANDOVER-V5");
+        h.update([schema_ver, 6u8, 1u8]);
+        h.update(frozen_a.source_init_id);
+        h.update(frozen_a.source_anchor_gen.unwrap().to_be_bytes());
+        h.update(frozen_a.source_manifest_hash.unwrap());
+        h.update(frozen_a.source_device_pk);
+        h.update(frozen_a.transfer_id.unwrap());
+        h.update(frozen_a.genesis_validators_root);
+        h.update(val_pk.as_bytes());
+        h.update((frozen_a.closed_intervals.len() as u16).to_be_bytes());
+        for iv in &frozen_a.closed_intervals {
+            h.update(iv.first.to_be_bytes());
+            h.update(iv.last.to_be_bytes());
+        }
+        h.update([0u8, 0u8]);
+        h.update(frozen_a.revocation_receipt.unwrap());
+        h.finalize().into()
+    };
+
+    let digest_v1 = manual_digest(1);
+    let digest_v2 = manual_digest(2);
+    assert_ne!(digest_v1, digest_v2);
+
+    // Direction 1: Board A's device_attest_sk signs a legacy v1 ([1, 6, 1]) digest -> rc.4 Board B
+    // rejects with InvalidSignature, 0 RPMB writes, slot stays HandoverLocked.
+    let v1_sig = SigningKey::from_bytes(&dev_sk_a).sign(&digest_v1).to_bytes();
+    let mut v1_req = export_to_import_req(&frozen_a, 2, true);
+    v1_req.handover_attestation_sig = Some(v1_sig);
+    let writes_b = eng_b.storage().raw_write_counter;
+    assert_eq!(
+        eng_b.handle_eip8559_import_v25(&make_v5_admin_frame(
+            &admin, 2, &AdminActionV25::Eip8559Import(v1_req),
+        )),
+        Err(TaError::InvalidSignature)
+    );
+    assert_eq!(eng_b.storage().raw_write_counter, writes_b);
+    assert_eq!(
+        eng_b.handle_status_v25().unwrap().slots[0].handover_state,
+        SlotHandoverStateV25::HandoverLocked
+    );
+
+    // Direction 2: rc.4 Board A's real v2 signature verifies against v2 digest and fails against v1 digest.
+    let real_v2_sig = frozen_a.handover_attestation_sig.unwrap();
+    assert!(verify_ed25519_strict(&pk_a, &digest_v2, &real_v2_sig).is_ok());
+    assert!(verify_ed25519_strict(&pk_a, &digest_v1, &real_v2_sig).is_err());
 }

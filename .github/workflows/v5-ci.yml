@@ -342,6 +342,26 @@ jobs:
       - name: Run isolated QEMU acceptance dry-run
         run: bash ./optee/scripts/verify_v5_p0_qemu.sh --dry-run --isolated-rpmb /tmp/tz-v5-ci-dryrun/rpmb_state.bin --allow-reset-isolated
 
+  linux-formal-tlc:
+    name: Linux Formal TLA+ / TLC Verification (2 Positive + 4 Planted Faults)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/tz-v5-formal
+          key: tla2tools-v1.7.4-936a262061c91469
+
+      - name: Run formal/check.sh (TLC v1.7.4)
+        run: TLA2TOOLS_CACHE_DIR=~/.cache/tz-v5-formal bash ./formal/check.sh
+
   linux-g1-and-build-matrix:
     name: Linux G1 Isolation, All-Targets & no_std Checks
     runs-on: ubuntu-latest

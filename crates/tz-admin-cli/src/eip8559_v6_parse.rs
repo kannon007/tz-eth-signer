@@ -74,12 +74,19 @@ fn parse_tz_handover(val: &Value) -> Result<ParsedTzHandover, String> {
     let obj = val
         .as_object()
         .ok_or_else(|| "tz_handover: must be a JSON object".to_string())?;
-    let ver = obj
-        .get("attest_schema_version")
-        .and_then(Value::as_u64)
-        .ok_or_else(|| "tz_handover.attest_schema_version: missing u8".to_string())?;
+    let ver_val = obj.get("attest_schema_version").ok_or_else(|| {
+        "tz_handover.attest_schema_version: missing unsigned integer (expected 2; legacy v1 schema rejected)"
+            .to_string()
+    })?;
+    let Some(ver) = ver_val.as_u64() else {
+        return Err(format!(
+            "tz_handover.attest_schema_version: unsupported {ver_val} (expected 2; legacy v1 schema rejected)"
+        ));
+    };
     if ver != u64::from(HANDOVER_ATTEST_SCHEMA_VERSION) {
-        return Err(format!("tz_handover.attest_schema_version: unsupported {ver}"));
+        return Err(format!(
+            "tz_handover.attest_schema_version: unsupported {ver} (expected 2; legacy v1 schema rejected)"
+        ));
     }
     let slot_id_u64 = obj
         .get("slot_id")

@@ -6,7 +6,9 @@ use std::fs;
 use std::io;
 
 use serde_json::{json, Value};
-use tz_signer_core::offline_v5::handover::compute_target_bound_transfer_id;
+use tz_signer_core::offline_v5::handover::{
+    compute_target_bound_transfer_id, HANDOVER_ATTEST_SCHEMA_VERSION,
+};
 use tz_signer_http::api_types::encode_hex_0x;
 use tz_signer_http::transport::{decode_ta_result, TeeTransport};
 use tz_signer_wire::pq_v25::{
@@ -23,6 +25,7 @@ use crate::ceremony::{parse_hex_fixed, random_bytes_32};
 use crate::cli_v25::{V25ExportEip8559Args, V25ImportEip8559Args};
 use crate::client::{probe_private_file_writable, write_private_file_atomic};
 use crate::commands_v25::{build_v25_admin_frame, fetch_v25_status};
+use crate::commands_v25_query::parse_target_status_file;
 use crate::eip8559_v6_json::{
     build_eip8559_v6_document_for_role, parse_eip8559_v6_json, persist_eip8559_export_output,
     resolve_eip8559_target,
@@ -43,9 +46,12 @@ pub(crate) fn run_v25_export_eip8559(
     args: &V25ExportEip8559Args,
 ) -> Result<Value, String> {
     let (target_device_pk, target_nonce) = if !args.freeze_for_handover {
-        if args.target_device_pk.is_some() || args.target_nonce.is_some() {
+        if args.target_device_pk.is_some()
+            || args.target_status_file.is_some()
+            || args.target_nonce.is_some()
+        {
             return Err(
-                "--target-device-pk and --target-nonce are forbidden without --freeze-for-handover"
+                "--target-device-pk, --target-status-file, and --target-nonce are forbidden without --freeze-for-handover"
                     .into(),
             );
         }
@@ -57,12 +63,35 @@ pub(crate) fn run_v25_export_eip8559(
                     .into(),
             );
         }
-        let pk_hex = args.target_device_pk.as_deref().ok_or_else(|| {
-            "--freeze-for-handover requires --target-device-pk <64-hex> binding the handover to a single replacement board"
-                .to_string()
-        })?;
-        let target_pk = parse_hex_fixed::<32>(pk_hex, "target-device-pk")?;
-        validate_canonical_ed25519_pk(&target_pk, "target-device-pk")?;
+        let target_pk = match (
+            args.target_status_file.as_deref(),
+            args.target_device_pk.as_deref(),
+        ) {
+            (None, None) => {
+                return Err(
+                    "--freeze-for-handover requires --target-status-file <path> or --target-device-pk <64-hex>"
+                        .into(),
+                );
+            }
+            (Some(status_path), None) => parse_target_status_file(status_path)?,
+            (None, Some(pk_hex)) => {
+                let pk = parse_hex_fixed::<32>(pk_hex, "target-device-pk")?;
+                validate_canonical_ed25519_pk(&pk, "target-device-pk")?;
+                pk
+            }
+            (Some(status_path), Some(pk_hex)) => {
+                let from_file = parse_target_status_file(status_path)?;
+                let from_cli = parse_hex_fixed::<32>(pk_hex, "target-device-pk")?;
+                validate_canonical_ed25519_pk(&from_cli, "target-device-pk")?;
+                if from_file != from_cli {
+                    return Err(
+                        "--target-device-pk does not match device_attest_pk in --target-status-file"
+                            .into(),
+                    );
+                }
+                from_file
+            }
+        };
         let nonce = match args.target_nonce.as_deref() {
             Some(hex_str) => {
                 let parsed = parse_hex_fixed::<32>(hex_str, "target-nonce")?;
@@ -161,6 +190,7 @@ pub(crate) fn run_v25_export_eip8559(
 
     Ok(json!({
         "interchange_format_version": doc.metadata.interchange_format_version,
+        "attest_schema_version": HANDOVER_ATTEST_SCHEMA_VERSION,
         "genesis_validators_root": doc.metadata.genesis_validators_root,
         "slot_id": resp.slot_id,
         "pubkey": encode_hex_0x(resp.xmss_pk.as_bytes()),

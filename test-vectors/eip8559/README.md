@@ -19,7 +19,7 @@ These files are canonical EIP-8559 Draft v6 (`interchange_format_version: "6"`, 
 - `tz_handover.target_nonce`: `0x8585858585858585858585858585858585858585858585858585858585858585`
 - `tz_handover.transfer_id`: `0xf76d7e134eb0ae97621a166b89870692532ac66c93a1ceff86fa23036bc557c1`
 - `tz_handover.revocation_receipt`: `0x545a414e0000000000000000bb236988cca8ac5d83d8a03cb63bb5db421f7c8900393e2ec084d63fcdad734801000000`
-- `tz_handover.handover_attestation_sig`: `0x49679254a49c0287166271272e76de382984ff634c29734f02377cb0989844e053e9af454f211014884cf8785861e3c9091b5bd9fdf7a97f3bd6a251fa7a170f`
+- `tz_handover.handover_attestation_sig`: `0x195c22b127c4a0f187b851350a5333f47cbfae295d34e8883e0151e893c331b695e83cfcf8dd636438fa1210747efef4718fb173f6c07b1180db6795e31a7c01`
 
 ## Offline Verification Procedure
 
@@ -55,7 +55,7 @@ gvr = hbytes(doc["metadata"]["genesis_validators_root"], 32)
 item = doc["data"][0]
 xmss_pk = hbytes(item["pubkey"], 40)
 h = item["tz_handover"]
-assert h["attest_schema_version"] == 1 and h["frozen"] is True
+assert h["attest_schema_version"] == 2 and h["frozen"] is True
 
 src_init = hbytes(h["source_init_id"], 32)
 src_pk = hbytes(h["source_device_pk"], 32)
@@ -86,7 +86,7 @@ for lo, hi in intervals:
         merged.append((lo, hi))
 
 d = hashlib.sha256()
-d.update(b"TZ-EIP8559-HANDOVER-V5" + bytes([1, 6, 1]))
+d.update(b"TZ-EIP8559-HANDOVER-V5" + bytes([2, 6, 1]))
 d.update(src_init + struct.pack(">Q", src_gen) + src_mf + src_pk + transfer_id + gvr + xmss_pk)
 d.update(struct.pack(">H", len(merged)))
 for lo, hi in merged:

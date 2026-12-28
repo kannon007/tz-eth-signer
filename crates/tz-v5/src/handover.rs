@@ -9,7 +9,7 @@ pub const HANDOVER_ATTEST_DOMAIN: &[u8] = b"TZ-EIP8559-HANDOVER-V5";
 /// Domain separation prefix binding `transfer_id` to a single replacement board's
 /// hardware `DeviceAttestKey` public key (`device_attest_pk`) and a 32-byte fresh nonce.
 pub const HANDOVER_TARGET_TRANSFER_ID_DOMAIN: &[u8] = b"TZ-EIP8559-TARGET-V5";
-pub const HANDOVER_ATTEST_SCHEMA_VERSION: u8 = 1;
+pub const HANDOVER_ATTEST_SCHEMA_VERSION: u8 = 2;
 pub const EIP8559_VERSION: u8 = 6;
 pub const MAX_CLOSED_SEGMENTS: usize = 16;
 
@@ -326,7 +326,8 @@ pub struct HandoverAttestationInput<'a> {
 }
 
 /// Computes the canonical 32-byte `TZ-EIP8559-HANDOVER-V5` SHA-256 attestation digest
-/// over all 15 frozen handover proof fields (all multi-byte integers big-endian).
+/// (`schema_version = 2`, `32 B` SHA-256 digest) over all 15 frozen handover proof fields
+/// (all multi-byte integers big-endian).
 pub fn compute_handover_attestation_digest(
     input: &HandoverAttestationInput<'_>,
 ) -> Result<Hash, HandoverError> {
