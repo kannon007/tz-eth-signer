@@ -201,9 +201,12 @@ pub struct V25ExportEip8559Args {
     pub slot_id: u8,
     #[arg(long, default_value_t = false)]
     pub freeze_for_handover: bool,
-    /// Target replacement board 32-byte Ed25519 `device_attest_pk` (`0x...` or 64 hex; required with `--freeze-for-handover`, forbidden otherwise).
+    /// Target replacement board 32-byte Ed25519 `device_attest_pk` (`0x...` or 64 hex; allowed with `--freeze-for-handover`, forbidden otherwise).
     #[arg(long)]
     pub target_device_pk: Option<String>,
+    /// Target replacement board `v25-status --tee` JSON file (`boot_state == "P5Sealed"`, `storage_fault == null`, canonical `device_attest_pk`; allowed with `--freeze-for-handover`, forbidden otherwise).
+    #[arg(long)]
+    pub target_status_file: Option<PathBuf>,
     /// Optional 32-byte non-zero handover nonce (`0x...` or 64 hex; defaults to CSPRNG when `--freeze-for-handover`, forbidden otherwise).
     #[arg(long)]
     pub target_nonce: Option<String>,

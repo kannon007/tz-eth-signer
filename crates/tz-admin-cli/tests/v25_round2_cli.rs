@@ -165,7 +165,7 @@ fn p1_2_freeze_requires_out_prechecks_writability_and_falls_back_to_stderr() {
         Command::V25ExportEip8559(V25ExportEip8559Args {
             slot_id: 0,
             freeze_for_handover: true,
-            target_device_pk: Some(target_pk.clone()),
+            target_device_pk: Some(target_pk.clone()), target_status_file: None,
             target_nonce: None,
             out: None,
             auth: auth.clone(),
@@ -187,7 +187,7 @@ fn p1_2_freeze_requires_out_prechecks_writability_and_falls_back_to_stderr() {
             Command::V25ExportEip8559(V25ExportEip8559Args {
                 slot_id: 0,
                 freeze_for_handover: true,
-                target_device_pk: Some(target_pk.clone()),
+                target_device_pk: Some(target_pk.clone()), target_status_file: None,
                 target_nonce: None,
                 out: Some(bad_out),
                 auth: auth.clone(),
@@ -239,7 +239,7 @@ fn p1_2_freeze_requires_out_prechecks_writability_and_falls_back_to_stderr() {
         Command::V25ExportEip8559(V25ExportEip8559Args {
             slot_id: 0,
             freeze_for_handover: true,
-            target_device_pk: Some(target_pk),
+            target_device_pk: Some(target_pk), target_status_file: None,
             target_nonce: None,
             out: Some(doomed_out),
             auth,
@@ -295,7 +295,7 @@ fn p1_6_cli_builder_watermarks_active_export_and_confirm_signer_stopped_gates() 
         Command::V25ExportEip8559(V25ExportEip8559Args {
             slot_id: 0,
             freeze_for_handover: false,
-            target_device_pk: None,
+            target_device_pk: None, target_status_file: None,
             target_nonce: None,
             out: Some(tmp.path().join("active_v.json")),
             auth: auth.clone(),
@@ -414,7 +414,7 @@ fn p1_6_cli_builder_watermarks_active_export_and_confirm_signer_stopped_gates() 
         Command::V25ExportEip8559(V25ExportEip8559Args {
             slot_id: 1,
             freeze_for_handover: false,
-            target_device_pk: None,
+            target_device_pk: None, target_status_file: None,
             target_nonce: None,
             out: Some(b_out.clone()),
             auth,

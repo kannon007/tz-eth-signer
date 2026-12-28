@@ -50,6 +50,29 @@ fn all_14_v25_subcommands_parse_via_clap() {
         "tz-admin-cli", "v25-export-eip8559", "--slot-id", "0", "--freeze-for-handover",
         "--transfer-id", gvr, "--out", "frozen.json", "--signer", "0:file:k.json", "--tee",
     ]).is_err());
+    // --target-status-file parses standalone and jointly with --target-device-pk.
+    let parsed_sf = Cli::try_parse_from([
+        "tz-admin-cli", "v25-export-eip8559", "--slot-id", "0", "--freeze-for-handover",
+        "--target-status-file", "board_b_status.json", "--out", "frozen.json",
+        "--signer", "0:file:k.json", "--tee",
+    ]).unwrap();
+    assert!(matches!(
+        parsed_sf.command,
+        Command::V25ExportEip8559(ref a)
+            if a.target_status_file.as_deref() == Some(std::path::Path::new("board_b_status.json"))
+                && a.target_device_pk.is_none()
+    ));
+    let parsed_both = Cli::try_parse_from([
+        "tz-admin-cli", "v25-export-eip8559", "--slot-id", "0", "--freeze-for-handover",
+        "--target-status-file", "board_b_status.json", "--target-device-pk", pk32,
+        "--out", "frozen.json", "--signer", "0:file:k.json", "--tee",
+    ]).unwrap();
+    assert!(matches!(
+        parsed_both.command,
+        Command::V25ExportEip8559(ref a)
+            if a.target_status_file.as_deref() == Some(std::path::Path::new("board_b_status.json"))
+                && a.target_device_pk.as_deref() == Some(pk32)
+    ));
     for argv in cases {
         let parsed = Cli::try_parse_from(*argv).unwrap_or_else(|e| panic!("failed {:?}: {e}", argv));
         assert!(matches!(

@@ -235,7 +235,7 @@ tz-admin-cli skip-ahead-recover \
 
 ---
 
-## 5. Experimental V5 (`v0.5.0-rc.3`) Target-Board-Bound Device-Attested Handover & Emergency Recovery
+## 5. Experimental V5 (`v0.5.0-rc.4`) Target-Board-Bound Device-Attested Handover & Emergency Recovery
 
 > Applies only to isolated non-default verification builds (`--features experimental-suites,v25-dev-unlocked`). Default production builds (`TA_FEATURES=""`) remain strictly BLS-only, and `V5_DATA_VERSION = 6` fails closed on legacy `v0.5.0-rc.1` (`v5`) RPMB disks (clean re-init required).
 
@@ -243,22 +243,24 @@ tz-admin-cli skip-ahead-recover \
 `v25-status`, `v25-pubkeys`, `v25-init`, `v25-generate`, `v25-promote`, `v25-register`, `v25-sign-pop`, `v25-disable`, `v25-reset-dpa`, `v25-rotate-policy`, `v25-export-eip8559`, `v25-import-eip8559`, `v25-import-validator`, `v25-emergency-recover`.
 
 ### Planned Board A -> Board B Handover (Target-Board-Bound Zero Split-Brain Tombstone Proof)
-1. **Pre-initialize replacement Board B & record hardware identities (`device_attest_pk_b`)**:
+1. **Pre-initialize replacement Board B & capture its hardware status JSON (`./board_b_status.json`)**:
    - On a brand-new empty replacement Board B, **first run `tz-admin-cli v25-init --tee ...` through `P5Sealed`** using an **independent admin key set** (distinct from Board A — see Cross-Board Governance Boundary below) to seal `VaultV5`, generate Board B's unique hardware-RNG Ed25519 `DeviceAttestKey` (during `BootSeal S2`) and `import_x25519_sk` (plus optional mode-`0600` `--pq-psk-file` or `--pq-psk-stdin`), and establish Board B's initial `epoch_lease` (default `--min-epoch 0 --max-epoch 100000`).
-   - **Then** run `tz-admin-cli v25-status --tee` on both boards and record `boot_state`, Board A's `device_attest_pk` (`<pk_A>`), **Board B's hardware `device_attest_pk` (`<pk_B>`)**, Board B's `import_x25519_pk` and `has_import_pq_psk`, and per-slot `handover_state` / `tombstoned`. *(Note: `v25-status --tee` does **not** return `epoch_lease`; record Board B's current `epoch_lease` lower bounds from your `v25-init` provisioning log — defaults `--min-epoch 0 --max-epoch 100000` — and any subsequent `v25-rotate-policy` ops logs, or query V4-compat `tz-admin-cli status --tee` when available.)*
-2. **Atomically freeze & export from Board A bound to Board B (`--target-device-pk <pk_B>`)**:
-   - **Target-board binding (`TZ-EIP8559-TARGET-V5`)**: `v25-export-eip8559 --freeze-for-handover` **requires** `--target-device-pk <64-hex>` (Board B's hardware `device_attest_pk`) and optionally accepts `--target-nonce <64-hex>` (non-zero 32-byte nonce; auto-generated via CSPRNG if omitted). Both flags are forbidden on non-frozen exports; the legacy host `--transfer-id` flag is removed from `v25-export-eip8559`. CLI pre-checks reject missing, non-canonical, small-order, or self-binding (`target_device_pk == source_device_pk`) parameters before any SMC call or admin XMSS leaf consumption; inside Secure World, the TA re-validates `target_nonce != 0`, RFC 8032 canonical `y < p` + curve-point + non-small-order `validate_ed25519_pk`, and `target_device_pk != source_device_pk`, then authoritatively derives `transfer_id = SHA-256(b"TZ-EIP8559-TARGET-V5" || target_device_pk(32) || target_nonce(32))` (all validation failures write `0` RPMB frames and leave Board A `P5Sealed`).
+   - **Recommended (P0-2 typo-proof guard)**: Capture Board B's live status directly to a file on Board B (`tz-admin-cli v25-status --tee > ./board_b_status.json`) and transfer `./board_b_status.json` to the Board A operator workstation. Also run `tz-admin-cli v25-status --tee` on Board A to record `boot_state`, Board A's `device_attest_pk` (`<pk_A>`), Board B's `device_attest_pk` (`<pk_B>`), `import_x25519_pk`, `has_import_pq_psk`, and per-slot `handover_state` / `tombstoned`. *(Note: `v25-status --tee` does **not** return `epoch_lease`; record Board B's current `epoch_lease` lower bounds from your `v25-init` provisioning log — defaults `--min-epoch 0 --max-epoch 100000` — and any subsequent `v25-rotate-policy` ops logs, or query V4-compat `tz-admin-cli status --tee` when available.)*
+2. **Atomically freeze & export from Board A bound to Board B (`--target-status-file ./board_b_status.json`)**:
+   - **Target-board binding (`TZ-EIP8559-TARGET-V5`, `attest_schema_version = 2`)**: `v25-export-eip8559 --freeze-for-handover` **requires** `--target-status-file <path>` (recommended; verifies regular file `<= 256 KiB`, `boot_state == "P5Sealed"`, `storage_fault == null`, canonical `device_attest_pk`, and valid non-zero `init_id` if present; allows normal readable permissions such as `0644`/`0600`) or `--target-device-pk <64-hex>` (or **both** together for dual-channel verification, in which case the CLI requires exact byte-for-byte equality before any SMC or admin XMSS leaf consumption), and optionally accepts `--target-nonce <64-hex>` (non-zero 32-byte nonce; auto-generated via CSPRNG if omitted). All three flags are forbidden on non-frozen exports; the legacy host `--transfer-id` flag is removed from `v25-export-eip8559`. CLI pre-checks reject missing, non-canonical, small-order, or self-binding (`target_device_pk == source_device_pk`) parameters before any SMC call or admin XMSS leaf consumption; inside Secure World, the TA re-validates `target_nonce != 0`, RFC 8032 canonical `y < p` + curve-point + non-small-order `validate_ed25519_pk`, and `target_device_pk != source_device_pk`, then authoritatively derives `transfer_id = SHA-256(b"TZ-EIP8559-TARGET-V5" || target_device_pk(32) || target_nonce(32))` (all validation failures write `0` RPMB frames and leave Board A `P5Sealed`).
    - **Single-active-slot whole-board freeze boundary (P1-2A)**: Because `--freeze-for-handover` revokes the entire Board A RPMB anchor (`F3(RevokedTombstone)`), hardware and CLI both enforce that the target `--slot-id` itself is **active (`!tombstoned`)** AND is the **sole remaining active (non-tombstoned) slot** on Board A (attempting to freeze an already-tombstoned slot or a zero-active-slot board is rejected with `PolicyViolation` and `0` RPMB writes). If other active slots exist, explicitly disable them first with `tz-admin-cli v25-disable --tee --slot-id <other_slot> --signer 0:file:./admin0.json --signer 1:file:./admin1.json` (exporting their disabled non-frozen history beforehand if needed; multi-slot atomic freeze bundles are deferred to `v0.6`).
    - **Mandatory `--out`, checked `stderr` fallback, double-failure recovery & broken-`stderr` exit code `3` (P1-2B / P1-3 / R5–R7 P2-1..P2-3)**: `--freeze-for-handover` requires `--out <path>`, runs a pre-SMC writability probe on the target path, and writes atomically with mode `0600` + `fsync` + parent-dir `fsync`. If post-freeze disk persistence fails after Board A has already committed `F3(RevokedTombstone)`, the CLI attempts to write and `flush` the complete framed EIP-8559 v6 JSON (`-----BEGIN/END TZ-EIP8559-V6-FROZEN-HANDOVER-----`) to `stderr` while strictly checking both `write_all` and `flush`. On **double failure** (both disk write and `stderr` write/flush fail), the CLI emits a high-severity error explicitly reporting that the source board is already permanently frozen in `F3(RevokedTombstone)` and directing the operator to perform tombstoneless recovery on Board B via `v25-emergency-recover`. Across all CLI subcommands, fail-closed RFC 3986 URL redaction (`sanitize_url_arg` + whitespace-token `redact_urls_in_text` without `;`/`,` stop chars) strips credentials/queries/matrix params/fragments (`userinfo@`, `?query`, `;matrix`, `#fragment`) and falls back to the single canonical mathematically idempotent `<redacted-url>` placeholder on malformed, apostrophe-bearing `'`, schemeless, or digit-leading-scheme (`1http://`/`99://`) URLs with zero duplicate redaction across all 3 diagnostic channels (`stderr`, `stdout` fallback, and `TZ_ADMIN_CLI_DIAG_LOG`), and `skip-ahead-recover` uses checked `stderr` warning output (`write_stderr_line_checked`) that aborts BEFORE dispatching `CMD_ADMIN` on broken `stderr` (`0` panic, `0` `CMD_ADMIN`, exit `3`). Normal runtime errors write to `stderr` and exit **`1`**; if `stderr` fails `write_all`/`flush` specifically during **command execution (`run()`/`execute()` returning `Err`)**, `tz-admin-cli` never panics, emits a fixed low-sensitivity structured diagnostic line (`tz-admin-cli diag: error_code=... category=... detail=...`, where **`256` UTF-8 bytes** caps the sanitized `detail` body only, excluding the fixed prefix and field labels, while stripping framed payloads, raw JSON objects, and `>= 32`-char hex runs and preserving recovery markers such as `F3(RevokedTombstone)` and `v25-emergency-recover`) to `stdout` and optionally to the private file configured via `TZ_ADMIN_CLI_DIAG_LOG` (**`0600` owner-only private files are ALLOWED**, while group/other-accessible modes such as **`0644`** [`(mode & 0o077) != 0`] and **symlinks** are rejected with `0` bytes appended: Unix `#[cfg(unix)]` enforces `O_NOFOLLOW`, regular file `is_file()`, and `(mode & 0o077) == 0`; Linux `#[cfg(target_os = "linux")]` additionally verifies file owner UID matches `/proc/self` UID; non-Unix Windows rejects symlinks and non-regular files via `!is_symlink() && is_file()`), and exits deterministically with code **`3`**. `clap` CLI argument parse errors always emit dedicated `error_code=cli_usage_error category=cli_usage` (never misclassified as `handover_freeze_persist_failed`/`recovery_required`) and return standard exit code **`2`** without panicking (even when `stderr` is broken).
    - **Non-frozen export & Builder rules (P1-6)**: Active-slot non-frozen export is refused by hardware (`PolicyViolation`); non-frozen export is permitted only on disabled (`tombstoned`) slots. Builder slots (`role == Builder`) cannot sign `BlockProposal` or `Attestation` and must always export/import empty `signed_blocks: []` and `signed_attestations: []`.
    ```bash
+   # Recommended: pass Board B's captured status file directly (optionally add --target-device-pk for dual-channel cross-check)
    tz-admin-cli v25-export-eip8559 \
      --tee --slot-id 0 --freeze-for-handover \
+     --target-status-file ./board_b_status.json \
      --target-device-pk 0x<board_b_device_attest_pk> \
      --out ./handover_slot0_v6.json \
      --signer 0:file:./admin0.json --signer 1:file:./admin1.json
    ```
-   Board A derives `transfer_id` inside S-EL0 from `(pk_B, target_nonce)`, persists permanent `AnchorV5(gen == 0, ANCHOR_FLAG_REVOKED)` and locks itself into `F3(RevokedTombstone)` **before** signing the 64-byte `DeviceAttest` Ed25519 `handover_attestation_sig`. The emitted file uses canonical EIP-8559 Draft v6 JSON `{metadata, data[]}` (`interchange_format_version: "6"`, zero `closed_intervals` key, embedding `target_device_pk` and `target_nonce` before `transfer_id` inside `tz_handover`) validated by the standalone Python 3 verifier and `leafcheck.py`.
+   Board A derives `transfer_id` inside S-EL0 from `(pk_B, target_nonce)`, persists permanent `AnchorV5(gen == 0, ANCHOR_FLAG_REVOKED)` and locks itself into `F3(RevokedTombstone)` **before** signing the 64-byte `DeviceAttest` Ed25519 `handover_attestation_sig` over the 32-byte `TZ-EIP8559-HANDOVER-V5` SHA-256 digest (`attest_schema_version = 2`). The emitted file uses canonical EIP-8559 Draft v6 JSON `{metadata, data[]}` (`interchange_format_version: "6"`, `attest_schema_version: 2`, zero `closed_intervals` key, embedding `target_device_pk` and `target_nonce` before `transfer_id` inside `tz_handover`) validated by the standalone Python 3 verifier and `leafcheck.py`. Legacy `attest_schema_version = 1` files are strictly rejected by `v25-import-eip8559` before any SMC or admin XMSS leaf consumption.
 3. **Provision replacement Board B (starts unconditionally `HandoverLocked`)**:
    - **Step 3a — Import encrypted validator seed (`v25-import-validator`)**: Pruned slots (`--log-lifetime 0..=16`, default `8`) store their full Merkle tree inside Secure World, provision immediately into `HandoverLocked`, and do **not** require `.tzw5` files; production `--log-lifetime 32` slots initialize a streaming ceremony and must complete Steps 3b and 3c before unlocking.
      ```bash
@@ -311,6 +313,58 @@ tz-admin-cli v25-emergency-recover \
   --confirm-dead-board-no-tombstone \
   --signer 0:file:./board_b_admin0.json --signer 1:file:./board_b_admin1.json
 ```
+
+### Mistyped `--target-device-pk` Recovery (Board A Frozen to Ghost Key, Frozen File Intact)
+If `--freeze-for-handover` was accidentally run with a mistyped `--target-device-pk` (binding `transfer_id` to a valid Ed25519 "ghost key" that matches no real replacement board) instead of `--target-status-file ./board_b_status.json`, Board A is already permanently frozen in `F3(RevokedTombstone)` and Board B will reject `v25-import-eip8559 --require-tombstone` with `target_device_pk mismatch` / `PolicyViolation` (`0` RPMB writes). Because `./handover_slot0_v6.json` is intact and signed by Board A's hardware `DeviceAttestKey`, you do **not** lose slashing history — recover Board B deterministically via `v25-emergency-recover`:
+
+1. **Confirm Board A is permanently `F3` & verify the frozen file offline**:
+   - On Board A, run `tz-admin-cli v25-status --tee` and verify `"boot_state": "F3"` and `"storage_fault": "RevokedTombstone"` (proving Board A's RPMB anchor is permanently revoked and cannot sign again).
+   - Verify `./handover_slot0_v6.json` offline with the standalone Python 3 verifier in [`test-vectors/eip8559/README.md`](../test-vectors/eip8559/README.md) (`attest_schema_version == 2`, `frozen == true`, 48 B `revocation_receipt` preimage, and 64 B Ed25519 `handover_attestation_sig` under Board A's `source_device_pk`), proving `used_leaf_ranges`, `signed_blocks`, and `signed_attestations` reflect Board A's complete final history.
+2. **Extract exact fields aligned with TA `v5_recovery.rs` invariants**:
+   - **`used_leaf_ranges` -> `--skip-range FIRST:LAST`** (`1..=16` inclusive ranges, `first <= last < 2^log_lifetime`): `execute_emergency_skip_ahead_v5` (`validate_skip_coverage`) requires the normalized union to include a **0-based contiguous prefix** `(0, prefix_end)` with `prefix_end >= 1` (covering leaf `0` through all used leaves in `used_leaf_ranges`). For `Mode::Fixed` with `--log-lifetime 32` and `min_epoch >= 1`, the ranges MUST also cover the attestation window `[ATT, ATT + min_epoch - 1]` and slot window `[SLOT, SLOT + min_epoch * slots_per_epoch * 8 - 1]`.
+   - **`EpochLease` (`--min-epoch`, `--max-epoch`)**: MUST be non-decreasing against Board B's current `epoch_lease` (`min_epoch >= current_min_epoch`, `max_epoch >= current_max_epoch`; default `v25-init` sets `max_epoch = 100000`). Because Board B's imported `HandoverLocked` slot pins `expected_source_device_pk`, `v5_recovery.rs` enforces **`--min-epoch >= 1`**.
+   - **`signed_blocks` & `signed_attestations` (Validator vs. Builder)**:
+     - **Validator role**: `v5_recovery.rs` **requires** `--min-block-slot`, `--min-source-epoch`, and `--min-target-epoch` (valid FFG pair `source < target` or `(0, 0)`), and for `min_epoch >= 1` enforces `--min-block-slot >= min_epoch * slots_per_epoch - 1` and `--min-target-epoch >= min_epoch - 1`, while staying `>=` the maxima exported in `signed_blocks` and `signed_attestations`.
+     - **Builder role**: `v5_recovery.rs` **forbids** `--min-block-slot`, `--min-source-epoch`, and `--min-target-epoch` (omit all three flags; Builder exports have `signed_blocks: []` and `signed_attestations: []`).
+3. **Extract via `jq`, execute `v25-emergency-recover`, and verify `UnlockedByEmergencySkip`**:
+   ```bash
+   FROZEN=./handover_slot0_v6.json
+   SPE=32                     # mainnet / Hoodi slots_per_epoch (8 for minimal)
+   CUR_MAX_EPOCH=100000       # Board B current epoch_lease.max_epoch (v25-init default)
+
+   # Extract inclusive FIRST:LAST ranges (ensure 0:0 or wider 0-based prefix is included)
+   mapfile -t SKIP_ARGS < <(
+     jq -r '.data[0].used_leaf_ranges[] | "--skip-range", "\(.first):\(.last)"' "$FROZEN"
+   )
+   MAX_BLK=$(jq -r '([.data[0].signed_blocks[].slot | tonumber] | max) // 0' "$FROZEN")
+   MAX_SRC=$(jq -r '([.data[0].signed_attestations[].source_epoch | tonumber] | max) // 0' "$FROZEN")
+   MAX_TGT=$(jq -r '([.data[0].signed_attestations[].target_epoch | tonumber] | max) // 0' "$FROZEN")
+
+   # Choose MIN_EPOCH >= 1 strictly past exported block & attestation watermarks
+   MIN_EPOCH=$(( (MAX_BLK / SPE) + 1 ))
+   (( MAX_TGT + 1 > MIN_EPOCH )) && MIN_EPOCH=$(( MAX_TGT + 1 ))
+   (( MIN_EPOCH < 1 )) && MIN_EPOCH=1
+   MIN_BLK_FLOOR=$(( MIN_EPOCH * SPE - 1 ))
+   (( MAX_BLK > MIN_BLK_FLOOR )) && MIN_BLK=$MAX_BLK || MIN_BLK=$MIN_BLK_FLOOR
+   MIN_TGT_FLOOR=$(( MIN_EPOCH - 1 ))
+   (( MAX_TGT > MIN_TGT_FLOOR )) && MIN_TGT=$MAX_TGT || MIN_TGT=$MIN_TGT_FLOOR
+   MIN_SRC=$MAX_SRC
+   if (( MIN_TGT > 0 && MIN_SRC >= MIN_TGT )); then MIN_SRC=$(( MIN_TGT - 1 )); fi
+
+   # Validator role (for Builder role, omit --min-block-slot / --min-source-epoch / --min-target-epoch):
+   tz-admin-cli v25-emergency-recover \
+     --tee --slot-id 0 \
+     "${SKIP_ARGS[@]}" \
+     --min-epoch "$MIN_EPOCH" --max-epoch "$CUR_MAX_EPOCH" \
+     --min-block-slot "$MIN_BLK" \
+     --min-source-epoch "$MIN_SRC" --min-target-epoch "$MIN_TGT" \
+     --confirm-dead-board-no-tombstone \
+     --signer 0:file:./board_b_admin0.json --signer 1:file:./board_b_admin1.json
+
+   # Confirm post-recovery unlock state on Board B:
+   tz-admin-cli v25-status --tee | jq '.slots[] | select(.slot_id == 0) | {slot_id, handover_state, next_leaf, tombstoned}'
+   # Expect: "handover_state": "UnlockedByEmergencySkip", "tombstoned": false
+   ```
 
 ### Verification Boundary (Host vs. OS Subprocess vs. Live QEMU OP-TEE)
 - **`v25_round3_cli` & `v25_target_board_binding_cli` / `v5_target_board_binding`** (`crates/tz-admin-cli/tests/v25_round3_cli.rs`, `crates/tz-admin-cli/tests/v25_target_board_binding_cli.rs`, `crates/tz-signer-core/tests/v5_target_board_binding.rs`): Host-level end-to-end and fault-injection tests exercising empty-board default-parameter (`--max-epoch 100000`) handover, emergency recovery, target-board-bound export/import & Board C 3-shot replay rejection, and **post-hardware-freeze double failure** (file write fail + `stderr` write/flush fail -> `F3(RevokedTombstone)` + `v25-emergency-recover`) (`tz-admin-cli` -> `SignerEngine` backed by in-memory `MemoryStorage`).

@@ -15,7 +15,7 @@
       "signed_blocks": [],
       "signed_attestations": [],
       "tz_handover": {
-        "attest_schema_version": 1,
+        "attest_schema_version": 2,
         "slot_id": 0,
         "mode": "orbit",
         "frozen": false,

@@ -204,6 +204,7 @@ fn dpa_lockout_not_auto_unlocked_by_eip8559_import_and_reset_by_v25_reset_dpa() 
             slot_id: 0,
             freeze_for_handover: false,
             target_device_pk: None,
+            target_status_file: None,
             target_nonce: None,
             out: Some(h_path.clone()),
             auth: auth.clone(),

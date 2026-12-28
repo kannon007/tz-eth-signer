@@ -210,7 +210,7 @@ fn sample_attestation_input<'a>(
 fn handover_attestation_digest_determinism_sensitivity_canonical_and_rejections() {
     assert_eq!(HANDOVER_ATTEST_DOMAIN, b"TZ-EIP8559-HANDOVER-V5");
     assert_eq!(HANDOVER_ATTEST_DOMAIN.len(), 22);
-    assert_eq!(HANDOVER_ATTEST_SCHEMA_VERSION, 1);
+    assert_eq!(HANDOVER_ATTEST_SCHEMA_VERSION, 2);
     assert_eq!(EIP8559_VERSION, 6);
     assert_eq!(tz_v5::boot_seal::V5_FORMAT_VERSION, 5);
 
@@ -382,4 +382,49 @@ fn target_bound_transfer_id_determinism_preimage_sensitivity_and_zero_rejections
         compute_target_bound_transfer_id(&[0u8; 32], &[0u8; 32]),
         Err(HandoverError::InvalidAttestationInput)
     );
+}
+
+#[test]
+fn handover_attestation_digest_matches_manual_v2_and_differs_from_legacy_v1() {
+    use sha2::{Digest, Sha256};
+
+    let active = AnchorV5::active(7, [0x22; 32]).unwrap();
+    let receipt = revocation_receipt([0x11; 32], &active, [0x44; 32])
+        .unwrap()
+        .encode()
+        .unwrap();
+    let mut c = Closed::default();
+    c.import(&[(0, 5), (10, 20)]).unwrap();
+    let input = sample_attestation_input(&c, receipt);
+
+    let manual = |schema_ver: u8| -> [u8; 32] {
+        let mut h = Sha256::new();
+        h.update(b"TZ-EIP8559-HANDOVER-V5");
+        h.update([schema_ver, 6u8, 1u8]);
+        h.update(input.source_init_id);
+        h.update(input.source_anchor_gen.to_be_bytes());
+        h.update(input.source_manifest_hash);
+        h.update(input.source_device_pk);
+        h.update(input.transfer_id);
+        h.update(input.genesis_validators_root);
+        h.update(input.xmss_pk);
+        h.update(2u16.to_be_bytes());
+        h.update(0u32.to_be_bytes());
+        h.update(5u32.to_be_bytes());
+        h.update(10u32.to_be_bytes());
+        h.update(20u32.to_be_bytes());
+        h.update([1u8]);
+        h.update(128u64.to_be_bytes());
+        h.update([1u8]);
+        h.update(3u64.to_be_bytes());
+        h.update(5u64.to_be_bytes());
+        h.update(receipt);
+        h.finalize().into()
+    };
+
+    let actual = compute_handover_attestation_digest(&input).unwrap();
+    let manual_v2 = manual(2);
+    let manual_v1 = manual(1);
+    assert_eq!(actual, manual_v2);
+    assert_ne!(actual, manual_v1);
 }

@@ -139,7 +139,7 @@ fn parse_eip8559_v6_json_target_board_binding_negative_matrix() {
             "signed_blocks": [],
             "signed_attestations": [],
             "tz_handover": {
-                "attest_schema_version": 1,
+                "attest_schema_version": 2,
                 "slot_id": 0,
                 "mode": "orbit",
                 "frozen": true,
@@ -199,7 +199,7 @@ fn parse_eip8559_v6_json_target_board_binding_negative_matrix() {
                 "signed_blocks": [],
                 "signed_attestations": [],
                 "tz_handover": {
-                    "attest_schema_version": 1, "slot_id": 0, "mode": "orbit", "frozen": false,
+                    "attest_schema_version": 2, "slot_id": 0, "mode": "orbit", "frozen": false,
                     "source_init_id": encode_hex_0x(&[0x55; 32]),
                     "source_device_pk": encode_hex_0x(&src_pk),
                 }
@@ -251,7 +251,7 @@ fn export_and_import_cli_prechecks_zero_smc_zero_admin_leaf_and_board_c_block() 
     for (freeze, tpk, tnonce) in export_bad_cases {
         assert!(execute(
             Command::V25ExportEip8559(V25ExportEip8559Args {
-                slot_id: 0, freeze_for_handover: freeze, target_device_pk: tpk, target_nonce: tnonce,
+                slot_id: 0, freeze_for_handover: freeze, target_device_pk: tpk, target_status_file: None, target_nonce: tnonce,
                 out: Some(out_a.clone()), auth: auth_a.clone(), transport: dummy_targs(),
             }),
             Some(&tr_a),
@@ -281,7 +281,7 @@ fn export_and_import_cli_prechecks_zero_smc_zero_admin_leaf_and_board_c_block() 
     for (tpk, tnonce) in [(Some(pk_b.clone()), None), (None, Some(encode_hex_0x(&[0x55; 32])))] {
         assert!(execute(
             Command::V25ExportEip8559(V25ExportEip8559Args {
-                slot_id: 0, freeze_for_handover: false, target_device_pk: tpk, target_nonce: tnonce,
+                slot_id: 0, freeze_for_handover: false, target_device_pk: tpk, target_status_file: None, target_nonce: tnonce,
                 out: Some(tmp.path().join("nf.json")), auth: auth_dis.clone(), transport: dummy_targs(),
             }),
             Some(&tr_dis),
@@ -295,7 +295,7 @@ fn export_and_import_cli_prechecks_zero_smc_zero_admin_leaf_and_board_c_block() 
     let exp_ok = execute(
         Command::V25ExportEip8559(V25ExportEip8559Args {
             slot_id: 0, freeze_for_handover: true, target_device_pk: Some(pk_b.clone()),
-            target_nonce: None, out: Some(out_a.clone()), auth: auth_a, transport: dummy_targs(),
+            target_status_file: None, target_nonce: None, out: Some(out_a.clone()), auth: auth_a, transport: dummy_targs(),
         }),
         Some(&tr_a),
     )
