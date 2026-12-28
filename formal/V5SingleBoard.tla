@@ -25,7 +25,7 @@ VARIABLES
     bootState,          \* "B0"|"P1"|"P2"|"P3"|"P4"|"P5Sealed"|"F3Revoked"|"F3Fault"
     diskAnchorGen,      \* 0..MaxGen (0 = unsealed or revoked tombstone)
     diskAnchorRevoked,  \* BOOLEAN (TRUE iff permanent gen==0 ANCHOR_FLAG_REVOKED written)
-    highestCommittedGen,\* Ghost monotonicity tracker of highest active gen ever committed
+    maxCommittedGen,    \* Monotonic tracker of highest active AnchorV5 gen ever committed
     activeSide,         \* "A" | "B" active Manifest/SWM ping-pong side pointed to by AnchorV5
     diskSwmNext,        \* 0..(MaxLeaf+1) durable next leaf cursor on RPMB
     stagedNext,         \* 0..(MaxLeaf+1) staged inactive A/B SWM cursor before Anchor flip
@@ -35,13 +35,12 @@ VARIABLES
     emittedLeaves,      \* SUBSET (0..MaxLeaf)
     leafEmitCount,      \* [0..MaxLeaf -> 0..2] total signatures ever emitted per leaf
     everRevoked,        \* Ghost flag: TRUE once F3Revoked reached
-    signedWhileUnsealed,\* Ghost flag: TRUE if sign ever occurs outside P5Sealed
-    rolledBackGen       \* Ghost flag: TRUE if active diskAnchorGen ever drops below highestCommittedGen
+    signedWhileUnsealed \* Ghost flag: TRUE if any signing action executes outside P5Sealed
 
 vars == <<
-    bootState, diskAnchorGen, diskAnchorRevoked, highestCommittedGen, activeSide,
+    bootState, diskAnchorGen, diskAnchorRevoked, maxCommittedGen, activeSide,
     diskSwmNext, stagedNext, ramSwmNext, pendingStage, dpaStrikes,
-    emittedLeaves, leafEmitCount, everRevoked, signedWhileUnsealed, rolledBackGen
+    emittedLeaves, leafEmitCount, everRevoked, signedWhileUnsealed
 >>
 
 BootStates == {"B0", "P1", "P2", "P3", "P4", "P5Sealed", "F3Revoked", "F3Fault"}
@@ -52,7 +51,7 @@ Init ==
     /\ bootState = "B0"
     /\ diskAnchorGen = 0
     /\ diskAnchorRevoked = FALSE
-    /\ highestCommittedGen = 0
+    /\ maxCommittedGen = 0
     /\ activeSide = "A"
     /\ diskSwmNext = 0
     /\ stagedNext = 0
@@ -63,31 +62,31 @@ Init ==
     /\ leafEmitCount = [l \in Leaves |-> 0]
     /\ everRevoked = FALSE
     /\ signedWhileUnsealed = FALSE
-    /\ rolledBackGen = FALSE
 
 \* Stepwise BootSeal S1..S5 progression (B0 -> P1 -> P2 -> P3 -> P4 -> P5Sealed).
 BootStep ==
     /\ bootState \in {"B0", "P1", "P2", "P3", "P4"}
     /\ IF bootState = "B0" THEN
            /\ bootState' = "P1"
-           /\ UNCHANGED <<diskAnchorGen, highestCommittedGen>>
+           /\ UNCHANGED <<diskAnchorGen, maxCommittedGen>>
        ELSE IF bootState = "P1" THEN
            /\ bootState' = "P2"
-           /\ UNCHANGED <<diskAnchorGen, highestCommittedGen>>
+           /\ UNCHANGED <<diskAnchorGen, maxCommittedGen>>
        ELSE IF bootState = "P2" THEN
            /\ bootState' = "P3"
-           /\ UNCHANGED <<diskAnchorGen, highestCommittedGen>>
+           /\ UNCHANGED <<diskAnchorGen, maxCommittedGen>>
        ELSE IF bootState = "P3" THEN
            /\ bootState' = "P4"
-           /\ UNCHANGED <<diskAnchorGen, highestCommittedGen>>
+           /\ UNCHANGED <<diskAnchorGen, maxCommittedGen>>
        ELSE
-           /\ bootState' = "P5Sealed"
-           /\ diskAnchorGen' = 1
-           /\ highestCommittedGen' = 1
+           LET nextGen == 1
+           IN  /\ bootState' = "P5Sealed"
+               /\ diskAnchorGen' = nextGen
+               /\ maxCommittedGen' = IF nextGen > maxCommittedGen THEN nextGen ELSE maxCommittedGen
     /\ UNCHANGED <<
            diskAnchorRevoked, activeSide, diskSwmNext, stagedNext, ramSwmNext,
            pendingStage, dpaStrikes, emittedLeaves, leafEmitCount, everRevoked,
-           signedWhileUnsealed, rolledBackGen
+           signedWhileUnsealed
        >>
 
 \* Stage inactive A/B SWM_v5 + ManifestV5 before atomic AnchorV5 flip (v5_commit.rs).
@@ -100,9 +99,9 @@ StageCommit ==
     /\ stagedNext' = ramSwmNext + 1
     /\ pendingStage' = TRUE
     /\ UNCHANGED <<
-           bootState, diskAnchorGen, diskAnchorRevoked, highestCommittedGen,
+           bootState, diskAnchorGen, diskAnchorRevoked, maxCommittedGen,
            activeSide, diskSwmNext, ramSwmNext, dpaStrikes, emittedLeaves,
-           leafEmitCount, everRevoked, signedWhileUnsealed, rolledBackGen
+           leafEmitCount, everRevoked, signedWhileUnsealed
        >>
 
 \* Atomic AnchorV5 commit (write-ahead leaf burn) strictly BEFORE WOTS+C signing (v5_sign.rs).
@@ -113,17 +112,18 @@ CommitAnchorAndSign ==
     /\ ramSwmNext <= MaxLeaf
     /\ diskAnchorGen < MaxGen
     /\ LET leaf == ramSwmNext
-       IN  /\ diskAnchorGen' = diskAnchorGen + 1
-           /\ highestCommittedGen' = diskAnchorGen + 1
+           nextGen == diskAnchorGen + 1
+       IN  /\ diskAnchorGen' = nextGen
+           /\ maxCommittedGen' = IF nextGen > maxCommittedGen THEN nextGen ELSE maxCommittedGen
            /\ activeSide' = OtherSide(activeSide)
            /\ diskSwmNext' = stagedNext
            /\ ramSwmNext' = stagedNext
            /\ pendingStage' = FALSE
            /\ emittedLeaves' = emittedLeaves \cup {leaf}
            /\ leafEmitCount' = [leafEmitCount EXCEPT ![leaf] = IF @ < 2 THEN @ + 1 ELSE 2]
+           /\ signedWhileUnsealed' = (signedWhileUnsealed \/ (bootState # "P5Sealed"))
     /\ UNCHANGED <<
-           bootState, diskAnchorRevoked, stagedNext, dpaStrikes, everRevoked,
-           signedWhileUnsealed, rolledBackGen
+           bootState, diskAnchorRevoked, stagedNext, dpaStrikes, everRevoked
        >>
 
 \* Atomic DPA strike commit on bad upper_path (increments AnchorV5 gen without burning leaf).
@@ -132,14 +132,15 @@ DpaStrikeCommit ==
     /\ ~pendingStage
     /\ dpaStrikes < 3
     /\ diskAnchorGen < MaxGen
-    /\ dpaStrikes' = dpaStrikes + 1
-    /\ diskAnchorGen' = diskAnchorGen + 1
-    /\ highestCommittedGen' = diskAnchorGen + 1
-    /\ activeSide' = OtherSide(activeSide)
+    /\ LET nextGen == diskAnchorGen + 1
+       IN  /\ dpaStrikes' = dpaStrikes + 1
+           /\ diskAnchorGen' = nextGen
+           /\ maxCommittedGen' = IF nextGen > maxCommittedGen THEN nextGen ELSE maxCommittedGen
+           /\ activeSide' = OtherSide(activeSide)
     /\ UNCHANGED <<
            bootState, diskAnchorRevoked, diskSwmNext, stagedNext, ramSwmNext,
            pendingStage, emittedLeaves, leafEmitCount, everRevoked,
-           signedWhileUnsealed, rolledBackGen
+           signedWhileUnsealed
        >>
 
 \* M-of-N ResetDpaLockout clears sticky 3-strike lockout and commits new AnchorV5 gen.
@@ -148,14 +149,15 @@ ResetDpaCommit ==
     /\ ~pendingStage
     /\ dpaStrikes = 3
     /\ diskAnchorGen < MaxGen
-    /\ dpaStrikes' = 0
-    /\ diskAnchorGen' = diskAnchorGen + 1
-    /\ highestCommittedGen' = diskAnchorGen + 1
-    /\ activeSide' = OtherSide(activeSide)
+    /\ LET nextGen == diskAnchorGen + 1
+       IN  /\ dpaStrikes' = 0
+           /\ diskAnchorGen' = nextGen
+           /\ maxCommittedGen' = IF nextGen > maxCommittedGen THEN nextGen ELSE maxCommittedGen
+           /\ activeSide' = OtherSide(activeSide)
     /\ UNCHANGED <<
            bootState, diskAnchorRevoked, diskSwmNext, stagedNext, ramSwmNext,
            pendingStage, emittedLeaves, leafEmitCount, everRevoked,
-           signedWhileUnsealed, rolledBackGen
+           signedWhileUnsealed
        >>
 
 \* Planted Fault 1: emit WOTS+C signature BEFORE AnchorV5 commits on RPMB.
@@ -169,12 +171,12 @@ FaultySignBeforeAnchor ==
     /\ LET leaf == ramSwmNext
        IN  /\ emittedLeaves' = emittedLeaves \cup {leaf}
            /\ leafEmitCount' = [leafEmitCount EXCEPT ![leaf] = IF @ < 2 THEN @ + 1 ELSE 2]
+           /\ signedWhileUnsealed' = (signedWhileUnsealed \/ (bootState # "P5Sealed"))
            /\ pendingStage' = FALSE
            /\ stagedNext' = diskSwmNext
     /\ UNCHANGED <<
-           bootState, diskAnchorGen, diskAnchorRevoked, highestCommittedGen,
-           activeSide, diskSwmNext, ramSwmNext, dpaStrikes, everRevoked,
-           signedWhileUnsealed, rolledBackGen
+           bootState, diskAnchorGen, diskAnchorRevoked, maxCommittedGen,
+           activeSide, diskSwmNext, ramSwmNext, dpaStrikes, everRevoked
        >>
 
 \* Arbitrary power loss & cold reboot: discard RAM + uncommitted inactive A/B writes,
@@ -188,9 +190,9 @@ PowerLossCrash ==
            ELSE IF diskAnchorGen >= 1 THEN "P5Sealed"
            ELSE bootState
     /\ UNCHANGED <<
-           diskAnchorGen, diskAnchorRevoked, highestCommittedGen, activeSide,
+           diskAnchorGen, diskAnchorRevoked, maxCommittedGen, activeSide,
            diskSwmNext, dpaStrikes, emittedLeaves, leafEmitCount, everRevoked,
-           signedWhileUnsealed, rolledBackGen
+           signedWhileUnsealed
        >>
 
 \* Permanent handover freeze: write gen == 0 ANCHOR_FLAG_REVOKED AnchorV5 -> F3Revoked.
@@ -202,9 +204,9 @@ FreezeRevoke ==
     /\ bootState' = "F3Revoked"
     /\ everRevoked' = TRUE
     /\ UNCHANGED <<
-           highestCommittedGen, activeSide, diskSwmNext, stagedNext, ramSwmNext,
+           maxCommittedGen, activeSide, diskSwmNext, stagedNext, ramSwmNext,
            pendingStage, dpaStrikes, emittedLeaves, leafEmitCount,
-           signedWhileUnsealed, rolledBackGen
+           signedWhileUnsealed
        >>
 
 \* Anchor write failure during freeze triggers fail-closed poison_f3 (v5_commit.rs).
@@ -214,16 +216,10 @@ FreezeWriteErrorPoison ==
     /\ pendingStage' = FALSE
     /\ stagedNext' = diskSwmNext
     /\ UNCHANGED <<
-           diskAnchorGen, diskAnchorRevoked, highestCommittedGen, activeSide,
+           diskAnchorGen, diskAnchorRevoked, maxCommittedGen, activeSide,
            diskSwmNext, ramSwmNext, dpaStrikes, emittedLeaves, leafEmitCount,
-           everRevoked, signedWhileUnsealed, rolledBackGen
+           everRevoked, signedWhileUnsealed
        >>
-
-\* Stale-generation rollback probe rejected by open_with_active_anchor (no rollback).
-StaleGenProbeRejected ==
-    /\ bootState = "P5Sealed"
-    /\ diskAnchorGen >= 2
-    /\ UNCHANGED vars
 
 Next ==
     \/ BootStep
@@ -235,7 +231,6 @@ Next ==
     \/ PowerLossCrash
     \/ FreezeRevoke
     \/ FreezeWriteErrorPoison
-    \/ StaleGenProbeRejected
 
 Spec == Init /\ [][Next]_vars
 
@@ -245,7 +240,7 @@ TypeOK ==
     /\ bootState \in BootStates
     /\ diskAnchorGen \in 0..MaxGen
     /\ diskAnchorRevoked \in BOOLEAN
-    /\ highestCommittedGen \in 0..MaxGen
+    /\ maxCommittedGen \in 0..MaxGen
     /\ activeSide \in {"A", "B"}
     /\ diskSwmNext \in 0..(MaxLeaf + 1)
     /\ stagedNext \in 0..(MaxLeaf + 1)
@@ -256,7 +251,6 @@ TypeOK ==
     /\ leafEmitCount \in [Leaves -> 0..2]
     /\ everRevoked \in BOOLEAN
     /\ signedWhileUnsealed \in BOOLEAN
-    /\ rolledBackGen \in BOOLEAN
 
 NoLeafReuse ==
     \A l \in Leaves : leafEmitCount[l] <= 1
@@ -269,7 +263,6 @@ RevokedIsPermanent ==
     everRevoked => (bootState = "F3Revoked" /\ diskAnchorRevoked /\ diskAnchorGen = 0)
 
 NoRollbackToStaleGen ==
-    /\ ~rolledBackGen
-    /\ ((~diskAnchorRevoked /\ bootState = "P5Sealed") => diskAnchorGen = highestCommittedGen)
+    (bootState = "P5Sealed") => (diskAnchorGen >= maxCommittedGen)
 
 =============================================================================

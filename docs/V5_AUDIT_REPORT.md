@@ -1,6 +1,6 @@
 # V5 Clean-Slate 验收证据索引
 
-本文件记录 `v0.5.0-rc.4` 候选版本（在 `v0.5.0-rc.3` PR #13 `d8a8967` 之上，通过 Wave 1 `532690e` 升版 `HANDOVER_ATTEST_SCHEMA_VERSION = 2` 并严格拒收 `v1`/非 `v2`、新增 `--target-status-file <path>` 预检门控（常规文件 `<= 256 KiB`、`O_NOFOLLOW|O_NONBLOCK`、`P5Sealed`、`storage_fault == null`、规范 Ed25519 公钥、非零 `init_id`、双通道校验，零 SMC/零管理叶消耗）、新增 [`formal/`](../formal/README.md) TLA+/TLC 形式化验证与独立 `linux-formal-tlc` CI 任务（5/5 CI），以及 QEMU ARMv8 OP-TEE `v2`-only 实机验签与全量验收）已实证取得的证据与明确的物理/发布边界。G6 生产启用门控继续维持关闭（`tz_v5::production_pq_enabled() == false`）。
+本文件记录 `v0.5.0-rc.4` 候选版本（在 `v0.5.0-rc.3` PR #13 `d8a8967` 之上，通过 Wave 1 `532690e` 及审阅收口升级 `HANDOVER_ATTEST_SCHEMA_VERSION = 2` 并严格拒收 `v1`/非 `v2`、新增 `--target-status-file <path>` 预检门控（常规非符号链接文件 `<= 256 KiB`、`O_NOFOLLOW|O_NONBLOCK`、`boot_state == "P5Sealed"`、必选 `storage_fault == null`、规范 Ed25519 公钥、可选 `init_id`［省略或 `null` 允许，非 `null` 时须为合法非全零 32 字节 hex］、双通道校验，本地预检零 SMC/零管理叶消耗、自绑定保护仅 1 次只读 `CMD_STATUS_V25` 后即中止且零导出 SMC/零管理叶/零写入）、新增 [`formal/`](../formal/README.md) TLA+/TLC 形式化验证与独立 `linux-formal-tlc` CI 任务（5/5 CI），以及 QEMU ARMv8 OP-TEE `v2`-only 实机验签与全量验收）已实证取得的证据与明确的物理/发布边界。G6 生产启用门控继续维持关闭（`tz_v5::production_pq_enabled() == false`）。
 
 ---
 
@@ -27,7 +27,7 @@
       ```
   - `bin/tz-qemu-harness`（`791,376` B）: SHA-256 `fc7b334c637702d8e1fb1a789d61ecfb9c136574658cb005b60a511fd284ee25`（`HARNESS_FEATURES=""` 默认 BLS-only，双次构建 100% 逐字节一致）
   - `bin/tz-signer-http`（`5,190,032` B）: SHA-256 `593dc6c076fae93e702a8bc1808fb667ebe77208565da5d1162a47cf018e3948`（双次构建 100% 逐字节一致）
-  - `bin/tz-admin-cli`（`3,610,720` B）: SHA-256 `3c0306c947854f964a905f73e6f255f221da19e6b56923c710d91191b3f32f57`（双次 `:ro` 隔离构建 `224s` / `276s`，`0` 网络拉取，100% 逐字节一致）
+  - `bin/tz-admin-cli`（`3,610,720` B）: SHA-256 `3c0306c947854f964a905f73e6f255f221da19e6b56923c710d91191b3f32f57`（双次 `:ro` 隔离构建 `212s` / `188s`，`0` 网络拉取，100% 逐字节一致）
   - 以上 `0` 命中证明明确限定于 V5 实验符号/字符串模式 `tz-v5|tz_v5|lean_xmss_v25|keccak256_v25|DeviceAttest|device_attest|TZ-EIP8559-TARGET-V5`：完整默认构建日志及全部 4 产物经 `strings` 与 `aarch64-linux-gnu-readelf -aW`（容器与宿主双侧）核查对该模式均为严格 **0 命中**。所有隔离构建均在独立临时目录执行并在采集完整校验和后彻底删除，不触碰任何已有部署环境或持久化 RPMB 状态。
 
 ---

@@ -25,7 +25,7 @@ use tz_signer_core::offline_v5::handover::compute_target_bound_transfer_id;
 use tz_signer_core::SignerEngine;
 use tz_signer_http::api_types::{encode_hex_0x, parse_hex_fixed};
 use tz_signer_http::transport::{InProcessTransport, TeeError, TeeTransport, DEFAULT_TA_UUID};
-use tz_signer_wire::{CMD_EIP8559_EXPORT_V25, CMD_EIP8559_IMPORT_V25};
+use tz_signer_wire::{CMD_EIP8559_EXPORT_V25, CMD_EIP8559_IMPORT_V25, CMD_STATUS_V25};
 
 const GVR_HEX: &str = "0x4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b";
 
@@ -38,6 +38,8 @@ fn dummy_targs() -> TransportArgs {
 
 struct CountingTransport {
     inner: InProcessTransport<MemoryStorage, DeterministicTestRng, TestMonotonicClock>,
+    total_calls: AtomicUsize,
+    status_calls: AtomicUsize,
     export_calls: AtomicUsize,
     import_calls: AtomicUsize,
 }
@@ -52,22 +54,36 @@ impl CountingTransport {
         .unwrap();
         Self {
             inner: InProcessTransport::new(eng),
+            total_calls: AtomicUsize::new(0),
+            status_calls: AtomicUsize::new(0),
             export_calls: AtomicUsize::new(0),
             import_calls: AtomicUsize::new(0),
         }
     }
     fn reset(&self) {
+        self.total_calls.store(0, Ordering::SeqCst);
+        self.status_calls.store(0, Ordering::SeqCst);
         self.export_calls.store(0, Ordering::SeqCst);
         self.import_calls.store(0, Ordering::SeqCst);
+    }
+    fn counts(&self) -> (usize, usize, usize, usize) {
+        (
+            self.total_calls.load(Ordering::SeqCst),
+            self.status_calls.load(Ordering::SeqCst),
+            self.export_calls.load(Ordering::SeqCst),
+            self.import_calls.load(Ordering::SeqCst),
+        )
     }
 }
 
 impl TeeTransport for CountingTransport {
     fn invoke(&self, cmd_id: u32, input_frame: &[u8]) -> Result<Vec<u8>, TeeError> {
-        if cmd_id == CMD_EIP8559_EXPORT_V25 {
-            self.export_calls.fetch_add(1, Ordering::SeqCst);
-        } else if cmd_id == CMD_EIP8559_IMPORT_V25 {
-            self.import_calls.fetch_add(1, Ordering::SeqCst);
+        self.total_calls.fetch_add(1, Ordering::SeqCst);
+        match cmd_id {
+            CMD_STATUS_V25 => { self.status_calls.fetch_add(1, Ordering::SeqCst); }
+            CMD_EIP8559_EXPORT_V25 => { self.export_calls.fetch_add(1, Ordering::SeqCst); }
+            CMD_EIP8559_IMPORT_V25 => { self.import_calls.fetch_add(1, Ordering::SeqCst); }
+            _ => {}
         }
         self.inner.invoke(cmd_id, input_frame)
     }
@@ -239,8 +255,8 @@ fn p0_1_attest_schema_version_strict_v2_parser_and_cli_zero_smc_zero_leaf() {
         )
         .unwrap_err();
         assert!(err.contains("expected 2; legacy v1 schema rejected"), "unexpected: {err}");
+        assert_eq!(tr_b.counts(), (0, 0, 0, 0), "bad schema {idx} must execute 0 SMC");
     }
-    assert_eq!(tr_b.import_calls.load(Ordering::SeqCst), 0);
     assert_eq!(admin_last_leaf(&tr_b), leaf_b_before);
 }
 
@@ -284,8 +300,12 @@ fn p0_2_target_status_file_guard_positive_negative_and_zero_smc_zero_leaf() {
 
     let mut st_non_sealed = st_b.clone();
     st_non_sealed["boot_state"] = json!("B0");
+    let mut st_missing_fault = st_b.clone();
+    st_missing_fault.as_object_mut().unwrap().remove("storage_fault");
     let mut st_fault = st_b.clone();
     st_fault["storage_fault"] = json!("RevokedTombstone");
+    let mut st_missing_pk = st_b.clone();
+    st_missing_pk.as_object_mut().unwrap().remove("device_attest_pk");
     let mut st_bad_pk = st_b.clone();
     st_bad_pk["device_attest_pk"] = json!(encode_hex_0x(&[0xFF; 32]));
     let mut st_zero_init = st_b.clone();
@@ -296,7 +316,9 @@ fn p0_2_target_status_file_guard_positive_negative_and_zero_smc_zero_leaf() {
     st_non_str_init["init_id"] = json!(12345);
 
     let p_non_sealed = write_case("non_sealed.json", st_non_sealed.to_string().as_bytes());
+    let p_missing_fault = write_case("missing_fault.json", st_missing_fault.to_string().as_bytes());
     let p_fault = write_case("fault.json", st_fault.to_string().as_bytes());
+    let p_missing_pk = write_case("missing_pk.json", st_missing_pk.to_string().as_bytes());
     let p_bad_pk = write_case("bad_pk.json", st_bad_pk.to_string().as_bytes());
     let p_zero_init = write_case("zero_init.json", st_zero_init.to_string().as_bytes());
     let p_bad_init = write_case("bad_init.json", st_bad_init.to_string().as_bytes());
@@ -308,7 +330,8 @@ fn p0_2_target_status_file_guard_positive_negative_and_zero_smc_zero_leaf() {
     let p_dir = tmp.path().join("status_dir");
     fs::create_dir(&p_dir).unwrap();
 
-    let neg_cases: Vec<(bool, Option<String>, Option<PathBuf>, Option<String>, &str)> = {
+    // Locally detectable rejections: MUST execute 0 SMC calls (total == 0) and 0 admin XMSS leaves.
+    let local_neg_cases: Vec<(bool, Option<String>, Option<PathBuf>, Option<String>, &str)> = {
         let mut cases = vec![
             (false, None, Some(valid_b_status.clone()), None, "forbidden without --freeze-for-handover"),
             (false, Some(pk_b.clone()), None, None, "forbidden without --freeze-for-handover"),
@@ -316,12 +339,13 @@ fn p0_2_target_status_file_guard_positive_negative_and_zero_smc_zero_leaf() {
             (true, None, None, None, "requires --target-status-file <path> or --target-device-pk"),
             (true, Some(pk_b_1bit_diff), Some(valid_b_status.clone()), None, "does not match device_attest_pk"),
             (true, None, Some(p_non_sealed), None, "P5Sealed"),
+            (true, None, Some(p_missing_fault), None, "storage_fault"),
             (true, None, Some(p_fault), None, "storage_fault"),
+            (true, None, Some(p_missing_pk), None, "device_attest_pk"),
             (true, None, Some(p_bad_pk), None, "device_attest_pk"),
             (true, None, Some(p_zero_init), None, "init_id"),
             (true, None, Some(p_bad_init), None, "init_id"),
             (true, None, Some(p_non_str_init), None, "init_id"),
-            (true, None, Some(p_self), None, "self-binding"),
             (true, None, Some(p_empty), None, "empty"),
             (true, None, Some(p_oversize), None, "exceeds maximum size"),
             (true, None, Some(p_non_obj), None, "must be an object"),
@@ -343,8 +367,8 @@ fn p0_2_target_status_file_guard_positive_negative_and_zero_smc_zero_leaf() {
 
     let leaf_a_before = admin_last_leaf(&tr_a);
     let out_a = tmp.path().join("frozen_a1.json");
-    tr_a.reset();
-    for (freeze, tpk, tsf, tnonce, needle) in neg_cases {
+    for (freeze, tpk, tsf, tnonce, needle) in local_neg_cases {
+        tr_a.reset();
         let err = execute(
             Command::V25ExportEip8559(V25ExportEip8559Args {
                 slot_id: 0, freeze_for_handover: freeze, target_device_pk: tpk,
@@ -355,8 +379,23 @@ fn p0_2_target_status_file_guard_positive_negative_and_zero_smc_zero_leaf() {
         )
         .unwrap_err();
         assert!(err.contains(needle), "expected '{needle}' in '{err}'");
+        assert_eq!(tr_a.counts(), (0, 0, 0, 0), "local preflight '{needle}' must execute 0 SMC");
     }
-    assert_eq!(tr_a.export_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(admin_last_leaf(&tr_a), leaf_a_before);
+
+    // Self-binding rejection: MUST execute exactly 1 read-only CMD_STATUS_V25, 0 export SMC, 0 leaves.
+    tr_a.reset();
+    let self_err = execute(
+        Command::V25ExportEip8559(V25ExportEip8559Args {
+            slot_id: 0, freeze_for_handover: true, target_device_pk: None,
+            target_status_file: Some(p_self), target_nonce: None, out: Some(out_a.clone()),
+            auth: auth_a.clone(), transport: dummy_targs(),
+        }),
+        Some(&tr_a),
+    )
+    .unwrap_err();
+    assert!(self_err.contains("self-binding"), "unexpected self-binding err: {self_err}");
+    assert_eq!(tr_a.counts(), (1, 1, 0, 0), "self-binding must perform exactly 1 read-only status SMC");
     assert_eq!(admin_last_leaf(&tr_a), leaf_a_before);
 
     // Positive 1: --target-status-file ONLY (0644 on Unix).
