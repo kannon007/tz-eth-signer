@@ -1,0 +1,106 @@
+{
+  "description": "Deterministic public test fixtures for EIP-8559 Hardware-Agnostic Handover Extension (7 positive + 11 adversarial negative). ZERO production keys.",
+  "board_a_device_pk": "0xcd0741beeabb0887d26bb04ce183c854e588090c86f5876628578a6e92906f31",
+  "board_b_device_pk": "0xb075b5912421691a3896bf831fb8410f5c39d360f2207f31d579cea46fbd026c",
+  "board_c_device_pk": "0xd587e5c3f8385886eacca2137784bb5a2ab05c9533a614d449729c838e947d9c",
+  "cases": [
+    {
+      "file": "pos_01_legacy_unfrozen_compat.json",
+      "expect_ok": true,
+      "expected_warnings": [
+        "UNFROZEN_LEGACY_COMPAT"
+      ]
+    },
+    {
+      "file": "pos_02_canonical_frozen_optee_target_bound.json",
+      "expect_ok": true,
+      "expected_warnings": [],
+      "expected_target_pk": "0xb075b5912421691a3896bf831fb8410f5c39d360f2207f31d579cea46fbd026c"
+    },
+    {
+      "file": "pos_03_canonical_max_u32_boundary.json",
+      "expect_ok": true,
+      "expected_warnings": [
+        "UNFROZEN_LEGACY_COMPAT"
+      ]
+    },
+    {
+      "file": "pos_04_frozen_unbound_warning.json",
+      "expect_ok": true,
+      "expected_warnings": [
+        "UNBOUND_HANDOVER_WARNING"
+      ]
+    },
+    {
+      "file": "pos_05_multi_profile_aws_nitro_mock_envelope.json",
+      "expect_ok": true,
+      "expected_warnings": []
+    },
+    {
+      "file": "pos_06_multi_profile_ledger_se_mock_envelope.json",
+      "expect_ok": true,
+      "expected_warnings": []
+    },
+    {
+      "file": "pos_07_multi_profile_intel_tdx_sgx_mock_envelope.json",
+      "expect_ok": true,
+      "expected_warnings": []
+    },
+    {
+      "file": "neg_01_adjacent_non_canonical.json",
+      "expect_ok": false,
+      "expected_error": "NON_CANONICAL_ADJACENT"
+    },
+    {
+      "file": "neg_02_unsorted_ranges.json",
+      "expect_ok": false,
+      "expected_error": "NON_CANONICAL_UNSORTED"
+    },
+    {
+      "file": "neg_03_overlapping_ranges.json",
+      "expect_ok": false,
+      "expected_error": "NON_CANONICAL_OVERLAP"
+    },
+    {
+      "file": "neg_04_u32_max_overflow_after_max.json",
+      "expect_ok": false,
+      "expected_error": "U32_MAX_TRAILING_RANGE"
+    },
+    {
+      "file": "neg_05_u32_out_of_range_and_leading_zero.json",
+      "expect_ok": false,
+      "expected_error": "INVALID_UINT_STRING"
+    },
+    {
+      "file": "neg_06_missing_used_leaf_ranges.json",
+      "expect_ok": false,
+      "expected_error": "MISSING_REQUIRED_FIELD"
+    },
+    {
+      "file": "neg_07_source_frozen_true_without_attestation.json",
+      "expect_ok": false,
+      "expected_error": "FROZEN_WITHOUT_ATTESTATION"
+    },
+    {
+      "file": "neg_08_cross_board_replay_wrong_target_pk.json",
+      "expect_ok": false,
+      "expected_error": "TARGET_DEVICE_MISMATCH",
+      "expected_target_pk": "0xd587e5c3f8385886eacca2137784bb5a2ab05c9533a614d449729c838e947d9c"
+    },
+    {
+      "file": "neg_09a_downgrade_schema_version.json",
+      "expect_ok": false,
+      "expected_error": "UNSUPPORTED_ATTEST_VERSION"
+    },
+    {
+      "file": "neg_09b_strip_target_binding.json",
+      "expect_ok": false,
+      "expected_error": "SIGNATURE_INVALID"
+    },
+    {
+      "file": "neg_10_duplicate_pubkey_split_entry_frozen.json",
+      "expect_ok": false,
+      "expected_error": "DUPLICATE_PUBKEY_FROZEN"
+    }
+  ]
+}

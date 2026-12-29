@@ -1,0 +1,244 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ethereum.org/schemas/eip-8559-hardware-handover-ext-v1.schema.json",
+  "title": "EIP-8559 leanXMSS Signing Protection Interchange with Hardware-Agnostic Handover Attestation Extension",
+  "description": "Backwards-compatible Draft 2020-12 JSON Schema extending EIP-8559 (interchange_format_version = \"6\") with canonical used_leaf_ranges constraints and optional hardware-agnostic freeze attestation (source_frozen + handover_attestation).",
+  "type": "object",
+  "properties": {
+    "metadata": {
+      "type": "object",
+      "properties": {
+        "interchange_format_version": {
+          "type": "string",
+          "const": "6",
+          "description": "Must be \"6\" for EIP-8559 leanXMSS interchange."
+        },
+        "genesis_validators_root": {
+          "type": "string",
+          "pattern": "^0x[0-9a-fA-F]{64}$",
+          "description": "32-byte 0x-prefixed hex genesis validators root identifying the Ethereum network."
+        }
+      },
+      "required": [
+        "interchange_format_version",
+        "genesis_validators_root"
+      ],
+      "additionalProperties": false
+    },
+    "data": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "pubkey": {
+            "type": "string",
+            "pattern": "^0x([0-9a-fA-F]{2}){32,}$",
+            "description": "0x-prefixed hex leanXMSS public key (40 bytes / 80 hex chars per EIP-8483@7107043e; length-prefixed in H_handover)."
+          },
+          "used_leaf_ranges": {
+            "type": "array",
+            "description": "Canonical inclusive [first, last] leaf ranges. Exporters MUST emit strictly ascending, disjoint, non-adjacent intervals.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "first": {
+                  "$ref": "#/$defs/uint32_decimal_string"
+                },
+                "last": {
+                  "$ref": "#/$defs/uint32_decimal_string"
+                }
+              },
+              "required": [
+                "first",
+                "last"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "signed_blocks": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "slot": {
+                  "$ref": "#/$defs/uint64_decimal_string"
+                },
+                "signing_root": {
+                  "$ref": "#/$defs/hex_bytes32"
+                }
+              },
+              "required": [
+                "slot"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "signed_attestations": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "source_epoch": {
+                  "$ref": "#/$defs/uint64_decimal_string"
+                },
+                "target_epoch": {
+                  "$ref": "#/$defs/uint64_decimal_string"
+                },
+                "signing_root": {
+                  "$ref": "#/$defs/hex_bytes32"
+                }
+              },
+              "required": [
+                "source_epoch",
+                "target_epoch"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "source_frozen": {
+            "type": "boolean",
+            "description": "Optional Layer 1 freeze indicator. Absent or false preserves legacy EIP-8559 compatibility (importers SHOULD warn). If true, handover_attestation MUST be present and verified."
+          },
+          "handover_attestation": {
+            "$ref": "#/$defs/handover_attestation"
+          }
+        },
+        "required": [
+          "pubkey",
+          "used_leaf_ranges",
+          "signed_blocks",
+          "signed_attestations"
+        ],
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "source_frozen": {
+                  "const": true
+                }
+              },
+              "required": [
+                "source_frozen"
+              ]
+            },
+            "then": {
+              "required": [
+                "handover_attestation"
+              ]
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "handover_attestation"
+              ]
+            },
+            "then": {
+              "properties": {
+                "source_frozen": {
+                  "const": true
+                }
+              },
+              "required": [
+                "source_frozen"
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  "required": [
+    "metadata",
+    "data"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "uint32_decimal_string": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,9})$",
+      "description": "Canonical base-10 non-negative integer string without leading zeros, representing a value in [0, 4294967295] (2^32 - 1)."
+    },
+    "uint64_decimal_string": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "description": "Canonical base-10 non-negative integer string without leading zeros, representing a uint64 value."
+    },
+    "hex_bytes32": {
+      "type": "string",
+      "pattern": "^0x[0-9a-fA-F]{64}$",
+      "description": "32-byte 0x-prefixed hexadecimal string."
+    },
+    "hex_device_id": {
+      "type": "string",
+      "pattern": "^0x([0-9a-fA-F]{2}){16,128}$",
+      "description": "0x-prefixed hexadecimal device attestation public key or hardware identity commitment (16..128 bytes)."
+    },
+    "target_binding": {
+      "type": "object",
+      "description": "Optional Layer 1 target-device binding preventing cross-device replay of a frozen handover bundle.",
+      "properties": {
+        "target_device_pk": {
+          "$ref": "#/$defs/hex_device_id"
+        },
+        "target_nonce": {
+          "$ref": "#/$defs/hex_bytes32"
+        },
+        "transfer_id": {
+          "$ref": "#/$defs/hex_bytes32"
+        }
+      },
+      "required": [
+        "target_device_pk",
+        "target_nonce",
+        "transfer_id"
+      ],
+      "additionalProperties": false
+    },
+    "handover_attestation": {
+      "type": "object",
+      "description": "Layer 1 hardware-agnostic freeze attestation envelope whose cryptographic evidence is interpreted by the named Layer 2 profile.",
+      "properties": {
+        "attest_schema_version": {
+          "type": "string",
+          "const": "1",
+          "description": "Schema version of the Layer 1 handover_attestation envelope."
+        },
+        "profile": {
+          "type": "string",
+          "enum": [
+            "optee-rpmb-v5",
+            "aws-nitro-v1",
+            "ledger-se-v1",
+            "intel-tdx-sgx-v1"
+          ],
+          "description": "Layer 2 hardware attestation profile identifier."
+        },
+        "source_device_id": {
+          "$ref": "#/$defs/hex_device_id"
+        },
+        "target_binding": {
+          "$ref": "#/$defs/target_binding"
+        },
+        "revocation_receipt": {
+          "type": "string",
+          "pattern": "^0x([0-9a-fA-F]{2}){1,4096}$",
+          "description": "0x-prefixed hex encoding of the profile-specific persistent revocation receipt."
+        },
+        "evidence": {
+          "type": "object",
+          "minProperties": 1,
+          "description": "Profile-specific attestation evidence (signatures, quotes, certificate chains, preimage metadata) binding H_handover."
+        }
+      },
+      "required": [
+        "attest_schema_version",
+        "profile",
+        "source_device_id",
+        "revocation_receipt",
+        "evidence"
+      ],
+      "additionalProperties": false
+    }
+  }
+}
