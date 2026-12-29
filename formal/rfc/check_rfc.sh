@@ -49,7 +49,7 @@ trap 'rm -rf "${RUN_STATES_DIR}"' EXIT
 to_java_path() {
   local p="$1"
   if command -v cygpath >/dev/null 2>&1; then
-    cygpath -m "$p"
+    cygpath -w "$p"
   else
     printf '%s' "$p"
   fi
