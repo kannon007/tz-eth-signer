@@ -32,8 +32,10 @@
         "properties": {
           "pubkey": {
             "type": "string",
-            "pattern": "^0x([0-9a-fA-F]{2}){32,}$",
-            "description": "0x-prefixed hex leanXMSS public key (40 bytes / 80 hex chars per EIP-8483@7107043e; length-prefixed in H_handover)."
+            "minLength": 66,
+            "maxLength": 131072,
+            "pattern": "^0x([0-9a-fA-F]{2})+$",
+            "description": "0x-prefixed even-length hex leanXMSS public key (32..=65535 bytes, i.e. 64..=131070 hex chars; 40 bytes / 80 hex chars per EIP-8483@7107043e; uint16_be length-prefixed in H_handover)."
           },
           "used_leaf_ranges": {
             "type": "array",
@@ -171,8 +173,10 @@
     },
     "hex_device_id": {
       "type": "string",
-      "pattern": "^0x([0-9a-fA-F]{2}){16,128}$",
-      "description": "0x-prefixed hexadecimal device attestation public key or hardware identity commitment (16..128 bytes)."
+      "minLength": 34,
+      "maxLength": 131072,
+      "pattern": "^0x([0-9a-fA-F]{2})+$",
+      "description": "0x-prefixed even-length hexadecimal device attestation public key or hardware identity commitment (16..=65535 bytes, i.e. 32..=131070 hex chars; uint16_be length-prefixed)."
     },
     "target_binding": {
       "type": "object",
@@ -222,8 +226,10 @@
         },
         "revocation_receipt": {
           "type": "string",
-          "pattern": "^0x([0-9a-fA-F]{2}){1,4096}$",
-          "description": "0x-prefixed hex encoding of the profile-specific persistent revocation receipt."
+          "minLength": 4,
+          "maxLength": 131072,
+          "pattern": "^0x([0-9a-fA-F]{2})+$",
+          "description": "0x-prefixed even-length hex encoding of the profile-specific persistent revocation receipt (1..=65535 bytes, i.e. 2..=131070 hex chars)."
         },
         "evidence": {
           "type": "object",

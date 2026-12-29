@@ -41,8 +41,10 @@ if [[ "${ACTUAL_SHA256}" != "${EXPECTED_SHA256}" ]]; then
 fi
 echo "[formal/rfc] Verified tla2tools.jar v${TLA_VERSION} SHA-256=${ACTUAL_SHA256}"
 
-WORK_TMP="$(mktemp -d "${TMPDIR:-/tmp}/tz-v5-rfc-tlc.XXXXXX")"
-trap 'rm -rf "${WORK_TMP}" "${SCRIPT_DIR}/states"' EXIT
+# Exclusive per-run temporary directory; trap cleans ONLY this directory and
+# never touches any pre-existing states/ directory under ${SCRIPT_DIR}.
+RUN_STATES_DIR="$(mktemp -d "${TMPDIR:-/tmp}/tz-v5-rfc-tlc.XXXXXX")"
+trap 'rm -rf "${RUN_STATES_DIR}"' EXIT
 
 to_java_path() {
   local p="$1"
@@ -56,25 +58,31 @@ to_java_path() {
 JAR_JAVA_PATH="$(to_java_path "${JAR_PATH}")"
 
 NORMAL_ACTIONS=(
+  "ChainAdvanceEpoch"
+  "ChainAdvanceJustified"
   "PrimaryPropose"
   "PrimaryAttest"
   "PrimaryRequestLeaseRenewal"
   "StandbyAdvanceLease"
+  "StandbyResendCachedReceipt"
+  "NetworkDropReceipt"
   "PrimaryCommitLeaseRenewal"
   "StandbyActivateByTimeout"
   "StandbyPropose"
   "StandbyAttest"
   "StandbyRefuseNonFinalityAttest"
-  "TombstoneFastRecover"
-  "CrashOrReboot"
+  "PrimaryFreezeTombstone"
+  "StandbyApplyTombstone"
+  "CrashOrRebootA"
+  "CrashOrRebootB"
 )
 
 run_positive() {
   local name="$1"
   local tla="$2"
   local cfg="$3"
-  local meta="${WORK_TMP}/meta_${name}"
-  local out_file="${WORK_TMP}/out_${name}.txt"
+  local meta="${RUN_STATES_DIR}/meta_${name}"
+  local out_file="${RUN_STATES_DIR}/out_${name}.txt"
   mkdir -p "${meta}"
   local meta_java
   meta_java="$(to_java_path "${meta}")"
@@ -109,7 +117,8 @@ run_positive() {
     exit 1
   fi
 
-  echo "[formal/rfc] Action coverage summary (11 normal actions + 1 fault-only action):"
+  local num_normal="${#NORMAL_ACTIONS[@]}"
+  echo "[formal/rfc] Action coverage summary (${num_normal} normal actions + 1 fault-only action):"
   local act line counts distinct_hits total_hits
   for act in "${NORMAL_ACTIONS[@]}"; do
     line="$(grep -E "^<${act} line [0-9]+," "${out_file}" | tail -n 1 || true)"
@@ -130,7 +139,7 @@ run_positive() {
   local fault_line
   fault_line="$(grep -E "^<ReplayStaleLeaseReceipt line [0-9]+," "${out_file}" | tail -n 1 || true)"
   echo "  - ReplayStaleLeaseReceipt (fault-only): ${fault_line##*>: }"
-  echo "[formal/rfc] PASS: ${name} (exit=0, generated=${generated}, distinct_states=${distinct}, depth=${depth}, 11/11 normal actions > 0)"
+  echo "[formal/rfc] PASS: ${name} (exit=0, generated=${generated}, distinct_states=${distinct}, depth=${depth}, ${num_normal}/${num_normal} normal actions > 0)"
 }
 
 run_expected_violation() {
@@ -139,8 +148,8 @@ run_expected_violation() {
   local tla="$3"
   local cfg="$4"
   local expected_inv="$5"
-  local meta="${WORK_TMP}/meta_${name}"
-  local out_file="${WORK_TMP}/out_${name}.txt"
+  local meta="${RUN_STATES_DIR}/meta_${name}"
+  local out_file="${RUN_STATES_DIR}/out_${name}.txt"
   mkdir -p "${meta}"
   local meta_java
   meta_java="$(to_java_path "${meta}")"
@@ -150,7 +159,7 @@ run_expected_violation() {
   (
     cd "${SCRIPT_DIR}"
     "${JAVA_BIN}" -XX:+UseParallelGC -Dtlc2.tool.fp.FPSet.impl=tlc2.tool.fp.LSBDiskFPSet -cp "${JAR_JAVA_PATH}" tlc2.TLC \
-      -fp 0 -workers auto -cleanup -metadir "${meta_java}" -config "${cfg}" "${tla}"
+      -fp 0 -workers 1 -cleanup -metadir "${meta_java}" -config "${cfg}" "${tla}"
   ) >"${out_file}" 2>&1
   local rc=$?
   set -e
@@ -187,9 +196,9 @@ run_expected_violation "REACHABILITY" "Reach3_NonFinalityRefusal" "FencedHA.tla"
 run_expected_violation "REACHABILITY" "Reach4_NonFinalityBlock" "FencedHA.tla" \
   "reachability/Reach4_NonFinalityBlock.cfg" "NeverReachedNonFinalityBlock"
 run_expected_violation "REACHABILITY" "Reach5_TombstoneRecover" "FencedHA.tla" \
-  "reachability/Reach5_TombstoneRecover.cfg" "NeverReachedTombstoneRecover"
+  "reachability/Reach5_TombstoneRecover.cfg" "NeverReachedTombstoneFreezeCrashApply"
 run_expected_violation "REACHABILITY" "Reach6_Crash" "FencedHA.tla" \
-  "reachability/Reach6_Crash.cfg" "NeverReachedCrash"
+  "reachability/Reach6_Crash.cfg" "NeverReachedCrashAndResend"
 
 run_expected_violation "PLANTED FAULT" "Fault1_NoSourceFloor" "FencedHA.tla" \
   "faults/Fault1_NoSourceFloor.cfg" "NoSurroundVote"

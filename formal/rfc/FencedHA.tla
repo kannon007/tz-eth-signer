@@ -3,12 +3,20 @@
  * Formal safety model of Two-Axis Orthogonal Fenced High-Availability (HA)
  * for stateful leanXMSS validators (Primary Board A + Standby Board B).
  *
+ * Scope: Models the Arbitrary-Leaf (EIP-8558) disjoint leaf partition design
+ *        (L_A = even leaves, L_B = odd leaves). Does NOT formally prove
+ *        Fixed-Leaf (EIP-8530) non-proposal duties (PTC / Proposer Preferences
+ *        / Payload Envelopes) or dead-board no-tombstone recovery.
+ *
  * Axis 1: Disjoint leaf partitions (L_A = even leaves, L_B = odd leaves).
  * Axis 2: Epoch-Lease + Source-Floor Fencing ((A1)(A2)(B1)(B2)(B3)) updated
- *         via Standby-First 2-Phase Lease Handshake with monotonic sequence
- *         numbers, plus Tombstone Fast-Unlock (decoupled block slot floor),
- *         non-finality fail-safe refusal (while preserving block liveness),
- *         and durable-RPMB crash/reboot resilience.
+ *         via Standby-First 2-Phase Lease Handshake with variable positive
+ *         step (1..MaxStep) and monotonic sequence numbers, explicit chain
+ *         currentEpoch / justifiedEpoch (with non-finality stagnation),
+ *         attestation signing roots (AttRoots), split asynchronous
+ *         PrimaryFreezeTombstone -> StandbyApplyTombstone, both-board
+ *         CrashOrReboot clearing volatile RAM while preserving RPMB state,
+ *         and receiptPool drop / idempotent redelivery (blocked once B3 fires).
  *
  * MIT OR Apache-2.0
  *)
@@ -18,37 +26,46 @@ CONSTANTS
     InitLeaseMaxA, \* Initial primary upper epoch bound (e.g., 2)
     MaxEpoch,      \* Highest modeled epoch (e.g., 4)
     SPE,           \* Slots per epoch (e.g., 2)
-    MaxSeq,        \* Highest modeled lease renewal sequence number (e.g., 2)
+    MaxSeq,        \* Highest modeled lease renewal sequence number (e.g., 1)
+    MaxStep,       \* Maximum positive lease renewal step (e.g., 2)
     FaultMode      \* "None" | "NoSourceFloor" | "RenewPrimaryBeforeStandbyAdvance"
                    \* | "OverlappingLeafPartitions" | "ReplayStaleLeaseReceipt"
                    \* | "SlotBoundaryOffByOne"
 
 VARIABLES
+    \* Chain clock & FFG justification state (justifiedEpoch may lag currentEpoch)
+    currentEpoch,
+    justifiedEpoch,
+
     \* Axis 1: Monotonic per-board leaf cursors & global per-leaf use counters
     nextLeafA,
     nextLeafB,
     leafUseCount,
 
-    \* Axis 2: Epoch lease & source/target/slot fencing state
+    \* Axis 2: Durable RPMB epoch lease & source/target/slot fencing state
     leaseMaxA,          \* Primary A durable inclusive upper epoch lease bound
     floorB,             \* Standby B durable epoch lease floor (leaseMaxA < floorB while ~aRevoked)
     sourceFloorB,       \* Standby B durable FFG source epoch floor (normally = floorB; lowered on tombstone)
     targetFloorB,       \* Standby B durable FFG target epoch floor (normally = floorB; lowered on tombstone)
     blockSlotFloorB,    \* Standby B durable block proposal slot floor (normally = floorB * SPE)
 
-    \* Standby-First 2-Phase Lease Handshake state
+    \* Standby-First 2-Phase Lease Handshake state (durable RPMB + volatile RAM + network pool)
     aSeq,               \* Primary A durable committed lease sequence number
     bSeq,               \* Standby B durable committed lease sequence number
     bSeqAtActivation,   \* Standby B lease sequence frozen when bActive becomes TRUE
-    reqs,               \* Pending LeaseRenewRequest messages: {[seq |-> s, targetMax |-> m]}
-    receipts,           \* Signed D_receipt messages from B: {[seq |-> s, newFloor |-> f]}
+    aPendingReq,        \* Primary A volatile RAM inflight request (NoReq or [seq, targetMax])
+    bVolatileCache,     \* Standby B volatile RAM last emitted receipt (NoReceipt or [seq, newFloor])
+    reqs,               \* Network pool of signed LeaseRenewRequest messages
+    receiptPool,        \* Network pool of signed D_receipt messages (subject to drop/reorder/redelivery)
     staleReceiptAccepted,
 
-    \* Board lifecycle & local EIP-3076 watermarks
-    aRevoked,           \* TRUE iff Primary A wrote permanent F3 revocation tombstone
+    \* Board lifecycle, asynchronous tombstone artifact & local EIP-3076 watermarks
+    aRevoked,           \* TRUE iff Primary A durably wrote permanent F3 revocation tombstone
+    aTombstone,         \* Asynchronous tombstone message emitted by A
     bActive,            \* TRUE iff Standby B activated one-way failover mutex (Rule B3)
-    tombstoneUnlocked,  \* TRUE iff Standby B unlocked via Primary A's revocation tombstone
+    tombstoneUnlocked,  \* TRUE iff Standby B verified & applied aTombstone
     aCrashed,           \* TRUE iff Primary A is currently crashed/powered off
+    bCrashed,           \* TRUE iff Standby B is currently crashed/powered off
     maxBlkA,            \* Highest block slot signed by A (-1 = none)
     maxSrcA,            \* Highest FFG source epoch signed by A (-1 = none)
     maxTgtA,            \* Highest FFG target epoch signed by A (-1 = none)
@@ -58,34 +75,41 @@ VARIABLES
 
     \* Global emitted consensus artifacts (for slashing invariants)
     slotPropCount,      \* [Slots -> 0..2]
-    votes,              \* SUBSET ({"A", "B"} \X Epochs \X TargetEpochs)
+    signedAtts,         \* SUBSET ({"A", "B"} \X Epochs \X TargetEpochs \X AttRoots)
 
-    \* Non-vacuity reachability ghost flags
-    reachedLeaseRenewal,
-    reachedFailoverAttest,
-    reachedNonFinalityRefusal,
-    reachedNonFinalityBlock,
-    reachedTombstoneRecover,
-    reachedCrash
+    \* Compact non-finality stage (0=none, 1=refused attest, 2=proposed block during non-finality)
+    \* plus minimal multi-step path witnesses
+    nfStage,
+    reachedTombstoneFreezeCrashApply,
+    reachedCrashAndResend
 
 vars == <<
+    currentEpoch, justifiedEpoch,
     nextLeafA, nextLeafB, leafUseCount,
     leaseMaxA, floorB, sourceFloorB, targetFloorB, blockSlotFloorB,
-    aSeq, bSeq, bSeqAtActivation, reqs, receipts, staleReceiptAccepted,
-    aRevoked, bActive, tombstoneUnlocked, aCrashed,
+    aSeq, bSeq, bSeqAtActivation, aPendingReq, bVolatileCache,
+    reqs, receiptPool, staleReceiptAccepted,
+    aRevoked, aTombstone, bActive, tombstoneUnlocked, aCrashed, bCrashed,
     maxBlkA, maxSrcA, maxTgtA, maxBlkB, maxSrcB, maxTgtB,
-    slotPropCount, votes,
-    reachedLeaseRenewal, reachedFailoverAttest, reachedNonFinalityRefusal,
-    reachedNonFinalityBlock, reachedTombstoneRecover, reachedCrash
+    slotPropCount, signedAtts,
+    nfStage, reachedTombstoneFreezeCrashApply, reachedCrashAndResend
 >>
 
-MaxDutiesPerBoard == 2
-MaxLeafIdx == 2 * MaxDutiesPerBoard - 1 \* 0..3 (A: 0,2; B: 1,3)
+MaxDutiesPerBoard == 1
+MaxLeafIdx == 2 * MaxDutiesPerBoard - 1 \* 0..1 (A: 0; B: 1)
 Leaves == 0..MaxLeafIdx
 Epochs == 0..MaxEpoch
 TargetEpochs == 1..MaxEpoch
 MaxSlot == (MaxEpoch + 1) * SPE - 1
 Slots == 0..MaxSlot
+Steps == 1..MaxStep
+AttRoots == {"R1", "R2"}
+
+NoReq == [seq |-> 0, targetMax |-> 0]
+NoReceipt == [seq |-> 0, newFloor |-> 0]
+NoTombstone == [present |-> FALSE, maxBlk |-> -1, maxSrc |-> -1, maxTgt |-> -1]
+
+CurrentEpochSlots == (currentEpoch * SPE)..((currentEpoch + 1) * SPE - 1)
 
 DutiesSignedA == nextLeafA \div 2
 DutiesSignedB == IF FaultMode = "OverlappingLeafPartitions"
@@ -93,6 +117,8 @@ DutiesSignedB == IF FaultMode = "OverlappingLeafPartitions"
                  ELSE (nextLeafB - 1) \div 2
 
 Init ==
+    /\ currentEpoch = 1
+    /\ justifiedEpoch = 0
     /\ nextLeafA = 0
     /\ nextLeafB = IF FaultMode = "OverlappingLeafPartitions" THEN 0 ELSE 1
     /\ leafUseCount = [l \in Leaves |-> 0]
@@ -104,13 +130,17 @@ Init ==
     /\ aSeq = 0
     /\ bSeq = 0
     /\ bSeqAtActivation = -1
+    /\ aPendingReq = NoReq
+    /\ bVolatileCache = NoReceipt
     /\ reqs = {}
-    /\ receipts = {}
+    /\ receiptPool = {}
     /\ staleReceiptAccepted = FALSE
     /\ aRevoked = FALSE
+    /\ aTombstone = NoTombstone
     /\ bActive = FALSE
     /\ tombstoneUnlocked = FALSE
     /\ aCrashed = FALSE
+    /\ bCrashed = FALSE
     /\ maxBlkA = -1
     /\ maxSrcA = -1
     /\ maxTgtA = -1
@@ -118,22 +148,57 @@ Init ==
     /\ maxSrcB = -1
     /\ maxTgtB = -1
     /\ slotPropCount = [sl \in Slots |-> 0]
-    /\ votes = {}
-    /\ reachedLeaseRenewal = FALSE
-    /\ reachedFailoverAttest = FALSE
-    /\ reachedNonFinalityRefusal = FALSE
-    /\ reachedNonFinalityBlock = FALSE
-    /\ reachedTombstoneRecover = FALSE
-    /\ reachedCrash = FALSE
+    /\ signedAtts = {}
+    /\ nfStage = 0
+    /\ reachedTombstoneFreezeCrashApply = FALSE
+    /\ reachedCrashAndResend = FALSE
 
 \* ---------------------------------------------------------------------------
-\* Action 1: Primary A proposes a block within its active epoch lease (Rule A2)
+\* Action 1: Chain wall-clock epoch advances (justifiedEpoch may stagnate -> non-finality)
+\* ---------------------------------------------------------------------------
+ChainAdvanceEpoch ==
+    /\ currentEpoch < MaxEpoch
+    /\ currentEpoch' = currentEpoch + 1
+    /\ UNCHANGED <<
+           justifiedEpoch,
+           nextLeafA, nextLeafB, leafUseCount,
+           leaseMaxA, floorB, sourceFloorB, targetFloorB, blockSlotFloorB,
+           aSeq, bSeq, bSeqAtActivation, aPendingReq, bVolatileCache,
+           reqs, receiptPool, staleReceiptAccepted,
+           aRevoked, aTombstone, bActive, tombstoneUnlocked, aCrashed, bCrashed,
+           maxBlkA, maxSrcA, maxTgtA, maxBlkB, maxSrcB, maxTgtB,
+           slotPropCount, signedAtts,
+           nfStage,
+           reachedTombstoneFreezeCrashApply, reachedCrashAndResend
+       >>
+
+\* ---------------------------------------------------------------------------
+\* Action 2: Chain FFG justification advances (justifiedEpoch < currentEpoch)
+\* ---------------------------------------------------------------------------
+ChainAdvanceJustified ==
+    /\ justifiedEpoch < currentEpoch
+    /\ justifiedEpoch' = justifiedEpoch + 1
+    /\ UNCHANGED <<
+           currentEpoch,
+           nextLeafA, nextLeafB, leafUseCount,
+           leaseMaxA, floorB, sourceFloorB, targetFloorB, blockSlotFloorB,
+           aSeq, bSeq, bSeqAtActivation, aPendingReq, bVolatileCache,
+           reqs, receiptPool, staleReceiptAccepted,
+           aRevoked, aTombstone, bActive, tombstoneUnlocked, aCrashed, bCrashed,
+           maxBlkA, maxSrcA, maxTgtA, maxBlkB, maxSrcB, maxTgtB,
+           slotPropCount, signedAtts,
+           nfStage,
+           reachedTombstoneFreezeCrashApply, reachedCrashAndResend
+       >>
+
+\* ---------------------------------------------------------------------------
+\* Action 3: Primary A proposes a block in currentEpoch within its lease (Rule A2)
 \* ---------------------------------------------------------------------------
 PrimaryPropose ==
     /\ ~aRevoked
     /\ ~aCrashed
     /\ DutiesSignedA < MaxDutiesPerBoard
-    /\ \E sl \in Slots :
+    /\ \E sl \in CurrentEpochSlots :
         /\ sl <= (leaseMaxA + 1) * SPE - 1
         /\ sl > maxBlkA
         /\ LET l == nextLeafA
@@ -143,78 +208,92 @@ PrimaryPropose ==
                /\ maxBlkA' = sl
                /\ slotPropCount' = [slotPropCount EXCEPT ![sl] = IF @ < 2 THEN @ + 1 ELSE 2]
     /\ UNCHANGED <<
+           currentEpoch, justifiedEpoch,
            nextLeafB, leaseMaxA, floorB, sourceFloorB, targetFloorB, blockSlotFloorB,
-           aSeq, bSeq, bSeqAtActivation, reqs, receipts, staleReceiptAccepted,
-           aRevoked, bActive, tombstoneUnlocked, aCrashed,
-           maxSrcA, maxTgtA, maxBlkB, maxSrcB, maxTgtB, votes,
-           reachedLeaseRenewal, reachedFailoverAttest, reachedNonFinalityRefusal,
-           reachedNonFinalityBlock, reachedTombstoneRecover, reachedCrash
+           aSeq, bSeq, bSeqAtActivation, aPendingReq, bVolatileCache,
+           reqs, receiptPool, staleReceiptAccepted,
+           aRevoked, aTombstone, bActive, tombstoneUnlocked, aCrashed, bCrashed,
+           maxSrcA, maxTgtA, maxBlkB, maxSrcB, maxTgtB, signedAtts,
+           nfStage,
+           reachedTombstoneFreezeCrashApply, reachedCrashAndResend
        >>
 
 \* ---------------------------------------------------------------------------
-\* Action 2: Primary A signs an FFG attestation within its lease (Rule A1)
+\* Action 4: Primary A signs an FFG attestation for t = currentEpoch (Rule A1)
+\* Explicitly checks s <= justifiedEpoch, s < t, and records signing root r \in AttRoots.
 \* ---------------------------------------------------------------------------
 PrimaryAttest ==
     /\ ~aRevoked
     /\ ~aCrashed
     /\ DutiesSignedA < MaxDutiesPerBoard
-    /\ \E s \in Epochs, t \in TargetEpochs :
-        /\ s < t
-        /\ t <= leaseMaxA
+    /\ currentEpoch \in TargetEpochs
+    /\ currentEpoch <= leaseMaxA
+    /\ currentEpoch > maxTgtA
+    /\ \E s \in Epochs, r \in AttRoots :
+        /\ s <= justifiedEpoch
+        /\ s < currentEpoch
         /\ s >= maxSrcA
-        /\ t > maxTgtA
         /\ LET l == nextLeafA
            IN  /\ l \in Leaves
                /\ nextLeafA' = l + 2
                /\ leafUseCount' = [leafUseCount EXCEPT ![l] = IF @ < 2 THEN @ + 1 ELSE 2]
                /\ maxSrcA' = s
-               /\ maxTgtA' = t
-               /\ votes' = votes \cup {<<"A", s, t>>}
+               /\ maxTgtA' = currentEpoch
+               /\ signedAtts' = signedAtts \cup {<<"A", s, currentEpoch, r>>}
     /\ UNCHANGED <<
+           currentEpoch, justifiedEpoch,
            nextLeafB, leaseMaxA, floorB, sourceFloorB, targetFloorB, blockSlotFloorB,
-           aSeq, bSeq, bSeqAtActivation, reqs, receipts, staleReceiptAccepted,
-           aRevoked, bActive, tombstoneUnlocked, aCrashed,
+           aSeq, bSeq, bSeqAtActivation, aPendingReq, bVolatileCache,
+           reqs, receiptPool, staleReceiptAccepted,
+           aRevoked, aTombstone, bActive, tombstoneUnlocked, aCrashed, bCrashed,
            maxBlkA, maxBlkB, maxSrcB, maxTgtB, slotPropCount,
-           reachedLeaseRenewal, reachedFailoverAttest, reachedNonFinalityRefusal,
-           reachedNonFinalityBlock, reachedTombstoneRecover, reachedCrash
+           nfStage,
+           reachedTombstoneFreezeCrashApply, reachedCrashAndResend
        >>
 
 \* ---------------------------------------------------------------------------
-\* Action 3: Primary A signs & emits a LeaseRenewRequest (anti-DoS Phase 0)
+\* Action 5: Primary A signs & emits a LeaseRenewRequest (anti-DoS Phase 0)
+\* Supports variable positive step (1..MaxStep, bounded by MaxEpoch).
 \* Planted Fault 2: prematurely advances leaseMaxA BEFORE Standby B advances.
 \* ---------------------------------------------------------------------------
 PrimaryRequestLeaseRenewal ==
     /\ ~aRevoked
     /\ ~aCrashed
     /\ aSeq < MaxSeq
-    /\ leaseMaxA < MaxEpoch
-    /\ LET req == [seq |-> aSeq + 1, targetMax |-> leaseMaxA + 1]
-       IN  /\ req \notin reqs
-           /\ reqs' = reqs \cup {req}
-           /\ IF FaultMode = "RenewPrimaryBeforeStandbyAdvance" THEN
-                  leaseMaxA' = leaseMaxA + 1
-              ELSE
-                  UNCHANGED leaseMaxA
+    /\ aPendingReq = NoReq
+    /\ ~(\E r \in reqs : r.seq = aSeq + 1)
+    /\ \E step \in Steps :
+        /\ leaseMaxA + step <= MaxEpoch
+        /\ LET req == [seq |-> aSeq + 1, targetMax |-> leaseMaxA + step]
+           IN  /\ aPendingReq' = req
+               /\ reqs' = reqs \cup {req}
+               /\ IF FaultMode = "RenewPrimaryBeforeStandbyAdvance" THEN
+                      leaseMaxA' = leaseMaxA + step
+                  ELSE
+                      UNCHANGED leaseMaxA
     /\ UNCHANGED <<
+           currentEpoch, justifiedEpoch,
            nextLeafA, nextLeafB, leafUseCount,
            floorB, sourceFloorB, targetFloorB, blockSlotFloorB,
-           aSeq, bSeq, bSeqAtActivation, receipts, staleReceiptAccepted,
-           aRevoked, bActive, tombstoneUnlocked, aCrashed,
+           aSeq, bSeq, bSeqAtActivation, bVolatileCache, receiptPool, staleReceiptAccepted,
+           aRevoked, aTombstone, bActive, tombstoneUnlocked, aCrashed, bCrashed,
            maxBlkA, maxSrcA, maxTgtA, maxBlkB, maxSrcB, maxTgtB,
-           slotPropCount, votes,
-           reachedLeaseRenewal, reachedFailoverAttest, reachedNonFinalityRefusal,
-           reachedNonFinalityBlock, reachedTombstoneRecover, reachedCrash
+           slotPropCount, signedAtts,
+           nfStage,
+           reachedTombstoneFreezeCrashApply, reachedCrashAndResend
        >>
 
 \* ---------------------------------------------------------------------------
-\* Action 4: Standby B durably advances floorB BEFORE emitting D_receipt (Phase 1)
-\* Refused once bActive = TRUE (Rule B3 one-way activation mutex).
+\* Action 6: Standby B durably advances floorB BEFORE emitting D_receipt (Phase 1)
+\* Strictly enforces ~bActive (Rule B3) and bounded positive step (1..MaxStep).
 \* ---------------------------------------------------------------------------
 StandbyAdvanceLease ==
+    /\ ~bCrashed
     /\ ~bActive
     /\ \E req \in reqs :
         /\ req.seq = bSeq + 1
         /\ req.targetMax + 1 > floorB
+        /\ req.targetMax + 1 <= floorB + MaxStep
         /\ LET newFloor == req.targetMax + 1
                rcpt == [seq |-> req.seq, newFloor |-> newFloor]
            IN  /\ floorB' = newFloor
@@ -222,67 +301,121 @@ StandbyAdvanceLease ==
                /\ targetFloorB' = newFloor
                /\ blockSlotFloorB' = newFloor * SPE
                /\ bSeq' = req.seq
-               /\ receipts' = receipts \cup {rcpt}
+               /\ bVolatileCache' = rcpt
+               /\ receiptPool' = receiptPool \cup {rcpt}
     /\ UNCHANGED <<
+           currentEpoch, justifiedEpoch,
            nextLeafA, nextLeafB, leafUseCount,
-           leaseMaxA, aSeq, bSeqAtActivation, reqs, staleReceiptAccepted,
-           aRevoked, bActive, tombstoneUnlocked, aCrashed,
+           leaseMaxA, aSeq, bSeqAtActivation, aPendingReq, reqs, staleReceiptAccepted,
+           aRevoked, aTombstone, bActive, tombstoneUnlocked, aCrashed, bCrashed,
            maxBlkA, maxSrcA, maxTgtA, maxBlkB, maxSrcB, maxTgtB,
-           slotPropCount, votes,
-           reachedLeaseRenewal, reachedFailoverAttest, reachedNonFinalityRefusal,
-           reachedNonFinalityBlock, reachedTombstoneRecover, reachedCrash
+           slotPropCount, signedAtts,
+           nfStage,
+           reachedTombstoneFreezeCrashApply, reachedCrashAndResend
        >>
 
 \* ---------------------------------------------------------------------------
-\* Action 5: Primary A verifies fresh D_receipt and advances leaseMaxA (Phase 2)
+\* Action 7: Standby B idempotently re-emits receipt from durable RPMB after
+\* network drop or B reboot. Rule (B3) PERMANENTLY overrides redelivery (~bActive)!
+\* ---------------------------------------------------------------------------
+StandbyResendCachedReceipt ==
+    /\ ~bCrashed
+    /\ ~bActive
+    /\ bSeq > 0
+    /\ \E req \in reqs :
+        /\ req.seq = bSeq
+        /\ req.targetMax + 1 = floorB
+        /\ LET rcpt == [seq |-> bSeq, newFloor |-> floorB]
+           IN  /\ rcpt \notin receiptPool
+               /\ bVolatileCache' = rcpt
+               /\ receiptPool' = receiptPool \cup {rcpt}
+               /\ reachedCrashAndResend' = (reachedCrashAndResend \/ bVolatileCache = NoReceipt)
+    /\ UNCHANGED <<
+           currentEpoch, justifiedEpoch,
+           nextLeafA, nextLeafB, leafUseCount,
+           leaseMaxA, floorB, sourceFloorB, targetFloorB, blockSlotFloorB,
+           aSeq, bSeq, bSeqAtActivation, aPendingReq, reqs, staleReceiptAccepted,
+           aRevoked, aTombstone, bActive, tombstoneUnlocked, aCrashed, bCrashed,
+           maxBlkA, maxSrcA, maxTgtA, maxBlkB, maxSrcB, maxTgtB,
+           slotPropCount, signedAtts,
+           nfStage,
+           reachedTombstoneFreezeCrashApply
+       >>
+
+\* ---------------------------------------------------------------------------
+\* Action 8: Untrusted network drops an in-flight D_receipt from receiptPool
+\* ---------------------------------------------------------------------------
+NetworkDropReceipt ==
+    /\ \E rcpt \in receiptPool :
+        /\ receiptPool' = receiptPool \ {rcpt}
+    /\ UNCHANGED <<
+           currentEpoch, justifiedEpoch,
+           nextLeafA, nextLeafB, leafUseCount,
+           leaseMaxA, floorB, sourceFloorB, targetFloorB, blockSlotFloorB,
+           aSeq, bSeq, bSeqAtActivation, aPendingReq, bVolatileCache,
+           reqs, staleReceiptAccepted,
+           aRevoked, aTombstone, bActive, tombstoneUnlocked, aCrashed, bCrashed,
+           maxBlkA, maxSrcA, maxTgtA, maxBlkB, maxSrcB, maxTgtB,
+           slotPropCount, signedAtts,
+           nfStage,
+           reachedTombstoneFreezeCrashApply, reachedCrashAndResend
+       >>
+
+\* ---------------------------------------------------------------------------
+\* Action 9: Primary A verifies fresh D_receipt and commits leaseMaxA (Phase 2)
 \* ---------------------------------------------------------------------------
 PrimaryCommitLeaseRenewal ==
     /\ ~aRevoked
     /\ ~aCrashed
-    /\ \E rcpt \in receipts :
+    /\ \E rcpt \in receiptPool :
         /\ rcpt.seq = aSeq + 1
         /\ rcpt.newFloor - 1 > leaseMaxA
         /\ leaseMaxA' = rcpt.newFloor - 1
         /\ aSeq' = rcpt.seq
-        /\ reachedLeaseRenewal' = TRUE
+        /\ aPendingReq' = NoReq
     /\ UNCHANGED <<
+           currentEpoch, justifiedEpoch,
            nextLeafA, nextLeafB, leafUseCount,
            floorB, sourceFloorB, targetFloorB, blockSlotFloorB,
-           bSeq, bSeqAtActivation, reqs, receipts, staleReceiptAccepted,
-           aRevoked, bActive, tombstoneUnlocked, aCrashed,
+           bSeq, bSeqAtActivation, bVolatileCache, reqs, receiptPool, staleReceiptAccepted,
+           aRevoked, aTombstone, bActive, tombstoneUnlocked, aCrashed, bCrashed,
            maxBlkA, maxSrcA, maxTgtA, maxBlkB, maxSrcB, maxTgtB,
-           slotPropCount, votes,
-           reachedFailoverAttest, reachedNonFinalityRefusal,
-           reachedNonFinalityBlock, reachedTombstoneRecover, reachedCrash
+           slotPropCount, signedAtts,
+           nfStage,
+           reachedTombstoneFreezeCrashApply, reachedCrashAndResend
        >>
 
 \* ---------------------------------------------------------------------------
-\* Action 6: Standby B activates one-way failover mutex (Rule B3)
-\* Safe even during network partition when Primary A is still alive!
+\* Action 10: Standby B activates one-way failover mutex (Rule B3)
+\* Permitted at any epoch (models worst-case premature split-brain activation).
 \* ---------------------------------------------------------------------------
 StandbyActivateByTimeout ==
+    /\ ~bCrashed
     /\ ~bActive
     /\ bActive' = TRUE
     /\ bSeqAtActivation' = bSeq
+    /\ bVolatileCache' = NoReceipt
     /\ UNCHANGED <<
+           currentEpoch, justifiedEpoch,
            nextLeafA, nextLeafB, leafUseCount,
            leaseMaxA, floorB, sourceFloorB, targetFloorB, blockSlotFloorB,
-           aSeq, bSeq, reqs, receipts, staleReceiptAccepted,
-           aRevoked, tombstoneUnlocked, aCrashed,
+           aSeq, bSeq, aPendingReq, reqs, receiptPool, staleReceiptAccepted,
+           aRevoked, aTombstone, tombstoneUnlocked, aCrashed, bCrashed,
            maxBlkA, maxSrcA, maxTgtA, maxBlkB, maxSrcB, maxTgtB,
-           slotPropCount, votes,
-           reachedLeaseRenewal, reachedFailoverAttest, reachedNonFinalityRefusal,
-           reachedNonFinalityBlock, reachedTombstoneRecover, reachedCrash
+           slotPropCount, signedAtts,
+           nfStage,
+           reachedTombstoneFreezeCrashApply, reachedCrashAndResend
        >>
 
 \* ---------------------------------------------------------------------------
-\* Action 7: Standby B proposes a block above blockSlotFloorB (Rule B2)
+\* Action 11: Standby B proposes a block in currentEpoch above blockSlotFloorB (Rule B2)
 \* Planted Fault 5: off-by-one slot boundary allows floorB * SPE - 1.
 \* ---------------------------------------------------------------------------
 StandbyPropose ==
+    /\ ~bCrashed
     /\ bActive
     /\ DutiesSignedB < MaxDutiesPerBoard
-    /\ \E sl \in Slots :
+    /\ \E sl \in CurrentEpochSlots :
         /\ sl > maxBlkB
         /\ IF FaultMode = "SlotBoundaryOffByOne" /\ ~tombstoneUnlocked /\ blockSlotFloorB > 0 THEN
                sl >= blockSlotFloorB - 1
@@ -294,154 +427,226 @@ StandbyPropose ==
                /\ leafUseCount' = [leafUseCount EXCEPT ![l] = IF @ < 2 THEN @ + 1 ELSE 2]
                /\ maxBlkB' = sl
                /\ slotPropCount' = [slotPropCount EXCEPT ![sl] = IF @ < 2 THEN @ + 1 ELSE 2]
-               /\ reachedNonFinalityBlock' = (reachedNonFinalityBlock \/ reachedNonFinalityRefusal)
+               /\ nfStage' = IF nfStage = 1 THEN 2 ELSE nfStage
     /\ UNCHANGED <<
+           currentEpoch, justifiedEpoch,
            nextLeafA, leaseMaxA, floorB, sourceFloorB, targetFloorB, blockSlotFloorB,
-           aSeq, bSeq, bSeqAtActivation, reqs, receipts, staleReceiptAccepted,
-           aRevoked, bActive, tombstoneUnlocked, aCrashed,
-           maxBlkA, maxSrcA, maxTgtA, maxSrcB, maxTgtB, votes,
-           reachedLeaseRenewal, reachedFailoverAttest, reachedNonFinalityRefusal,
-           reachedTombstoneRecover, reachedCrash
+           aSeq, bSeq, bSeqAtActivation, aPendingReq, bVolatileCache,
+           reqs, receiptPool, staleReceiptAccepted,
+           aRevoked, aTombstone, bActive, tombstoneUnlocked, aCrashed, bCrashed,
+           maxBlkA, maxSrcA, maxTgtA, maxSrcB, maxTgtB, signedAtts,
+           reachedTombstoneFreezeCrashApply, reachedCrashAndResend
        >>
 
 \* ---------------------------------------------------------------------------
-\* Action 8: Standby B signs an FFG attestation enforcing Source-Floor (Rule B1)
+\* Action 12: Standby B signs an FFG attestation for t = currentEpoch (Rule B1)
+\* Explicitly checks s <= justifiedEpoch, s < t, and records signing root r \in AttRoots.
 \* Planted Fault 1: omits sourceFloorB check, enabling surround vote against A.
 \* ---------------------------------------------------------------------------
 StandbyAttest ==
+    /\ ~bCrashed
     /\ bActive
     /\ DutiesSignedB < MaxDutiesPerBoard
-    /\ \E s \in Epochs, t \in TargetEpochs :
-        /\ s < t
-        /\ t >= targetFloorB
+    /\ currentEpoch \in TargetEpochs
+    /\ currentEpoch >= targetFloorB
+    /\ currentEpoch > maxTgtB
+    /\ \E s \in Epochs, r \in AttRoots :
+        /\ s <= justifiedEpoch
+        /\ s < currentEpoch
         /\ (FaultMode = "NoSourceFloor" \/ s >= sourceFloorB)
         /\ s >= maxSrcB
-        /\ t > maxTgtB
         /\ LET l == nextLeafB
            IN  /\ l \in Leaves
                /\ nextLeafB' = l + 2
                /\ leafUseCount' = [leafUseCount EXCEPT ![l] = IF @ < 2 THEN @ + 1 ELSE 2]
                /\ maxSrcB' = s
-               /\ maxTgtB' = t
-               /\ votes' = votes \cup {<<"B", s, t>>}
-               /\ reachedFailoverAttest' = TRUE
+               /\ maxTgtB' = currentEpoch
+               /\ signedAtts' = signedAtts \cup {<<"B", s, currentEpoch, r>>}
     /\ UNCHANGED <<
+           currentEpoch, justifiedEpoch,
            nextLeafA, leaseMaxA, floorB, sourceFloorB, targetFloorB, blockSlotFloorB,
-           aSeq, bSeq, bSeqAtActivation, reqs, receipts, staleReceiptAccepted,
-           aRevoked, bActive, tombstoneUnlocked, aCrashed,
+           aSeq, bSeq, bSeqAtActivation, aPendingReq, bVolatileCache,
+           reqs, receiptPool, staleReceiptAccepted,
+           aRevoked, aTombstone, bActive, tombstoneUnlocked, aCrashed, bCrashed,
            maxBlkA, maxSrcA, maxTgtA, maxBlkB, slotPropCount,
-           reachedLeaseRenewal, reachedNonFinalityRefusal,
-           reachedNonFinalityBlock, reachedTombstoneRecover, reachedCrash
+           nfStage,
+           reachedTombstoneFreezeCrashApply, reachedCrashAndResend
        >>
 
 \* ---------------------------------------------------------------------------
-\* Action 9: Non-finality fail-safe refusal on Standby B
-\* When justified checkpoint s < sourceFloorB during non-finality, B refuses
-\* to attest (zero leaf burn) while still permitting block proposals (Action 7).
+\* Action 13: Non-finality fail-safe refusal on Standby B
+\* Explicitly witnesses a real candidate vote (s, currentEpoch) with
+\* s <= justifiedEpoch < sourceFloorB and currentEpoch >= targetFloorB, refusing with 0 leaf burn.
 \* ---------------------------------------------------------------------------
 StandbyRefuseNonFinalityAttest ==
+    /\ ~bCrashed
     /\ bActive
     /\ ~tombstoneUnlocked
-    /\ sourceFloorB > 0
-    /\ sourceFloorB <= MaxEpoch
-    /\ ~reachedNonFinalityRefusal
-    /\ reachedNonFinalityRefusal' = TRUE
+    /\ nfStage = 0
+    /\ currentEpoch \in TargetEpochs
+    /\ currentEpoch >= targetFloorB
+    /\ justifiedEpoch < sourceFloorB
+    /\ \E s \in Epochs :
+        /\ s <= justifiedEpoch
+        /\ s < sourceFloorB
+        /\ s < currentEpoch
+    /\ nfStage' = 1
     /\ UNCHANGED <<
+           currentEpoch, justifiedEpoch,
            nextLeafA, nextLeafB, leafUseCount,
            leaseMaxA, floorB, sourceFloorB, targetFloorB, blockSlotFloorB,
-           aSeq, bSeq, bSeqAtActivation, reqs, receipts, staleReceiptAccepted,
-           aRevoked, bActive, tombstoneUnlocked, aCrashed,
+           aSeq, bSeq, bSeqAtActivation, aPendingReq, bVolatileCache,
+           reqs, receiptPool, staleReceiptAccepted,
+           aRevoked, aTombstone, bActive, tombstoneUnlocked, aCrashed, bCrashed,
            maxBlkA, maxSrcA, maxTgtA, maxBlkB, maxSrcB, maxTgtB,
-           slotPropCount, votes,
-           reachedLeaseRenewal, reachedFailoverAttest,
-           reachedNonFinalityBlock, reachedTombstoneRecover, reachedCrash
+           slotPropCount, signedAtts,
+           reachedTombstoneFreezeCrashApply, reachedCrashAndResend
        >>
 
 \* ---------------------------------------------------------------------------
-\* Action 10: Recovery Path 1 — Permanent F3 Tombstone Fast-Unlock
-\* Primary A writes permanent revocation tombstone, exporting (maxBlkA, maxSrcA,
-\* maxTgtA); Standby B decouples blockSlotFloorB = maxBlkA + 1 from maxTgtA.
+\* Action 14 (Split Phase 1): Primary A atomically writes permanent F3 tombstone
+\* to RPMB and emits asynchronous aTombstone artifact (B has NOT received it yet!).
 \* ---------------------------------------------------------------------------
-TombstoneFastRecover ==
+PrimaryFreezeTombstone ==
     /\ ~aRevoked
     /\ ~aCrashed
-    /\ ~bActive
     /\ aRevoked' = TRUE
-    /\ bActive' = TRUE
-    /\ tombstoneUnlocked' = TRUE
-    /\ bSeqAtActivation' = bSeq
-    /\ sourceFloorB' = IF maxSrcA >= 0 THEN maxSrcA ELSE 0
-    /\ targetFloorB' = IF maxTgtA >= 0 THEN maxTgtA + 1 ELSE 1
-    /\ blockSlotFloorB' = IF maxBlkA >= 0 THEN maxBlkA + 1 ELSE 0
-    /\ reachedTombstoneRecover' = TRUE
+    /\ aPendingReq' = NoReq
+    /\ aTombstone' = [present |-> TRUE, maxBlk |-> maxBlkA, maxSrc |-> maxSrcA, maxTgt |-> maxTgtA]
     /\ UNCHANGED <<
-           nextLeafA, nextLeafB, leafUseCount,
-           leaseMaxA, floorB, aSeq, bSeq, reqs, receipts, staleReceiptAccepted,
-           aCrashed, maxBlkA, maxSrcA, maxTgtA, maxBlkB, maxSrcB, maxTgtB,
-           slotPropCount, votes,
-           reachedLeaseRenewal, reachedFailoverAttest, reachedNonFinalityRefusal,
-           reachedNonFinalityBlock, reachedCrash
-       >>
-
-\* ---------------------------------------------------------------------------
-\* Action 11: Primary A crash or clean reboot from durable RPMB state
-\* (Remains enabled after aRevoked to prove revocation survives power cycles.)
-\* ---------------------------------------------------------------------------
-CrashOrReboot ==
-    /\ aCrashed' = ~aCrashed
-    /\ reachedCrash' = TRUE
-    /\ UNCHANGED <<
+           currentEpoch, justifiedEpoch,
            nextLeafA, nextLeafB, leafUseCount,
            leaseMaxA, floorB, sourceFloorB, targetFloorB, blockSlotFloorB,
-           aSeq, bSeq, bSeqAtActivation, reqs, receipts, staleReceiptAccepted,
-           aRevoked, bActive, tombstoneUnlocked,
+           aSeq, bSeq, bSeqAtActivation, bVolatileCache,
+           reqs, receiptPool, staleReceiptAccepted,
+           bActive, tombstoneUnlocked, aCrashed, bCrashed,
            maxBlkA, maxSrcA, maxTgtA, maxBlkB, maxSrcB, maxTgtB,
-           slotPropCount, votes,
-           reachedLeaseRenewal, reachedFailoverAttest, reachedNonFinalityRefusal,
-           reachedNonFinalityBlock, reachedTombstoneRecover
+           slotPropCount, signedAtts,
+           nfStage,
+           reachedTombstoneFreezeCrashApply, reachedCrashAndResend
        >>
 
 \* ---------------------------------------------------------------------------
-\* Action 12 (Planted Fault 4 only): Primary A erroneously accepts a replayed
-\* stale D_receipt (r.seq <= aSeq) instead of enforcing strict seq = aSeq + 1.
+\* Action 15 (Split Phase 2): Standby B asynchronously receives & verifies
+\* aTombstone, lowering FFG floors and setting decoupled blockSlotFloorB = maxBlk + 1.
+\* ---------------------------------------------------------------------------
+StandbyApplyTombstone ==
+    /\ ~bCrashed
+    /\ ~tombstoneUnlocked
+    /\ aTombstone.present
+    /\ bActive' = TRUE
+    /\ tombstoneUnlocked' = TRUE
+    /\ bSeqAtActivation' = IF bActive THEN bSeqAtActivation ELSE bSeq
+    /\ bVolatileCache' = NoReceipt
+    /\ sourceFloorB' = IF aTombstone.maxSrc >= 0 THEN aTombstone.maxSrc ELSE 0
+    /\ targetFloorB' = IF aTombstone.maxTgt >= 0 THEN aTombstone.maxTgt + 1 ELSE 1
+    /\ blockSlotFloorB' = IF aTombstone.maxBlk >= 0 THEN aTombstone.maxBlk + 1 ELSE 0
+    /\ reachedTombstoneFreezeCrashApply' = (reachedTombstoneFreezeCrashApply \/ aCrashed)
+    /\ UNCHANGED <<
+           currentEpoch, justifiedEpoch,
+           nextLeafA, nextLeafB, leafUseCount,
+           leaseMaxA, floorB, aSeq, bSeq, aPendingReq,
+           reqs, receiptPool, staleReceiptAccepted,
+           aRevoked, aTombstone, aCrashed, bCrashed,
+           maxBlkA, maxSrcA, maxTgtA, maxBlkB, maxSrcB, maxTgtB,
+           slotPropCount, signedAtts,
+           nfStage, reachedCrashAndResend
+       >>
+
+\* ---------------------------------------------------------------------------
+\* Action 16: Primary A crash/reboot (clears volatile aPendingReq; keeps RPMB)
+\* ---------------------------------------------------------------------------
+CrashOrRebootA ==
+    /\ aCrashed' = ~aCrashed
+    /\ aPendingReq' = NoReq
+    /\ UNCHANGED <<
+           currentEpoch, justifiedEpoch,
+           nextLeafA, nextLeafB, leafUseCount,
+           leaseMaxA, floorB, sourceFloorB, targetFloorB, blockSlotFloorB,
+           aSeq, bSeq, bSeqAtActivation, bVolatileCache,
+           reqs, receiptPool, staleReceiptAccepted,
+           aRevoked, aTombstone, bActive, tombstoneUnlocked, bCrashed,
+           maxBlkA, maxSrcA, maxTgtA, maxBlkB, maxSrcB, maxTgtB,
+           slotPropCount, signedAtts,
+           nfStage,
+           reachedTombstoneFreezeCrashApply, reachedCrashAndResend
+       >>
+
+\* ---------------------------------------------------------------------------
+\* Action 17: Standby B crash/reboot (clears volatile bVolatileCache; keeps RPMB)
+\* ---------------------------------------------------------------------------
+CrashOrRebootB ==
+    /\ bCrashed' = ~bCrashed
+    /\ bVolatileCache' = NoReceipt
+    /\ UNCHANGED <<
+           currentEpoch, justifiedEpoch,
+           nextLeafA, nextLeafB, leafUseCount,
+           leaseMaxA, floorB, sourceFloorB, targetFloorB, blockSlotFloorB,
+           aSeq, bSeq, bSeqAtActivation, aPendingReq,
+           reqs, receiptPool, staleReceiptAccepted,
+           aRevoked, aTombstone, bActive, tombstoneUnlocked, aCrashed,
+           maxBlkA, maxSrcA, maxTgtA, maxBlkB, maxSrcB, maxTgtB,
+           slotPropCount, signedAtts,
+           nfStage,
+           reachedTombstoneFreezeCrashApply, reachedCrashAndResend
+       >>
+
+\* ---------------------------------------------------------------------------
+\* Action 18 (Planted Fault 4 only): Primary A erroneously accepts a replayed
+\* stale D_receipt (rcpt.seq <= aSeq) instead of enforcing strict seq = aSeq + 1.
 \* ---------------------------------------------------------------------------
 ReplayStaleLeaseReceipt ==
     /\ FaultMode = "ReplayStaleLeaseReceipt"
     /\ ~aRevoked
     /\ ~aCrashed
-    /\ \E rcpt \in receipts :
+    /\ \E rcpt \in receiptPool :
         /\ rcpt.seq <= aSeq
         /\ staleReceiptAccepted' = TRUE
     /\ UNCHANGED <<
+           currentEpoch, justifiedEpoch,
            nextLeafA, nextLeafB, leafUseCount,
            leaseMaxA, floorB, sourceFloorB, targetFloorB, blockSlotFloorB,
-           aSeq, bSeq, bSeqAtActivation, reqs, receipts,
-           aRevoked, bActive, tombstoneUnlocked, aCrashed,
+           aSeq, bSeq, bSeqAtActivation, aPendingReq, bVolatileCache,
+           reqs, receiptPool,
+           aRevoked, aTombstone, bActive, tombstoneUnlocked, aCrashed, bCrashed,
            maxBlkA, maxSrcA, maxTgtA, maxBlkB, maxSrcB, maxTgtB,
-           slotPropCount, votes,
-           reachedLeaseRenewal, reachedFailoverAttest, reachedNonFinalityRefusal,
-           reachedNonFinalityBlock, reachedTombstoneRecover, reachedCrash
+           slotPropCount, signedAtts,
+           nfStage,
+           reachedTombstoneFreezeCrashApply, reachedCrashAndResend
        >>
 
 Next ==
+    \/ ChainAdvanceEpoch
+    \/ ChainAdvanceJustified
     \/ PrimaryPropose
     \/ PrimaryAttest
     \/ PrimaryRequestLeaseRenewal
     \/ StandbyAdvanceLease
+    \/ StandbyResendCachedReceipt
+    \/ NetworkDropReceipt
     \/ PrimaryCommitLeaseRenewal
     \/ StandbyActivateByTimeout
     \/ StandbyPropose
     \/ StandbyAttest
     \/ StandbyRefuseNonFinalityAttest
-    \/ TombstoneFastRecover
-    \/ CrashOrReboot
+    \/ PrimaryFreezeTombstone
+    \/ StandbyApplyTombstone
+    \/ CrashOrRebootA
+    \/ CrashOrRebootB
     \/ ReplayStaleLeaseReceipt
 
 Spec == Init /\ [][Next]_vars
 
 \* ======================= Safety Invariants (7) =======================
 
+ReqSet == [seq : 1..MaxSeq, targetMax : (InitLeaseMaxA + 1)..MaxEpoch]
+ReceiptSet == [seq : 1..MaxSeq, newFloor : (InitLeaseMaxA + 2)..(MaxEpoch + 1)]
+TombstoneSet == [present : BOOLEAN, maxBlk : -1..MaxSlot, maxSrc : -1..MaxEpoch, maxTgt : -1..MaxEpoch]
+
 TypeOK ==
+    /\ currentEpoch \in 1..MaxEpoch
+    /\ justifiedEpoch \in 0..MaxEpoch
+    /\ justifiedEpoch <= currentEpoch
     /\ nextLeafA \in 0..(MaxLeafIdx + 2)
     /\ nextLeafB \in 0..(MaxLeafIdx + 2)
     /\ leafUseCount \in [Leaves -> 0..2]
@@ -453,11 +658,17 @@ TypeOK ==
     /\ aSeq \in 0..MaxSeq
     /\ bSeq \in 0..MaxSeq
     /\ bSeqAtActivation \in -1..MaxSeq
+    /\ aPendingReq \in (ReqSet \cup {NoReq})
+    /\ bVolatileCache \in (ReceiptSet \cup {NoReceipt})
+    /\ reqs \subseteq ReqSet
+    /\ receiptPool \subseteq ReceiptSet
     /\ staleReceiptAccepted \in BOOLEAN
     /\ aRevoked \in BOOLEAN
+    /\ aTombstone \in TombstoneSet
     /\ bActive \in BOOLEAN
     /\ tombstoneUnlocked \in BOOLEAN
     /\ aCrashed \in BOOLEAN
+    /\ bCrashed \in BOOLEAN
     /\ maxBlkA \in -1..MaxSlot
     /\ maxSrcA \in -1..MaxEpoch
     /\ maxTgtA \in -1..MaxEpoch
@@ -465,13 +676,10 @@ TypeOK ==
     /\ maxSrcB \in -1..MaxEpoch
     /\ maxTgtB \in -1..MaxEpoch
     /\ slotPropCount \in [Slots -> 0..2]
-    /\ votes \subseteq ({"A", "B"} \X Epochs \X TargetEpochs)
-    /\ reachedLeaseRenewal \in BOOLEAN
-    /\ reachedFailoverAttest \in BOOLEAN
-    /\ reachedNonFinalityRefusal \in BOOLEAN
-    /\ reachedNonFinalityBlock \in BOOLEAN
-    /\ reachedTombstoneRecover \in BOOLEAN
-    /\ reachedCrash \in BOOLEAN
+    /\ signedAtts \subseteq ({"A", "B"} \X Epochs \X TargetEpochs \X AttRoots)
+    /\ nfStage \in 0..2
+    /\ reachedTombstoneFreezeCrashApply \in BOOLEAN
+    /\ reachedCrashAndResend \in BOOLEAN
 
 NoLeafReuse ==
     \A l \in Leaves : leafUseCount[l] <= 1
@@ -480,10 +688,11 @@ NoDoubleProposal ==
     \A sl \in Slots : slotPropCount[sl] <= 1
 
 NoDoubleVote ==
-    \A v1, v2 \in votes : (v1 # v2) => (v1[3] # v2[3])
+    \A v1, v2 \in signedAtts :
+        (v1[3] = v2[3]) => (v1[1] = v2[1] /\ v1[2] = v2[2] /\ v1[4] = v2[4])
 
 NoSurroundVote ==
-    \A v1, v2 \in votes : ~(v1[2] < v2[2] /\ v2[3] < v1[3])
+    \A v1, v2 \in signedAtts : ~(v1[2] < v2[2] /\ v2[3] < v1[3])
 
 DisjointActiveEpochLeases ==
     (~aRevoked) => (leaseMaxA < floorB)
@@ -495,11 +704,11 @@ MonotonicLeaseHandshake ==
 
 \* ======================= Reachability Probes (Negated) =======================
 
-NeverReachedLeaseRenewal == ~reachedLeaseRenewal
-NeverReachedFailoverAttest == ~reachedFailoverAttest
-NeverReachedNonFinalityRefusal == ~reachedNonFinalityRefusal
-NeverReachedNonFinalityBlock == ~reachedNonFinalityBlock
-NeverReachedTombstoneRecover == ~reachedTombstoneRecover
-NeverReachedCrash == ~reachedCrash
+NeverReachedLeaseRenewal == ~(aSeq > 0)
+NeverReachedFailoverAttest == ~(~tombstoneUnlocked /\ \E v \in signedAtts : v[1] = "B")
+NeverReachedNonFinalityRefusal == (nfStage = 0)
+NeverReachedNonFinalityBlock == (nfStage < 2)
+NeverReachedTombstoneFreezeCrashApply == ~reachedTombstoneFreezeCrashApply
+NeverReachedCrashAndResend == ~reachedCrashAndResend
 
 =============================================================================

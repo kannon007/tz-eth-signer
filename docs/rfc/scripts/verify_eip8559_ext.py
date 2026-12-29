@@ -2,15 +2,19 @@
 """Automated verifier for the EIP-8559 Hardware-Agnostic Handover Extension.
 
 Validates:
-  1. Draft 2020-12 JSON Schema conformance (via jsonschema when installed + built-in checks).
+  1. Draft 2020-12 JSON Schema conformance (via jsonschema when installed + built-in checks
+     enforcing identical upper/lower byte bounds even when jsonschema is absent).
   2. Layer 1 canonical used_leaf_ranges rules (strictly ascending, disjoint, non-adjacent,
      overflow-safe u32 bounds, no leading zeros, no trailing range after u32::MAX).
   3. Layer 1 duplicate-pubkey rules, missing-field fail-closed semantics, and
      source_frozen <-> handover_attestation coupling.
-  4. Layer 1 transfer_id and unified H_handover canonical SHA-256 digest computation.
-  5. Layer 2 optee-rpmb-v5 48-byte AnchorV5 revocation receipt preimage verification and
+  4. Layer 1 transfer_id and unified H_handover canonical SHA-256 digest computation
+     with constant-time hmac.compare_digest comparisons on all sensitive byte values.
+  5. External trust policy enforcement (--expected-gvr, --pinned-source-device-id,
+     --local-target-device-pk, --allow-unbound opt-in).
+  6. Layer 2 optee-rpmb-v5 48-byte AnchorV5 revocation receipt preimage verification and
      genuine RFC 8032 Ed25519 signature verification (cryptography or pure-Python fallback).
-  6. Full positive (>= 5) and adversarial negative (>= 10) vector test suite.
+  7. Full positive, adversarial negative, upper-bound, and external-policy test suite.
 
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -18,7 +22,9 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
+import hmac
 import importlib.metadata
 import json
 import pathlib
@@ -41,11 +47,19 @@ except ImportError:
     _CryptoEd25519Pub = None
 
 
+U16_MAX = 65535
 U32_MAX = 4294967295
 U64_MAX = (1 << 64) - 1
 UINT32_RE = re.compile(r"^(0|[1-9][0-9]{0,9})$")
 UINT64_RE = re.compile(r"^(0|[1-9][0-9]{0,19})$")
 HEX_EVEN_RE = re.compile(r"^0x([0-9a-fA-F]{2})+$")
+
+PUBKEY_MIN_BYTES = 32
+PUBKEY_MAX_BYTES = U16_MAX
+DEVICE_ID_MIN_BYTES = 16
+DEVICE_ID_MAX_BYTES = U16_MAX
+RECEIPT_MIN_BYTES = 1
+RECEIPT_MAX_BYTES = U16_MAX
 
 HANDOVER_DOMAIN = b"EIP-8559-HANDOVER-V1"
 TARGET_BIND_DOMAIN = b"EIP-8559-TARGET-BIND-V1"
@@ -61,7 +75,7 @@ SUPPORTED_PROFILES = {
 }
 
 # Small-order Ed25519 points (RFC 8032 / ZIP-215 torsion subgroup) rejected for device keys.
-_ED25519_SMALL_ORDER = {
+_ED25519_SMALL_ORDER = (
     bytes.fromhex("0100000000000000000000000000000000000000000000000000000000000000"),
     bytes.fromhex("ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"),
     bytes.fromhex("0000000000000000000000000000000000000000000000000000000000000000"),
@@ -70,7 +84,7 @@ _ED25519_SMALL_ORDER = {
     bytes.fromhex("26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85"),
     bytes.fromhex("c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a"),
     bytes.fromhex("c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa"),
-}
+)
 
 # --- Pure-Python RFC 8032 Ed25519 verification fallback (zero external deps) ---
 _P = 2**255 - 19
@@ -157,7 +171,7 @@ def verify_ed25519(pk: bytes, msg: bytes, sig: bytes) -> bool:
     """Strict RFC 8032 Ed25519 verification rejecting small-order keys & non-canonical S."""
     if len(pk) != 32 or len(sig) != 64:
         return False
-    if pk in _ED25519_SMALL_ORDER:
+    if any(hmac.compare_digest(pk, pt) for pt in _ED25519_SMALL_ORDER):
         return False
     if _ed_decode_point(pk) is None:
         return False
@@ -178,7 +192,7 @@ def verify_ed25519(pk: bytes, msg: bytes, sig: bytes) -> bool:
     k = int.from_bytes(hashlib.sha512(sig[:32] + pk + msg).digest(), "little") % _L
     lhs = _ed_scalarmult(_B_PT, s)
     rhs = _ed_point_add(r_pt, _ed_scalarmult(a_pt, k))
-    return _ed_encode_point(lhs) == _ed_encode_point(rhs)
+    return hmac.compare_digest(_ed_encode_point(lhs), _ed_encode_point(rhs))
 
 
 class VerificationError(Exception):
@@ -198,21 +212,32 @@ class VerificationResult:
     digests: list[str] = field(default_factory=list)
 
 
-def parse_hex(val: Any, field_name: str, exact_len: int | None = None, min_len: int = 1) -> bytes:
+def parse_hex(
+    val: Any,
+    field_name: str,
+    exact_len: int | None = None,
+    min_len: int = 1,
+    max_len: int | None = None,
+) -> bytes:
     if not isinstance(val, str) or not HEX_EVEN_RE.match(val):
         raise VerificationError("INVALID_HEX", f"{field_name} must be 0x-prefixed even-length hex")
-    raw = bytes.fromhex(val[2:])
-    if exact_len is not None and len(raw) != exact_len:
+    byte_len = (len(val) - 2) // 2
+    if exact_len is not None and byte_len != exact_len:
         raise VerificationError(
             "INVALID_HEX_LENGTH",
-            f"{field_name} expected {exact_len} bytes, got {len(raw)}",
+            f"{field_name} expected {exact_len} bytes, got {byte_len}",
         )
-    if len(raw) < min_len:
+    if byte_len < min_len:
         raise VerificationError(
             "INVALID_HEX_LENGTH",
-            f"{field_name} expected at least {min_len} bytes, got {len(raw)}",
+            f"{field_name} expected at least {min_len} bytes, got {byte_len}",
         )
-    return raw
+    if max_len is not None and byte_len > max_len:
+        raise VerificationError(
+            "INVALID_HEX_LENGTH",
+            f"{field_name} expected at most {max_len} bytes, got {byte_len}",
+        )
+    return bytes.fromhex(val[2:])
 
 
 def parse_uint32_str(val: Any, field_name: str) -> int:
@@ -395,7 +420,11 @@ def compute_optee_revocation_receipt(
 def verify_document(
     doc: Any,
     schema: dict[str, Any] | None = None,
-    expected_target_pk_hex: str | None = None,
+    *,
+    expected_gvr_hex: str | None = None,
+    pinned_source_device_id_hex: str | None = None,
+    local_target_device_pk_hex: str | None = None,
+    allow_unbound: bool = False,
 ) -> VerificationResult:
     warnings: list[str] = []
     notes: list[str] = []
@@ -414,6 +443,36 @@ def verify_document(
             )
         gvr = parse_hex(meta.get("genesis_validators_root"), "metadata.genesis_validators_root", exact_len=32)
 
+        if expected_gvr_hex is not None:
+            expected_gvr = parse_hex(expected_gvr_hex, "expected_gvr", exact_len=32)
+            if not hmac.compare_digest(gvr, expected_gvr):
+                raise VerificationError(
+                    "GVR_MISMATCH",
+                    f"document genesis_validators_root=0x{gvr.hex()[:16]}... != expected 0x{expected_gvr.hex()[:16]}...",
+                )
+            notes.append("EXTERNAL_GVR_PIN_VERIFIED")
+
+        pinned_source_device_id = (
+            parse_hex(
+                pinned_source_device_id_hex,
+                "pinned_source_device_id",
+                min_len=DEVICE_ID_MIN_BYTES,
+                max_len=DEVICE_ID_MAX_BYTES,
+            )
+            if pinned_source_device_id_hex is not None
+            else None
+        )
+        local_target_device_pk = (
+            parse_hex(
+                local_target_device_pk_hex,
+                "local_target_device_pk",
+                min_len=DEVICE_ID_MIN_BYTES,
+                max_len=DEVICE_ID_MAX_BYTES,
+            )
+            if local_target_device_pk_hex is not None
+            else None
+        )
+
         data = doc.get("data")
         if not isinstance(data, list):
             raise VerificationError("MISSING_REQUIRED_FIELD", "Missing data array")
@@ -425,7 +484,12 @@ def verify_document(
                 raise VerificationError("SCHEMA_VIOLATION", f"data[{idx}] must be an object")
             if "pubkey" not in item:
                 raise VerificationError("MISSING_REQUIRED_FIELD", f"data[{idx}] missing pubkey")
-            pk_bytes = parse_hex(item["pubkey"], f"data[{idx}].pubkey", min_len=32)
+            pk_bytes = parse_hex(
+                item["pubkey"],
+                f"data[{idx}].pubkey",
+                min_len=PUBKEY_MIN_BYTES,
+                max_len=PUBKEY_MAX_BYTES,
+            )
             frozen_flag = bool(item.get("source_frozen") is True)
             seen_pubkeys.setdefault(pk_bytes, []).append((idx, frozen_flag))
 
@@ -440,12 +504,6 @@ def verify_document(
                     f"DUPLICATE_PUBKEY_UNFROZEN_MERGE_REQUIRED:0x{pk_bytes.hex()[:16]}..."
                 )
 
-        expected_target_pk = (
-            parse_hex(expected_target_pk_hex, "expected_target_pk", min_len=16)
-            if expected_target_pk_hex is not None
-            else None
-        )
-
         # Semantic & cryptographic validation per entry (runs before generic JSON schema so specific error codes surface cleanly)
         for idx, item in enumerate(data):
             for req_key in ("pubkey", "used_leaf_ranges", "signed_blocks", "signed_attestations"):
@@ -454,7 +512,12 @@ def verify_document(
                         "MISSING_REQUIRED_FIELD", f"data[{idx}] missing required field '{req_key}'"
                     )
 
-            pubkey = parse_hex(item["pubkey"], f"data[{idx}].pubkey", min_len=32)
+            pubkey = parse_hex(
+                item["pubkey"],
+                f"data[{idx}].pubkey",
+                min_len=PUBKEY_MIN_BYTES,
+                max_len=PUBKEY_MAX_BYTES,
+            )
             ranges = validate_canonical_ranges(item["used_leaf_ranges"])
 
             if not isinstance(item["signed_blocks"], list):
@@ -536,12 +599,22 @@ def verify_document(
             source_device_id = parse_hex(
                 att.get("source_device_id"),
                 f"data[{idx}].handover_attestation.source_device_id",
-                min_len=16,
+                min_len=DEVICE_ID_MIN_BYTES,
+                max_len=DEVICE_ID_MAX_BYTES,
             )
+            if pinned_source_device_id is not None:
+                if not hmac.compare_digest(source_device_id, pinned_source_device_id):
+                    raise VerificationError(
+                        "SOURCE_DEVICE_MISMATCH",
+                        f"source_device_id=0x{source_device_id.hex()[:16]}... != pinned 0x{pinned_source_device_id.hex()[:16]}...",
+                    )
+                notes.append("EXTERNAL_SOURCE_DEVICE_PIN_VERIFIED")
+
             revocation_receipt = parse_hex(
                 att.get("revocation_receipt"),
                 f"data[{idx}].handover_attestation.revocation_receipt",
-                min_len=1,
+                min_len=RECEIPT_MIN_BYTES,
+                max_len=RECEIPT_MAX_BYTES,
             )
 
             transfer_id: bytes | None = None
@@ -549,26 +622,38 @@ def verify_document(
                 tb = att["target_binding"]
                 if not isinstance(tb, dict):
                     raise VerificationError("SCHEMA_VIOLATION", "target_binding must be an object")
-                target_pk = parse_hex(tb.get("target_device_pk"), "target_binding.target_device_pk", min_len=16)
+                target_pk = parse_hex(
+                    tb.get("target_device_pk"),
+                    "target_binding.target_device_pk",
+                    min_len=DEVICE_ID_MIN_BYTES,
+                    max_len=DEVICE_ID_MAX_BYTES,
+                )
                 target_nonce = parse_hex(tb.get("target_nonce"), "target_binding.target_nonce", exact_len=32)
                 claimed_tid = parse_hex(tb.get("transfer_id"), "target_binding.transfer_id", exact_len=32)
-                if target_nonce == b"\x00" * 32:
+                if hmac.compare_digest(target_nonce, b"\x00" * 32):
                     raise VerificationError("ZERO_TARGET_NONCE", "target_binding.target_nonce must be non-zero")
-                if target_pk == source_device_id:
+                if hmac.compare_digest(target_pk, source_device_id):
                     raise VerificationError("SELF_TARGET_BINDING", "target_device_pk must differ from source_device_id")
                 expected_tid = compute_transfer_id(target_pk, target_nonce)
-                if claimed_tid != expected_tid:
+                if not hmac.compare_digest(claimed_tid, expected_tid):
                     raise VerificationError(
                         "TRANSFER_ID_MISMATCH",
                         f"claimed transfer_id=0x{claimed_tid.hex()} != computed 0x{expected_tid.hex()}",
                     )
-                if expected_target_pk is not None and target_pk != expected_target_pk:
-                    raise VerificationError(
-                        "TARGET_DEVICE_MISMATCH",
-                        f"bundle bound to 0x{target_pk.hex()[:16]}..., expected local target 0x{expected_target_pk.hex()[:16]}...",
-                    )
+                if local_target_device_pk is not None:
+                    if not hmac.compare_digest(target_pk, local_target_device_pk):
+                        raise VerificationError(
+                            "TARGET_DEVICE_MISMATCH",
+                            f"bundle bound to 0x{target_pk.hex()[:16]}..., expected local target 0x{local_target_device_pk.hex()[:16]}...",
+                        )
+                    notes.append("EXTERNAL_LOCAL_TARGET_PK_VERIFIED")
                 transfer_id = claimed_tid
             else:
+                if not allow_unbound:
+                    raise VerificationError(
+                        "UNBOUND_NOT_ALLOWED",
+                        "target_binding is absent and explicit --allow-unbound opt-in was not enabled",
+                    )
                 warnings.append("UNBOUND_HANDOVER_WARNING")
 
             h_handover = compute_h_handover(
@@ -604,12 +689,12 @@ def verify_document(
                         "SIGNATURE_INVALID",
                         f"Ed25519 signature failed strict verification over computed H_handover=0x{h_handover.hex()[:16]}...",
                     )
-                if ev_digest != h_handover:
+                if not hmac.compare_digest(ev_digest, h_handover):
                     raise VerificationError("HANDOVER_DIGEST_MISMATCH", "evidence.handover_digest != computed H_handover")
                 expected_receipt = compute_optee_revocation_receipt(
                     source_init_id, source_anchor_gen, source_manifest_hash, transfer_id
                 )
-                if revocation_receipt != expected_receipt:
+                if not hmac.compare_digest(revocation_receipt, expected_receipt):
                     raise VerificationError(
                         "REVOCATION_RECEIPT_MISMATCH",
                         f"AnchorV5 receipt mismatch: got 0x{revocation_receipt.hex()[:24]}..., expected 0x{expected_receipt.hex()[:24]}...",
@@ -617,7 +702,7 @@ def verify_document(
                 notes.append("OPTEE_RPMB_V5_ED25519_AND_ANCHOR_VERIFIED")
             else:
                 ev_digest = parse_hex(ev.get("handover_digest"), "evidence.handover_digest", exact_len=32)
-                if ev_digest != h_handover:
+                if not hmac.compare_digest(ev_digest, h_handover):
                     raise VerificationError(
                         "HANDOVER_DIGEST_MISMATCH",
                         f"{profile} evidence.handover_digest != computed H_handover",
@@ -639,6 +724,130 @@ def verify_document(
         return VerificationResult(ok=True, warnings=warnings, notes=notes, digests=digests)
     except VerificationError as exc:
         return VerificationResult(ok=False, error_code=exc.code, error_detail=exc.detail, warnings=warnings, notes=notes)
+
+
+def run_policy_and_bound_self_tests(
+    vectors_dir: pathlib.Path,
+    schema: dict[str, Any],
+) -> tuple[int, int]:
+    """Exercise external policy inputs, --allow-unbound strict/opt-in, and u16 upper/lower bounds."""
+    passed = 0
+    failed = 0
+
+    def check(label: str, cond: bool, detail: str) -> None:
+        nonlocal passed, failed
+        if cond:
+            passed += 1
+            print(f"  [PASS][POLICY] {label} ({detail})")
+        else:
+            failed += 1
+            print(f"  [FAIL][POLICY] {label} ({detail})", file=sys.stderr)
+
+    pos02 = json.loads((vectors_dir / "pos_02_canonical_frozen_optee_target_bound.json").read_text(encoding="utf-8"))
+    pos04 = json.loads((vectors_dir / "pos_04_frozen_unbound_warning.json").read_text(encoding="utf-8"))
+    pos05 = json.loads((vectors_dir / "pos_05_multi_profile_aws_nitro_mock_envelope.json").read_text(encoding="utf-8"))
+
+    gvr_ok = pos02["metadata"]["genesis_validators_root"]
+    gvr_bad = "0x" + ("ff" * 32)
+    src_ok = pos02["data"][0]["handover_attestation"]["source_device_id"]
+    src_bad = "0x" + ("11" * 32)
+    tgt_ok = pos02["data"][0]["handover_attestation"]["target_binding"]["target_device_pk"]
+    tgt_bad = "0x" + ("22" * 32)
+
+    # 1. All 3 external pins matching
+    r = verify_document(
+        pos02,
+        schema=schema,
+        expected_gvr_hex=gvr_ok,
+        pinned_source_device_id_hex=src_ok,
+        local_target_device_pk_hex=tgt_ok,
+    )
+    check(
+        "external_pins_all_match",
+        r.ok
+        and "EXTERNAL_GVR_PIN_VERIFIED" in r.notes
+        and "EXTERNAL_SOURCE_DEVICE_PIN_VERIFIED" in r.notes
+        and "EXTERNAL_LOCAL_TARGET_PK_VERIFIED" in r.notes,
+        f"ok={r.ok} notes={r.notes}",
+    )
+
+    # 2. GVR mismatch
+    r = verify_document(pos02, schema=schema, expected_gvr_hex=gvr_bad)
+    check("expected_gvr_mismatch", (not r.ok) and r.error_code == "GVR_MISMATCH", f"err={r.error_code}")
+
+    # 3. Pinned source_device_id mismatch
+    r = verify_document(pos02, schema=schema, pinned_source_device_id_hex=src_bad)
+    check(
+        "pinned_source_device_id_mismatch",
+        (not r.ok) and r.error_code == "SOURCE_DEVICE_MISMATCH",
+        f"err={r.error_code}",
+    )
+
+    # 4. Local target_device_pk mismatch
+    r = verify_document(pos02, schema=schema, local_target_device_pk_hex=tgt_bad)
+    check(
+        "local_target_device_pk_mismatch",
+        (not r.ok) and r.error_code == "TARGET_DEVICE_MISMATCH",
+        f"err={r.error_code}",
+    )
+
+    # 5. Unbound strict rejection (default allow_unbound=False) & explicit opt-in (allow_unbound=True)
+    r_strict = verify_document(pos04, schema=schema, allow_unbound=False)
+    check(
+        "unbound_default_rejected",
+        (not r_strict.ok) and r_strict.error_code == "UNBOUND_NOT_ALLOWED",
+        f"err={r_strict.error_code}",
+    )
+    r_optin = verify_document(pos04, schema=schema, allow_unbound=True)
+    check(
+        "unbound_opt_in_accepted_with_warning",
+        r_optin.ok and "UNBOUND_HANDOVER_WARNING" in r_optin.warnings,
+        f"ok={r_optin.ok} warnings={r_optin.warnings}",
+    )
+
+    # 6. Lower/upper byte-length bounds enforced identically with AND without jsonschema
+    def test_bound_reject(name: str, mutator: Any) -> None:
+        doc_mut = copy.deepcopy(pos05)
+        mutator(doc_mut)
+        r_with = verify_document(doc_mut, schema=schema)
+        r_without = verify_document(doc_mut, schema=None)
+        check(
+            name,
+            (not r_with.ok)
+            and r_with.error_code == "INVALID_HEX_LENGTH"
+            and (not r_without.ok)
+            and r_without.error_code == "INVALID_HEX_LENGTH",
+            f"with_schema={r_with.error_code} without_schema={r_without.error_code}",
+        )
+
+    test_bound_reject(
+        "pubkey_below_32B_rejected",
+        lambda d: d["data"][0].__setitem__("pubkey", "0x" + ("ab" * 31)),
+    )
+    test_bound_reject(
+        "pubkey_above_65535B_rejected",
+        lambda d: d["data"][0].__setitem__("pubkey", "0x" + ("ab" * 65536)),
+    )
+    test_bound_reject(
+        "source_device_id_below_16B_rejected",
+        lambda d: d["data"][0]["handover_attestation"].__setitem__("source_device_id", "0x" + ("cd" * 15)),
+    )
+    test_bound_reject(
+        "source_device_id_above_65535B_rejected",
+        lambda d: d["data"][0]["handover_attestation"].__setitem__("source_device_id", "0x" + ("cd" * 65536)),
+    )
+    test_bound_reject(
+        "target_device_pk_above_65535B_rejected",
+        lambda d: d["data"][0]["handover_attestation"]["target_binding"].__setitem__(
+            "target_device_pk", "0x" + ("ef" * 65536)
+        ),
+    )
+    test_bound_reject(
+        "revocation_receipt_above_65535B_rejected",
+        lambda d: d["data"][0]["handover_attestation"].__setitem__("revocation_receipt", "0x" + ("12" * 65536)),
+    )
+
+    return passed, failed
 
 
 def run_suite(repo_root: pathlib.Path) -> int:
@@ -667,10 +876,20 @@ def run_suite(repo_root: pathlib.Path) -> int:
         expect_ok = bool(case["expect_ok"])
         expected_error = case.get("expected_error")
         expected_warnings = case.get("expected_warnings", [])
-        expected_target_pk = case.get("expected_target_pk")
+        expected_gvr = case.get("expected_gvr")
+        pinned_source_id = case.get("pinned_source_device_id")
+        local_target_pk = case.get("local_target_device_pk") or case.get("expected_target_pk")
+        allow_unbound = bool(case.get("allow_unbound", False))
 
         doc = json.loads((vectors_dir / fname).read_text(encoding="utf-8"))
-        res = verify_document(doc, schema=schema, expected_target_pk_hex=expected_target_pk)
+        res = verify_document(
+            doc,
+            schema=schema,
+            expected_gvr_hex=expected_gvr,
+            pinned_source_device_id_hex=pinned_source_id,
+            local_target_device_pk_hex=local_target_pk,
+            allow_unbound=allow_unbound,
+        )
 
         if expect_ok:
             missing_warns = [w for w in expected_warnings if w not in res.warnings]
@@ -696,14 +915,34 @@ def run_suite(repo_root: pathlib.Path) -> int:
                     file=sys.stderr,
                 )
 
-    print(f"[summary] {passed}/{len(cases)} vectors passed, {failed} failed.")
+    print("[policy] Running external trust-policy, --allow-unbound, and u16 upper/lower bound self-tests...")
+    pol_pass, pol_fail = run_policy_and_bound_self_tests(vectors_dir, schema)
+    passed += pol_pass
+    failed += pol_fail
+
+    total = len(cases) + pol_pass + pol_fail
+    print(f"[summary] {passed}/{total} checks passed ({len(cases)} vectors + {pol_pass + pol_fail} policy/bound self-tests), {failed} failed.")
     return 0 if failed == 0 else 1
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Verify EIP-8559 Hardware Handover Extension documents and vectors.")
     ap.add_argument("--file", type=pathlib.Path, help="Verify a single EIP-8559 JSON document.")
-    ap.add_argument("--expected-target-pk", type=str, default=None, help="Local target device public key (0x hex).")
+    ap.add_argument("--expected-gvr", type=str, default=None, help="Pinned local chain genesis_validators_root (0x 32-byte hex).")
+    ap.add_argument("--pinned-source-device-id", type=str, default=None, help="Pinned source hardware device identity (0x hex).")
+    ap.add_argument(
+        "--local-target-device-pk",
+        "--expected-target-pk",
+        dest="local_target_device_pk",
+        type=str,
+        default=None,
+        help="Local destination hardware attestation public key (0x hex).",
+    )
+    ap.add_argument(
+        "--allow-unbound",
+        action="store_true",
+        help="Explicit opt-in allowing source_frozen=true bundles without target_binding (emits UNBOUND_HANDOVER_WARNING).",
+    )
     args = ap.parse_args()
 
     repo_root = pathlib.Path(__file__).resolve().parents[3]
@@ -711,7 +950,14 @@ def main() -> int:
         schema_path = repo_root / "docs" / "rfc" / "schemas" / "eip-8559-ext.schema.json"
         schema = json.loads(schema_path.read_text(encoding="utf-8"))
         doc = json.loads(args.file.read_text(encoding="utf-8"))
-        res = verify_document(doc, schema=schema, expected_target_pk_hex=args.expected_target_pk)
+        res = verify_document(
+            doc,
+            schema=schema,
+            expected_gvr_hex=args.expected_gvr,
+            pinned_source_device_id_hex=args.pinned_source_device_id,
+            local_target_device_pk_hex=args.local_target_device_pk,
+            allow_unbound=args.allow_unbound,
+        )
         print(json.dumps(res.__dict__, indent=2))
         return 0 if res.ok else 1
 

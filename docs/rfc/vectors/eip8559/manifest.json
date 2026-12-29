@@ -1,5 +1,5 @@
 {
-  "description": "Deterministic public test fixtures for EIP-8559 Hardware-Agnostic Handover Extension (7 positive + 11 adversarial negative). ZERO production keys.",
+  "description": "Deterministic public test fixtures for EIP-8559 Hardware-Agnostic Handover Extension (7 positive + 12 adversarial negative). ZERO production keys.",
   "board_a_device_pk": "0xcd0741beeabb0887d26bb04ce183c854e588090c86f5876628578a6e92906f31",
   "board_b_device_pk": "0xb075b5912421691a3896bf831fb8410f5c39d360f2207f31d579cea46fbd026c",
   "board_c_device_pk": "0xd587e5c3f8385886eacca2137784bb5a2ab05c9533a614d449729c838e947d9c",
@@ -15,7 +15,9 @@
       "file": "pos_02_canonical_frozen_optee_target_bound.json",
       "expect_ok": true,
       "expected_warnings": [],
-      "expected_target_pk": "0xb075b5912421691a3896bf831fb8410f5c39d360f2207f31d579cea46fbd026c"
+      "expected_gvr": "0x212f13fc4df078b6cb7db228f1c8307566dcecf900867401a92023d7ba99cb5f",
+      "pinned_source_device_id": "0xcd0741beeabb0887d26bb04ce183c854e588090c86f5876628578a6e92906f31",
+      "local_target_device_pk": "0xb075b5912421691a3896bf831fb8410f5c39d360f2207f31d579cea46fbd026c"
     },
     {
       "file": "pos_03_canonical_max_u32_boundary.json",
@@ -27,6 +29,7 @@
     {
       "file": "pos_04_frozen_unbound_warning.json",
       "expect_ok": true,
+      "allow_unbound": true,
       "expected_warnings": [
         "UNBOUND_HANDOVER_WARNING"
       ]
@@ -85,7 +88,7 @@
       "file": "neg_08_cross_board_replay_wrong_target_pk.json",
       "expect_ok": false,
       "expected_error": "TARGET_DEVICE_MISMATCH",
-      "expected_target_pk": "0xd587e5c3f8385886eacca2137784bb5a2ab05c9533a614d449729c838e947d9c"
+      "local_target_device_pk": "0xd587e5c3f8385886eacca2137784bb5a2ab05c9533a614d449729c838e947d9c"
     },
     {
       "file": "neg_09a_downgrade_schema_version.json",
@@ -95,12 +98,18 @@
     {
       "file": "neg_09b_strip_target_binding.json",
       "expect_ok": false,
+      "allow_unbound": true,
       "expected_error": "SIGNATURE_INVALID"
     },
     {
       "file": "neg_10_duplicate_pubkey_split_entry_frozen.json",
       "expect_ok": false,
       "expected_error": "DUPLICATE_PUBKEY_FROZEN"
+    },
+    {
+      "file": "neg_11_pubkey_exceeds_u16_max.json",
+      "expect_ok": false,
+      "expected_error": "INVALID_HEX_LENGTH"
     }
   ]
 }
