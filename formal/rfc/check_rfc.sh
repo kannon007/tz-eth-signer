@@ -56,6 +56,7 @@ to_java_path() {
 }
 
 JAR_JAVA_PATH="$(to_java_path "${JAR_PATH}")"
+SCRIPT_JAVA_DIR="$(to_java_path "${SCRIPT_DIR}")"
 
 NORMAL_ACTIONS=(
   "ChainAdvanceEpoch"
@@ -84,15 +85,17 @@ run_positive() {
   local meta="${RUN_STATES_DIR}/meta_${name}"
   local out_file="${RUN_STATES_DIR}/out_${name}.txt"
   mkdir -p "${meta}"
-  local meta_java
+  local meta_java tla_java cfg_java
   meta_java="$(to_java_path "${meta}")"
+  tla_java="$(to_java_path "${SCRIPT_DIR}/${tla}")"
+  cfg_java="$(to_java_path "${SCRIPT_DIR}/${cfg}")"
 
   echo "=== [POSITIVE + COVERAGE] ${name} (${cfg}) ==="
   set +e
   (
-    cd "${SCRIPT_DIR}"
-    "${JAVA_BIN}" -XX:+UseParallelGC -Dtlc2.tool.fp.FPSet.impl=tlc2.tool.fp.LSBDiskFPSet -cp "${JAR_JAVA_PATH}" tlc2.TLC \
-      -fp 0 -workers 1 -cleanup -coverage 1 -metadir "${meta_java}" -config "${cfg}" "${tla}"
+    cd "${RUN_STATES_DIR}"
+    "${JAVA_BIN}" -XX:+UseParallelGC -Dtlc2.tool.fp.FPSet.impl=tlc2.tool.fp.LSBDiskFPSet -DTLA-Library="${SCRIPT_JAVA_DIR}" -cp "${JAR_JAVA_PATH}" tlc2.TLC \
+      -fp 0 -workers 1 -coverage 1 -metadir "${meta_java}" -config "${cfg_java}" "${tla_java}"
   ) >"${out_file}" 2>&1
   local rc=$?
   set -e
@@ -151,15 +154,17 @@ run_expected_violation() {
   local meta="${RUN_STATES_DIR}/meta_${name}"
   local out_file="${RUN_STATES_DIR}/out_${name}.txt"
   mkdir -p "${meta}"
-  local meta_java
+  local meta_java tla_java cfg_java
   meta_java="$(to_java_path "${meta}")"
+  tla_java="$(to_java_path "${SCRIPT_DIR}/${tla}")"
+  cfg_java="$(to_java_path "${SCRIPT_DIR}/${cfg}")"
 
   echo "=== [${kind}] ${name} (${cfg}) ==="
   set +e
   (
-    cd "${SCRIPT_DIR}"
-    "${JAVA_BIN}" -XX:+UseParallelGC -Dtlc2.tool.fp.FPSet.impl=tlc2.tool.fp.LSBDiskFPSet -cp "${JAR_JAVA_PATH}" tlc2.TLC \
-      -fp 0 -workers 1 -cleanup -metadir "${meta_java}" -config "${cfg}" "${tla}"
+    cd "${RUN_STATES_DIR}"
+    "${JAVA_BIN}" -XX:+UseParallelGC -Dtlc2.tool.fp.FPSet.impl=tlc2.tool.fp.LSBDiskFPSet -DTLA-Library="${SCRIPT_JAVA_DIR}" -cp "${JAR_JAVA_PATH}" tlc2.TLC \
+      -fp 0 -workers 1 -metadir "${meta_java}" -config "${cfg_java}" "${tla_java}"
   ) >"${out_file}" 2>&1
   local rc=$?
   set -e

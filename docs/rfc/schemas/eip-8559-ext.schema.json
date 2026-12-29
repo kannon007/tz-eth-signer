@@ -15,7 +15,7 @@
         },
         "genesis_validators_root": {
           "type": "string",
-          "pattern": "^0x[0-9a-fA-F]{64}$",
+          "pattern": "^0x[0-9a-fA-F]{64}(?![\\r\\n])$",
           "description": "32-byte 0x-prefixed hex genesis validators root identifying the Ethereum network."
         }
       },
@@ -34,7 +34,7 @@
             "type": "string",
             "minLength": 66,
             "maxLength": 131072,
-            "pattern": "^0x([0-9a-fA-F]{2})+$",
+            "pattern": "^0x([0-9a-fA-F]{2})*(?![\\r\\n])$",
             "description": "0x-prefixed even-length hex leanXMSS public key (32..=65535 bytes, i.e. 64..=131070 hex chars; 40 bytes / 80 hex chars per EIP-8483@7107043e; uint16_be length-prefixed in H_handover)."
           },
           "used_leaf_ranges": {
@@ -158,24 +158,24 @@
   "$defs": {
     "uint32_decimal_string": {
       "type": "string",
-      "pattern": "^(0|[1-9][0-9]{0,9})$",
+      "pattern": "^(0|[1-9][0-9]{0,9})(?![\\r\\n])$",
       "description": "Canonical base-10 non-negative integer string without leading zeros, representing a value in [0, 4294967295] (2^32 - 1)."
     },
     "uint64_decimal_string": {
       "type": "string",
-      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "pattern": "^(0|[1-9][0-9]{0,19})(?![\\r\\n])$",
       "description": "Canonical base-10 non-negative integer string without leading zeros, representing a uint64 value."
     },
     "hex_bytes32": {
       "type": "string",
-      "pattern": "^0x[0-9a-fA-F]{64}$",
+      "pattern": "^0x[0-9a-fA-F]{64}(?![\\r\\n])$",
       "description": "32-byte 0x-prefixed hexadecimal string."
     },
     "hex_device_id": {
       "type": "string",
       "minLength": 34,
       "maxLength": 131072,
-      "pattern": "^0x([0-9a-fA-F]{2})+$",
+      "pattern": "^0x([0-9a-fA-F]{2})*(?![\\r\\n])$",
       "description": "0x-prefixed even-length hexadecimal device attestation public key or hardware identity commitment (16..=65535 bytes, i.e. 32..=131070 hex chars; uint16_be length-prefixed)."
     },
     "target_binding": {
@@ -228,7 +228,7 @@
           "type": "string",
           "minLength": 4,
           "maxLength": 131072,
-          "pattern": "^0x([0-9a-fA-F]{2})+$",
+          "pattern": "^0x([0-9a-fA-F]{2})*(?![\\r\\n])$",
           "description": "0x-prefixed even-length hex encoding of the profile-specific persistent revocation receipt (1..=65535 bytes, i.e. 2..=131070 hex chars)."
         },
         "evidence": {

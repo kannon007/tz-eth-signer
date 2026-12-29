@@ -50,9 +50,10 @@ except ImportError:
 U16_MAX = 65535
 U32_MAX = 4294967295
 U64_MAX = (1 << 64) - 1
-UINT32_RE = re.compile(r"^(0|[1-9][0-9]{0,9})$")
-UINT64_RE = re.compile(r"^(0|[1-9][0-9]{0,19})$")
-HEX_EVEN_RE = re.compile(r"^0x([0-9a-fA-F]{2})+$")
+UINT32_RE = re.compile(r"\A(0|[1-9][0-9]{0,9})\Z")
+UINT64_RE = re.compile(r"\A(0|[1-9][0-9]{0,19})\Z")
+# Allows 0-byte "0x" to pass hex-format check so min_len/exact_len consistently reports INVALID_HEX_LENGTH.
+HEX_EVEN_RE = re.compile(r"\A0x([0-9a-fA-F]{2})*\Z")
 
 PUBKEY_MIN_BYTES = 32
 PUBKEY_MAX_BYTES = U16_MAX
@@ -219,7 +220,7 @@ def parse_hex(
     min_len: int = 1,
     max_len: int | None = None,
 ) -> bytes:
-    if not isinstance(val, str) or not HEX_EVEN_RE.match(val):
+    if not isinstance(val, str) or "\n" in val or "\r" in val or not HEX_EVEN_RE.fullmatch(val):
         raise VerificationError("INVALID_HEX", f"{field_name} must be 0x-prefixed even-length hex")
     byte_len = (len(val) - 2) // 2
     if exact_len is not None and byte_len != exact_len:
@@ -241,7 +242,7 @@ def parse_hex(
 
 
 def parse_uint32_str(val: Any, field_name: str) -> int:
-    if not isinstance(val, str) or not UINT32_RE.match(val):
+    if not isinstance(val, str) or "\n" in val or "\r" in val or not UINT32_RE.fullmatch(val):
         raise VerificationError(
             "INVALID_UINT_STRING",
             f"{field_name}={val!r} is not a canonical non-leading-zero decimal uint32 string",
@@ -256,7 +257,7 @@ def parse_uint32_str(val: Any, field_name: str) -> int:
 
 
 def parse_uint64_str(val: Any, field_name: str) -> int:
-    if not isinstance(val, str) or not UINT64_RE.match(val):
+    if not isinstance(val, str) or "\n" in val or "\r" in val or not UINT64_RE.fullmatch(val):
         raise VerificationError(
             "INVALID_UINT_STRING",
             f"{field_name}={val!r} is not a canonical non-leading-zero decimal uint64 string",
@@ -476,6 +477,11 @@ def verify_document(
         data = doc.get("data")
         if not isinstance(data, list):
             raise VerificationError("MISSING_REQUIRED_FIELD", "Missing data array")
+        if len(data) == 0 and (pinned_source_device_id is not None or local_target_device_pk is not None):
+            raise VerificationError(
+                "UNVERIFIABLE_UNFROZEN_WITH_PIN",
+                "External device pin(s) provided, but document data[] is empty and carries no handover_attestation",
+            )
 
         # Duplicate pubkey scan (must fail closed if any entry for a duplicated pubkey has source_frozen == true)
         seen_pubkeys: dict[bytes, list[tuple[int, bool]]] = {}
@@ -575,12 +581,25 @@ def verify_document(
                 )
 
             if not source_frozen:
+                if pinned_source_device_id is not None or local_target_device_pk is not None:
+                    raise VerificationError(
+                        "UNVERIFIABLE_UNFROZEN_WITH_PIN",
+                        f"data[{idx}] is not frozen (no handover_attestation), so supplied external device pin(s) cannot be verified",
+                    )
                 warnings.append("UNFROZEN_LEGACY_COMPAT")
                 continue
 
             att = item["handover_attestation"]
             if not isinstance(att, dict):
                 raise VerificationError("SCHEMA_VIOLATION", f"data[{idx}].handover_attestation must be an object")
+
+            if (
+                expected_gvr_hex is None
+                and pinned_source_device_id is None
+                and local_target_device_pk is None
+            ):
+                if "EXTERNAL_PINS_NOT_PROVIDED_OFFLINE_SELF_CONSISTENCY_ONLY" not in notes:
+                    notes.append("EXTERNAL_PINS_NOT_PROVIDED_OFFLINE_SELF_CONSISTENCY_ONLY")
 
             ver = att.get("attest_schema_version")
             if ver != "1":
@@ -654,7 +673,24 @@ def verify_document(
                         "UNBOUND_NOT_ALLOWED",
                         "target_binding is absent and explicit --allow-unbound opt-in was not enabled",
                     )
+                if local_target_device_pk is not None:
+                    raise VerificationError(
+                        "TARGET_DEVICE_MISMATCH",
+                        "target_binding is absent, so supplied --local-target-device-pk cannot be verified",
+                    )
                 warnings.append("UNBOUND_HANDOVER_WARNING")
+
+            missing_pins: list[str] = []
+            if expected_gvr_hex is None:
+                missing_pins.append("expected_gvr")
+            if pinned_source_device_id is None:
+                missing_pins.append("pinned_source_device_id")
+            if transfer_id is not None and local_target_device_pk is None:
+                missing_pins.append("local_target_device_pk")
+            if missing_pins and "EXTERNAL_PINS_NOT_PROVIDED_OFFLINE_SELF_CONSISTENCY_ONLY" not in notes:
+                note_partial = "EXTERNAL_PINS_PARTIAL_OMITTED:" + ",".join(missing_pins)
+                if note_partial not in notes:
+                    notes.append(note_partial)
 
             h_handover = compute_h_handover(
                 profile=profile,
@@ -743,6 +779,7 @@ def run_policy_and_bound_self_tests(
             failed += 1
             print(f"  [FAIL][POLICY] {label} ({detail})", file=sys.stderr)
 
+    pos01 = json.loads((vectors_dir / "pos_01_legacy_unfrozen_compat.json").read_text(encoding="utf-8"))
     pos02 = json.loads((vectors_dir / "pos_02_canonical_frozen_optee_target_bound.json").read_text(encoding="utf-8"))
     pos04 = json.loads((vectors_dir / "pos_04_frozen_unbound_warning.json").read_text(encoding="utf-8"))
     pos05 = json.loads((vectors_dir / "pos_05_multi_profile_aws_nitro_mock_envelope.json").read_text(encoding="utf-8"))
@@ -754,7 +791,7 @@ def run_policy_and_bound_self_tests(
     tgt_ok = pos02["data"][0]["handover_attestation"]["target_binding"]["target_device_pk"]
     tgt_bad = "0x" + ("22" * 32)
 
-    # 1. All 3 external pins matching
+    # 1. All 3 external pins matching (must NOT emit offline-only note)
     r = verify_document(
         pos02,
         schema=schema,
@@ -767,7 +804,8 @@ def run_policy_and_bound_self_tests(
         r.ok
         and "EXTERNAL_GVR_PIN_VERIFIED" in r.notes
         and "EXTERNAL_SOURCE_DEVICE_PIN_VERIFIED" in r.notes
-        and "EXTERNAL_LOCAL_TARGET_PK_VERIFIED" in r.notes,
+        and "EXTERNAL_LOCAL_TARGET_PK_VERIFIED" in r.notes
+        and "EXTERNAL_PINS_NOT_PROVIDED_OFFLINE_SELF_CONSISTENCY_ONLY" not in r.notes,
         f"ok={r.ok} notes={r.notes}",
     )
 
@@ -845,6 +883,90 @@ def run_policy_and_bound_self_tests(
     test_bound_reject(
         "revocation_receipt_above_65535B_rejected",
         lambda d: d["data"][0]["handover_attestation"].__setitem__("revocation_receipt", "0x" + ("12" * 65536)),
+    )
+    test_bound_reject(
+        "revocation_receipt_empty_0x_rejected_as_length",
+        lambda d: d["data"][0]["handover_attestation"].__setitem__("revocation_receipt", "0x"),
+    )
+    test_bound_reject(
+        "pubkey_empty_0x_rejected_as_length",
+        lambda d: d["data"][0].__setitem__("pubkey", "0x"),
+    )
+    test_bound_reject(
+        "source_device_id_empty_0x_rejected_as_length",
+        lambda d: d["data"][0]["handover_attestation"].__setitem__("source_device_id", "0x"),
+    )
+    test_bound_reject(
+        "target_device_pk_empty_0x_rejected_as_length",
+        lambda d: d["data"][0]["handover_attestation"]["target_binding"].__setitem__("target_device_pk", "0x"),
+    )
+
+    # 7. Trailing LF (\n) and CR (\r) regex bypass regression tests (with & without jsonschema + raw Draft202012Validator)
+    def test_trailing_newline_reject(name: str, mutator: Any, expected_code: str) -> None:
+        doc_mut = copy.deepcopy(pos05)
+        mutator(doc_mut)
+        r_with = verify_document(doc_mut, schema=schema)
+        r_without = verify_document(doc_mut, schema=None)
+        schema_rejected = True
+        if jsonschema is not None and hasattr(jsonschema, "Draft202012Validator"):
+            validator = jsonschema.Draft202012Validator(schema)
+            schema_rejected = any(True for _ in validator.iter_errors(doc_mut))
+        check(
+            name,
+            (not r_with.ok)
+            and r_with.error_code == expected_code
+            and (not r_without.ok)
+            and r_without.error_code == expected_code
+            and schema_rejected,
+            f"with_schema={r_with.error_code} without_schema={r_without.error_code} raw_schema_rejected={schema_rejected}",
+        )
+
+    for suffix_label, suffix in (("lf", "\n"), ("cr", "\r")):
+        test_trailing_newline_reject(
+            f"trailing_{suffix_label}_first_rejected",
+            lambda d, s=suffix: d["data"][0]["used_leaf_ranges"][0].__setitem__(
+                "first", d["data"][0]["used_leaf_ranges"][0]["first"] + s
+            ),
+            "INVALID_UINT_STRING",
+        )
+        test_trailing_newline_reject(
+            f"trailing_{suffix_label}_last_rejected",
+            lambda d, s=suffix: d["data"][0]["used_leaf_ranges"][0].__setitem__(
+                "last", d["data"][0]["used_leaf_ranges"][0]["last"] + s
+            ),
+            "INVALID_UINT_STRING",
+        )
+        test_trailing_newline_reject(
+            f"trailing_{suffix_label}_pubkey_rejected",
+            lambda d, s=suffix: d["data"][0].__setitem__("pubkey", d["data"][0]["pubkey"] + s),
+            "INVALID_HEX",
+        )
+        test_trailing_newline_reject(
+            f"trailing_{suffix_label}_revocation_receipt_rejected",
+            lambda d, s=suffix: d["data"][0]["handover_attestation"].__setitem__(
+                "revocation_receipt", d["data"][0]["handover_attestation"]["revocation_receipt"] + s
+            ),
+            "INVALID_HEX",
+        )
+
+    # 8. Unfrozen document with explicit device pins MUST fail closed; frozen without pins MUST note offline-only
+    r_unfrozen_src = verify_document(pos01, schema=schema, pinned_source_device_id_hex=src_ok)
+    check(
+        "unfrozen_with_source_pin_rejected",
+        (not r_unfrozen_src.ok) and r_unfrozen_src.error_code == "UNVERIFIABLE_UNFROZEN_WITH_PIN",
+        f"err={r_unfrozen_src.error_code}",
+    )
+    r_unfrozen_tgt = verify_document(pos01, schema=schema, local_target_device_pk_hex=tgt_ok)
+    check(
+        "unfrozen_with_target_pin_rejected",
+        (not r_unfrozen_tgt.ok) and r_unfrozen_tgt.error_code == "UNVERIFIABLE_UNFROZEN_WITH_PIN",
+        f"err={r_unfrozen_tgt.error_code}",
+    )
+    r_frozen_nopin = verify_document(pos02, schema=schema)
+    check(
+        "frozen_without_pins_notes_offline_only",
+        r_frozen_nopin.ok and "EXTERNAL_PINS_NOT_PROVIDED_OFFLINE_SELF_CONSISTENCY_ONLY" in r_frozen_nopin.notes,
+        f"ok={r_frozen_nopin.ok} notes={r_frozen_nopin.notes}",
     )
 
     return passed, failed

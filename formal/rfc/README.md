@@ -13,10 +13,13 @@ Bounded exhaustive state-space verification of the **Two-Axis Orthogonal Fenced 
   - **Standby-First 2-Phase Lease Handshake with Volatile/Durable Split & Packet Loss**: `PrimaryRequestLeaseRenewal` (variable step `1..MaxStep`, volatile `aPendingReq`) -> `StandbyAdvanceLease` (durable RPMB `floorB`/`bSeq` write-ahead before emitting `D_receipt` into `receiptPool`) -> `NetworkDropReceipt` (packet loss) / `CrashOrRebootB` (wipes volatile `bVolatileCache`, retains RPMB) -> `StandbyResendCachedReceipt` (idempotent redelivery from durable RPMB iff `~bActive`) -> `PrimaryCommitLeaseRenewal` (strict monotonic `seq = aSeq + 1`).
   - **Split Asynchronous Tombstone & Both-Board Crash/Reboot**: `PrimaryFreezeTombstone` (A atomically persists `aRevoked = TRUE` and emits `aTombstone`) and `StandbyApplyTombstone` (B asynchronously verifies and applies `aTombstone`, setting decoupled `blockSlotFloorB = maxBlk + 1`) are two separate transitions allowing arbitrary crashes/reboots (`CrashOrRebootA`, `CrashOrRebootB`) and epoch advances in between.
   - **Non-Finality Refusal**: `StandbyRefuseNonFinalityAttest` checks an actual candidate vote `(s, currentEpoch)` satisfying `s <= justifiedEpoch < sourceFloorB` and `currentEpoch >= targetFloorB` and refuses with zero leaf burn while `StandbyPropose` keeps block proposals live.
-- **Explicit Scope Boundaries (NOT Modeled)**:
-  - Models the **Arbitrary-leaf (`EIP-8558`)** disjoint-partition design; does **NOT** formally verify **Fixed-leaf (`EIP-8530`)** non-proposal duties (PTC votes, Proposer Preferences, Execution Payload Envelopes).
-  - Does **NOT** model **dead-board no-tombstone recovery** (Recovery Path 3) or multi-duty-per-board intra-board sequences (`MaxDutiesPerBoard = 1`; intra-board monotonicity is proved algebraically in Theorem 2).
-  - `StandbyActivateByTimeout` is permitted at any epoch (`~bCrashed /\ ~bActive`), strictly stronger for safety because it exhaustively covers premature split-brain activation while Primary A is still alive.
+- **Explicit Scope Boundaries & Modeling Abstractions (NOT Modeled / NOT Claimed)**:
+  - **Bounded Model Scope Only**: Exhaustive TLC verification applies strictly to interactions within this bounded state-space model (`InitLeaseMaxA = 2`, `MaxEpoch = 4`, `SPE = 2`, `MaxSeq = 1`, `MaxStep = 2`, `MaxDutiesPerBoard = 1`, `AttRoots = {"R1", "R2"}`); it does **not** prove unbounded executions or cover every concrete implementation path.
+  - Models the **Arbitrary-leaf (`EIP-8558`)** disjoint-partition design; does **NOT** formally verify **Fixed-leaf (`EIP-8530`)** non-proposal duties (PTC votes, Proposer Preferences, Execution Payload Envelopes) or **dead-board no-tombstone recovery** (Recovery Path 3).
+  - `StandbyActivateByTimeout` omits any real trusted physical timeout deadline or wall-clock trigger (`~bCrashed /\ ~bActive` permits activation at any epoch — conservatively stronger for safety by covering premature split-brain activation, while abstracting away physical timeout triggers).
+  - `PrimaryCommitLeaseRenewal` checks `rcpt.seq = aSeq + 1` and `rcpt.newFloor - 1 > leaseMaxA` without matching volatile `aPendingReq.targetMax` or explicit cryptographic request nonces field-by-field.
+  - Persistent request-set abstraction: `reqs` is modeled as a monotonically growing network set of signed `LeaseRenewRequest` messages (conservatively allowing arbitrary replay and reordering of prior requests).
+  - Finite model checking and short-trace reachability probes (`NeverReached*`) establish bounded safety and finite witness reachability only; they do **NOT** prove general temporal liveness (unbounded progress under fairness).
 
 ## 2. 18 Actions & Non-Vacuity Coverage (`FaultMode = "None"`, `-workers 1 -coverage 1`)
 
@@ -43,15 +46,16 @@ In `FaultMode = "None"`, single-worker deterministic TLC explores **2,099,241 ge
 | 17 | `CrashOrRebootB` | Standby B crash/reboot (clears volatile `bVolatileCache`, retains RPMB) | `270,146 : 527,972` |
 | 18 | `ReplayStaleLeaseReceipt` | Planted Fault 4 only (`FaultMode = "ReplayStaleLeaseReceipt"`) | `0 : 0` (expected in `"None"`) |
 
-## 3. 7 Verified Safety Invariants
+## 3. 8 Verified Safety Invariants
 
-1. `TypeOK` — Well-typed state variables, clock monotonicity (`justifiedEpoch <= currentEpoch`), and bounds.
+1. `TypeOK` — Well-typed state variables (including `resendAfterActive \in BOOLEAN`), clock monotonicity (`justifiedEpoch <= currentEpoch`), and bounds.
 2. `NoLeafReuse` — `\A l \in Leaves : leafUseCount[l] <= 1`.
 3. `NoDoubleProposal` — `\A sl \in Slots : slotPropCount[sl] <= 1`.
 4. `NoDoubleVote` — `\A v1, v2 \in signedAtts : (v1[3] = v2[3]) => (v1[1] = v2[1] /\ v1[2] = v2[2] /\ v1[4] = v2[4])`.
 5. `NoSurroundVote` — `\A v1, v2 \in signedAtts : ~(v1[2] < v2[2] /\ v2[3] < v1[3])`.
 6. `DisjointActiveEpochLeases` — `(~aRevoked) => (leaseMaxA < floorB)`.
 7. `MonotonicLeaseHandshake` — `~staleReceiptAccepted /\ aSeq <= bSeq /\ (bActive => bSeq = bSeqAtActivation)`.
+8. `NoResendAfterActivation` — `~resendAfterActive`, where ghost boolean `resendAfterActive` starts `FALSE` and updates as `resendAfterActive' = resendAfterActive \/ bActive` inside `StandbyResendCachedReceipt` (non-vacuous because `StandbyResendCachedReceipt` fires `1,360` distinct / `12,320` total transitions in `FaultMode = "None"`, while guard `~bActive` enforces Rule `(B3)` permanently overriding cached receipt re-emission).
 
 ## 4. 6 Reachability Probes (`reachability/` & `FencedHA_Reachability.cfg`)
 
@@ -85,7 +89,7 @@ TLA2TOOLS_CACHE_DIR=~/.cache/tz-v5-formal bash ./formal/rfc/check_rfc.sh
 ```
 
 > Notes:
-> 1. `check_rfc.sh` creates an exclusive per-run temporary directory via `RUN_STATES_DIR="$(mktemp -d ...)"`, passes a per-case `-metadir "${RUN_STATES_DIR}/meta_<name>"` to every TLC invocation, and removes ONLY `"${RUN_STATES_DIR}"` on exit (never deleting any pre-existing `${SCRIPT_DIR}/states/` directory).
+> 1. `check_rfc.sh` creates an exclusive per-run temporary directory via `RUN_STATES_DIR="$(mktemp -d ...)"`, invokes TLC from `cd "${RUN_STATES_DIR}"` using absolute `.tla`/`.cfg` paths, `-DTLA-Library`, and per-case `-metadir "${RUN_STATES_DIR}/meta_<name>"`, **without** passing TLC's `-cleanup` flag, and removes ONLY `"${RUN_STATES_DIR}"` on exit (guaranteeing any pre-existing `${SCRIPT_DIR}/states/` directory is never created, modified, or deleted).
 > 2. `check_rfc.sh` selects `-Dtlc2.tool.fp.FPSet.impl=tlc2.tool.fp.LSBDiskFPSet` to avoid an upstream `tla2tools.jar v1.7.4` `MSBDiskFPSet.checkFPs()` `BigDecimal` division-by-zero bug on large state spaces while preserving full exhaustive fingerprint checking.
 
 ## 7. License

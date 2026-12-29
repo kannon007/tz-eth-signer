@@ -58,6 +58,7 @@ VARIABLES
     reqs,               \* Network pool of signed LeaseRenewRequest messages
     receiptPool,        \* Network pool of signed D_receipt messages (subject to drop/reorder/redelivery)
     staleReceiptAccepted,
+    resendAfterActive,  \* Ghost event witness: TRUE iff StandbyResendCachedReceipt ever fired while bActive
 
     \* Board lifecycle, asynchronous tombstone artifact & local EIP-3076 watermarks
     aRevoked,           \* TRUE iff Primary A durably wrote permanent F3 revocation tombstone
@@ -88,7 +89,7 @@ vars == <<
     nextLeafA, nextLeafB, leafUseCount,
     leaseMaxA, floorB, sourceFloorB, targetFloorB, blockSlotFloorB,
     aSeq, bSeq, bSeqAtActivation, aPendingReq, bVolatileCache,
-    reqs, receiptPool, staleReceiptAccepted,
+    reqs, receiptPool, staleReceiptAccepted, resendAfterActive,
     aRevoked, aTombstone, bActive, tombstoneUnlocked, aCrashed, bCrashed,
     maxBlkA, maxSrcA, maxTgtA, maxBlkB, maxSrcB, maxTgtB,
     slotPropCount, signedAtts,
@@ -135,6 +136,7 @@ Init ==
     /\ reqs = {}
     /\ receiptPool = {}
     /\ staleReceiptAccepted = FALSE
+    /\ resendAfterActive = FALSE
     /\ aRevoked = FALSE
     /\ aTombstone = NoTombstone
     /\ bActive = FALSE
@@ -164,7 +166,7 @@ ChainAdvanceEpoch ==
            nextLeafA, nextLeafB, leafUseCount,
            leaseMaxA, floorB, sourceFloorB, targetFloorB, blockSlotFloorB,
            aSeq, bSeq, bSeqAtActivation, aPendingReq, bVolatileCache,
-           reqs, receiptPool, staleReceiptAccepted,
+           reqs, receiptPool, staleReceiptAccepted, resendAfterActive,
            aRevoked, aTombstone, bActive, tombstoneUnlocked, aCrashed, bCrashed,
            maxBlkA, maxSrcA, maxTgtA, maxBlkB, maxSrcB, maxTgtB,
            slotPropCount, signedAtts,
@@ -183,7 +185,7 @@ ChainAdvanceJustified ==
            nextLeafA, nextLeafB, leafUseCount,
            leaseMaxA, floorB, sourceFloorB, targetFloorB, blockSlotFloorB,
            aSeq, bSeq, bSeqAtActivation, aPendingReq, bVolatileCache,
-           reqs, receiptPool, staleReceiptAccepted,
+           reqs, receiptPool, staleReceiptAccepted, resendAfterActive,
            aRevoked, aTombstone, bActive, tombstoneUnlocked, aCrashed, bCrashed,
            maxBlkA, maxSrcA, maxTgtA, maxBlkB, maxSrcB, maxTgtB,
            slotPropCount, signedAtts,
@@ -211,7 +213,7 @@ PrimaryPropose ==
            currentEpoch, justifiedEpoch,
            nextLeafB, leaseMaxA, floorB, sourceFloorB, targetFloorB, blockSlotFloorB,
            aSeq, bSeq, bSeqAtActivation, aPendingReq, bVolatileCache,
-           reqs, receiptPool, staleReceiptAccepted,
+           reqs, receiptPool, staleReceiptAccepted, resendAfterActive,
            aRevoked, aTombstone, bActive, tombstoneUnlocked, aCrashed, bCrashed,
            maxSrcA, maxTgtA, maxBlkB, maxSrcB, maxTgtB, signedAtts,
            nfStage,
@@ -244,7 +246,7 @@ PrimaryAttest ==
            currentEpoch, justifiedEpoch,
            nextLeafB, leaseMaxA, floorB, sourceFloorB, targetFloorB, blockSlotFloorB,
            aSeq, bSeq, bSeqAtActivation, aPendingReq, bVolatileCache,
-           reqs, receiptPool, staleReceiptAccepted,
+           reqs, receiptPool, staleReceiptAccepted, resendAfterActive,
            aRevoked, aTombstone, bActive, tombstoneUnlocked, aCrashed, bCrashed,
            maxBlkA, maxBlkB, maxSrcB, maxTgtB, slotPropCount,
            nfStage,
@@ -275,7 +277,7 @@ PrimaryRequestLeaseRenewal ==
            currentEpoch, justifiedEpoch,
            nextLeafA, nextLeafB, leafUseCount,
            floorB, sourceFloorB, targetFloorB, blockSlotFloorB,
-           aSeq, bSeq, bSeqAtActivation, bVolatileCache, receiptPool, staleReceiptAccepted,
+           aSeq, bSeq, bSeqAtActivation, bVolatileCache, receiptPool, staleReceiptAccepted, resendAfterActive,
            aRevoked, aTombstone, bActive, tombstoneUnlocked, aCrashed, bCrashed,
            maxBlkA, maxSrcA, maxTgtA, maxBlkB, maxSrcB, maxTgtB,
            slotPropCount, signedAtts,
@@ -306,7 +308,7 @@ StandbyAdvanceLease ==
     /\ UNCHANGED <<
            currentEpoch, justifiedEpoch,
            nextLeafA, nextLeafB, leafUseCount,
-           leaseMaxA, aSeq, bSeqAtActivation, aPendingReq, reqs, staleReceiptAccepted,
+           leaseMaxA, aSeq, bSeqAtActivation, aPendingReq, reqs, staleReceiptAccepted, resendAfterActive,
            aRevoked, aTombstone, bActive, tombstoneUnlocked, aCrashed, bCrashed,
            maxBlkA, maxSrcA, maxTgtA, maxBlkB, maxSrcB, maxTgtB,
            slotPropCount, signedAtts,
@@ -329,6 +331,7 @@ StandbyResendCachedReceipt ==
            IN  /\ rcpt \notin receiptPool
                /\ bVolatileCache' = rcpt
                /\ receiptPool' = receiptPool \cup {rcpt}
+               /\ resendAfterActive' = (resendAfterActive \/ bActive)
                /\ reachedCrashAndResend' = (reachedCrashAndResend \/ bVolatileCache = NoReceipt)
     /\ UNCHANGED <<
            currentEpoch, justifiedEpoch,
@@ -353,7 +356,7 @@ NetworkDropReceipt ==
            nextLeafA, nextLeafB, leafUseCount,
            leaseMaxA, floorB, sourceFloorB, targetFloorB, blockSlotFloorB,
            aSeq, bSeq, bSeqAtActivation, aPendingReq, bVolatileCache,
-           reqs, staleReceiptAccepted,
+           reqs, staleReceiptAccepted, resendAfterActive,
            aRevoked, aTombstone, bActive, tombstoneUnlocked, aCrashed, bCrashed,
            maxBlkA, maxSrcA, maxTgtA, maxBlkB, maxSrcB, maxTgtB,
            slotPropCount, signedAtts,
@@ -377,7 +380,7 @@ PrimaryCommitLeaseRenewal ==
            currentEpoch, justifiedEpoch,
            nextLeafA, nextLeafB, leafUseCount,
            floorB, sourceFloorB, targetFloorB, blockSlotFloorB,
-           bSeq, bSeqAtActivation, bVolatileCache, reqs, receiptPool, staleReceiptAccepted,
+           bSeq, bSeqAtActivation, bVolatileCache, reqs, receiptPool, staleReceiptAccepted, resendAfterActive,
            aRevoked, aTombstone, bActive, tombstoneUnlocked, aCrashed, bCrashed,
            maxBlkA, maxSrcA, maxTgtA, maxBlkB, maxSrcB, maxTgtB,
            slotPropCount, signedAtts,
@@ -399,7 +402,7 @@ StandbyActivateByTimeout ==
            currentEpoch, justifiedEpoch,
            nextLeafA, nextLeafB, leafUseCount,
            leaseMaxA, floorB, sourceFloorB, targetFloorB, blockSlotFloorB,
-           aSeq, bSeq, aPendingReq, reqs, receiptPool, staleReceiptAccepted,
+           aSeq, bSeq, aPendingReq, reqs, receiptPool, staleReceiptAccepted, resendAfterActive,
            aRevoked, aTombstone, tombstoneUnlocked, aCrashed, bCrashed,
            maxBlkA, maxSrcA, maxTgtA, maxBlkB, maxSrcB, maxTgtB,
            slotPropCount, signedAtts,
@@ -432,7 +435,7 @@ StandbyPropose ==
            currentEpoch, justifiedEpoch,
            nextLeafA, leaseMaxA, floorB, sourceFloorB, targetFloorB, blockSlotFloorB,
            aSeq, bSeq, bSeqAtActivation, aPendingReq, bVolatileCache,
-           reqs, receiptPool, staleReceiptAccepted,
+           reqs, receiptPool, staleReceiptAccepted, resendAfterActive,
            aRevoked, aTombstone, bActive, tombstoneUnlocked, aCrashed, bCrashed,
            maxBlkA, maxSrcA, maxTgtA, maxSrcB, maxTgtB, signedAtts,
            reachedTombstoneFreezeCrashApply, reachedCrashAndResend
@@ -466,7 +469,7 @@ StandbyAttest ==
            currentEpoch, justifiedEpoch,
            nextLeafA, leaseMaxA, floorB, sourceFloorB, targetFloorB, blockSlotFloorB,
            aSeq, bSeq, bSeqAtActivation, aPendingReq, bVolatileCache,
-           reqs, receiptPool, staleReceiptAccepted,
+           reqs, receiptPool, staleReceiptAccepted, resendAfterActive,
            aRevoked, aTombstone, bActive, tombstoneUnlocked, aCrashed, bCrashed,
            maxBlkA, maxSrcA, maxTgtA, maxBlkB, slotPropCount,
            nfStage,
@@ -496,7 +499,7 @@ StandbyRefuseNonFinalityAttest ==
            nextLeafA, nextLeafB, leafUseCount,
            leaseMaxA, floorB, sourceFloorB, targetFloorB, blockSlotFloorB,
            aSeq, bSeq, bSeqAtActivation, aPendingReq, bVolatileCache,
-           reqs, receiptPool, staleReceiptAccepted,
+           reqs, receiptPool, staleReceiptAccepted, resendAfterActive,
            aRevoked, aTombstone, bActive, tombstoneUnlocked, aCrashed, bCrashed,
            maxBlkA, maxSrcA, maxTgtA, maxBlkB, maxSrcB, maxTgtB,
            slotPropCount, signedAtts,
@@ -518,7 +521,7 @@ PrimaryFreezeTombstone ==
            nextLeafA, nextLeafB, leafUseCount,
            leaseMaxA, floorB, sourceFloorB, targetFloorB, blockSlotFloorB,
            aSeq, bSeq, bSeqAtActivation, bVolatileCache,
-           reqs, receiptPool, staleReceiptAccepted,
+           reqs, receiptPool, staleReceiptAccepted, resendAfterActive,
            bActive, tombstoneUnlocked, aCrashed, bCrashed,
            maxBlkA, maxSrcA, maxTgtA, maxBlkB, maxSrcB, maxTgtB,
            slotPropCount, signedAtts,
@@ -546,7 +549,7 @@ StandbyApplyTombstone ==
            currentEpoch, justifiedEpoch,
            nextLeafA, nextLeafB, leafUseCount,
            leaseMaxA, floorB, aSeq, bSeq, aPendingReq,
-           reqs, receiptPool, staleReceiptAccepted,
+           reqs, receiptPool, staleReceiptAccepted, resendAfterActive,
            aRevoked, aTombstone, aCrashed, bCrashed,
            maxBlkA, maxSrcA, maxTgtA, maxBlkB, maxSrcB, maxTgtB,
            slotPropCount, signedAtts,
@@ -564,7 +567,7 @@ CrashOrRebootA ==
            nextLeafA, nextLeafB, leafUseCount,
            leaseMaxA, floorB, sourceFloorB, targetFloorB, blockSlotFloorB,
            aSeq, bSeq, bSeqAtActivation, bVolatileCache,
-           reqs, receiptPool, staleReceiptAccepted,
+           reqs, receiptPool, staleReceiptAccepted, resendAfterActive,
            aRevoked, aTombstone, bActive, tombstoneUnlocked, bCrashed,
            maxBlkA, maxSrcA, maxTgtA, maxBlkB, maxSrcB, maxTgtB,
            slotPropCount, signedAtts,
@@ -583,7 +586,7 @@ CrashOrRebootB ==
            nextLeafA, nextLeafB, leafUseCount,
            leaseMaxA, floorB, sourceFloorB, targetFloorB, blockSlotFloorB,
            aSeq, bSeq, bSeqAtActivation, aPendingReq,
-           reqs, receiptPool, staleReceiptAccepted,
+           reqs, receiptPool, staleReceiptAccepted, resendAfterActive,
            aRevoked, aTombstone, bActive, tombstoneUnlocked, aCrashed,
            maxBlkA, maxSrcA, maxTgtA, maxBlkB, maxSrcB, maxTgtB,
            slotPropCount, signedAtts,
@@ -607,7 +610,7 @@ ReplayStaleLeaseReceipt ==
            nextLeafA, nextLeafB, leafUseCount,
            leaseMaxA, floorB, sourceFloorB, targetFloorB, blockSlotFloorB,
            aSeq, bSeq, bSeqAtActivation, aPendingReq, bVolatileCache,
-           reqs, receiptPool,
+           reqs, receiptPool, resendAfterActive,
            aRevoked, aTombstone, bActive, tombstoneUnlocked, aCrashed, bCrashed,
            maxBlkA, maxSrcA, maxTgtA, maxBlkB, maxSrcB, maxTgtB,
            slotPropCount, signedAtts,
@@ -637,7 +640,7 @@ Next ==
 
 Spec == Init /\ [][Next]_vars
 
-\* ======================= Safety Invariants (7) =======================
+\* ======================= Safety Invariants (8) =======================
 
 ReqSet == [seq : 1..MaxSeq, targetMax : (InitLeaseMaxA + 1)..MaxEpoch]
 ReceiptSet == [seq : 1..MaxSeq, newFloor : (InitLeaseMaxA + 2)..(MaxEpoch + 1)]
@@ -663,6 +666,7 @@ TypeOK ==
     /\ reqs \subseteq ReqSet
     /\ receiptPool \subseteq ReceiptSet
     /\ staleReceiptAccepted \in BOOLEAN
+    /\ resendAfterActive \in BOOLEAN
     /\ aRevoked \in BOOLEAN
     /\ aTombstone \in TombstoneSet
     /\ bActive \in BOOLEAN
@@ -701,6 +705,9 @@ MonotonicLeaseHandshake ==
     /\ ~staleReceiptAccepted
     /\ aSeq <= bSeq
     /\ bActive => (bSeq = bSeqAtActivation)
+
+NoResendAfterActivation ==
+    ~resendAfterActive
 
 \* ======================= Reachability Probes (Negated) =======================
 
