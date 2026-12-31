@@ -11,7 +11,7 @@ use tz_signer_http::api_types::encode_hex_0x;
 use tz_signer_wire::pq_v25::{V25_PUBLIC_KEY_LEN, V5_ANCHOR_LEN};
 
 use crate::ceremony::parse_hex_fixed;
-use crate::eip8559_v6_parse::{parse_strict_u64, req_str, validate_canonical_ed25519_pk};
+use crate::eip8559_v6_codec::{parse_strict_u64, req_str, validate_canonical_ed25519_pk};
 
 pub const ERR_DUPLICATE_PUBKEY_FROZEN: &str = "DUPLICATE_PUBKEY_FROZEN";
 pub const ERR_UNVERIFIABLE_UNFROZEN_WITH_PIN: &str = "UNVERIFIABLE_UNFROZEN_WITH_PIN";

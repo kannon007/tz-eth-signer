@@ -13,7 +13,7 @@ use tz_signer_wire::CMD_GET_PUBKEYS_V25;
 
 use crate::ceremony::parse_hex_fixed;
 use crate::commands_v25::{fetch_v25_status, format_v5_mode};
-use crate::eip8559_v6_parse::validate_canonical_ed25519_pk;
+use crate::eip8559_v6_codec::validate_canonical_ed25519_pk;
 
 pub(crate) const MAX_TARGET_STATUS_FILE_BYTES: usize = 256 * 1024;
 

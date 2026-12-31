@@ -8,8 +8,6 @@
 
 #[path = "common/v25.rs"]
 mod v25;
-#[path = "common/v25_handover.rs"]
-mod v25_handover;
 
 use ed25519_dalek::{Signer as _, SigningKey};
 use sha2::{Digest, Sha256};
@@ -31,7 +29,6 @@ use tz_signer_wire::{EpochLease, TaError};
 use tz_v5::boot_seal::{compute_revocation_anchor, AnchorV5};
 use tz_v5::handover::compute_target_bound_transfer_id;
 use v25::*;
-use v25_handover::{build_import_cmd, export_to_import_req};
 
 fn boot_board(
     rng_seed: [u8; 32],

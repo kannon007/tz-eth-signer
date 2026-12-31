@@ -29,9 +29,6 @@ async fn main() {
 
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args = HttpDaemonArgs::parse();
-    if let Some(n) = args.rayon_threads {
-        let _ = rayon::ThreadPoolBuilder::new().num_threads(n).build_global();
-    }
 
     let tls_cfg = match (&args.tls_cert, &args.tls_key) {
         (Some(cert_path), Some(key_path)) => Some(build_server_config_from_files(&TlsServerPaths {

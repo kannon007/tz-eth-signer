@@ -145,35 +145,32 @@ pub async fn mtls_request_h2(
     (status, bytes)
 }
 
-pub struct HybridAdmin {
+pub struct Ed25519Admin {
     ed_sk: SigningKey,
-    xmss_sk: lean_xmss::LeanXmssExpandedSecretKey,
     pub key: AdminKey,
 }
 
-impl HybridAdmin {
-    pub fn new(ed_seed: [u8; 32], xmss_seed: [u8; 32]) -> Self {
+impl Ed25519Admin {
+    pub fn new(ed_seed: [u8; 32]) -> Self {
         let ed_sk = SigningKey::from_bytes(&ed_seed);
-        let (xmss_sk, xmss_pk) = lean_xmss::key_gen(&xmss_seed);
-        let key = AdminKey { ed25519_pk: ed_sk.verifying_key().to_bytes(), xmss_pk: Some(xmss_pk.to_bytes()) };
-        Self { ed_sk, xmss_sk, key }
+        let key = AdminKey { ed25519_pk: ed_sk.verifying_key().to_bytes(), xmss_pk: None };
+        Self { ed_sk, key }
     }
 
     pub fn sign_envelope(&self, nonce: u64, action: &AdminAction) -> Vec<u8> {
         let raw_action = postcard::to_allocvec(action).unwrap();
         let digest = admin_auth::compute_admin_signing_digest(&GVR, CHAIN_ID, NetworkClass::Mainnet, nonce, &raw_action);
         let ed_sig = self.ed_sk.sign(&digest).to_bytes();
-        let xmss_sig = lean_xmss::sign(&self.xmss_sk, &digest, nonce as u32).to_bytes().to_vec();
         let env = AdminCommandEnvelope {
             nonce,
             raw_action,
-            signatures: vec![AdminSignature { signer_index: 0, ed25519_sig: ed_sig, xmss_sig: Some(xmss_sig) }],
+            signatures: vec![AdminSignature { signer_index: 0, ed25519_sig: ed_sig, xmss_sig: None }],
         };
         encode_frame(&env).unwrap()
     }
 }
 
-pub fn make_initialized_transport(admin: &HybridAdmin) -> Arc<InProcessTransport<MemoryStorage, DeterministicTestRng, AtomicClock>> {
+pub fn make_initialized_transport(admin: &Ed25519Admin) -> Arc<InProcessTransport<MemoryStorage, DeterministicTestRng, AtomicClock>> {
     let eng = SignerEngine::open(
         MemoryStorage::new(),
         DeterministicTestRng::new([0x33; 32]),

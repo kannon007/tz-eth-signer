@@ -11,7 +11,6 @@ OUT_DIR="${OUT_DIR:-${TMPDIR:-/tmp}/tz-v5-prod-build/out}"
 BUILD_DIR="${BUILD_DIR:-${TMPDIR:-/tmp}/tz-v5-prod-build/work}"
 CARGO_CACHE_DIR="${CARGO_CACHE_DIR:-${CACHE_DIR}/cargo-v4}"
 VENDOR_DIR="${ARM_TZ_VENDOR_DIR:-${VENDOR_DIR:-${CACHE_DIR}/vendor-v4}}"
-LEANVM_DIR="${LEANVM_DIR:-}"
 TA_VERSION="${TA_VERSION:-1}"
 TA_ONLY="${TA_ONLY:-0}"
 BUILD_HARNESS="${BUILD_HARNESS:-0}"
@@ -81,17 +80,6 @@ fi
 
 if [ -d "${VENDOR_DIR}" ]; then
     DOCKER_ARGS+=(-v "${VENDOR_DIR}:/vendor:ro" -e VENDOR_DIR=/vendor)
-fi
-
-# Optional offline/proxy override for legacy V4 leanVM Git crates (`keccak256`/`lean_xmss`).
-# Never required: default builds use Cargo lockfiles / in-repo V5 crates directly.
-if [ -n "${LEANVM_DIR}" ]; then
-    if [ ! -f "${LEANVM_DIR}/crates/lean_xmss/Cargo.toml" ] || [ ! -f "${LEANVM_DIR}/crates/keccak256/Cargo.toml" ]; then
-        echo "ERROR: explicit LEANVM_DIR is invalid: ${LEANVM_DIR}" >&2
-        exit 2
-    fi
-    DOCKER_ARGS+=(-v "${LEANVM_DIR}:/leanvm:ro" -e LEANVM_LOCAL=/leanvm)
-    echo "Using explicit local leanVM override: ${LEANVM_DIR}"
 fi
 
 if [ -n "${TA_SIGN_KEY:-}" ]; then

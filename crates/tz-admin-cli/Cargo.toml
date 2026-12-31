@@ -13,7 +13,6 @@ experimental-suites = [
     "dep:lean_xmss_v25",
 ]
 v25-dev-unlocked = ["experimental-suites", "tz-signer-core/v25-dev-unlocked"]
-legacy-v4-tests = []
 default = []
 optee = ["dep:optee-teec", "tz-signer-http/optee"]
 
@@ -45,7 +44,6 @@ unicode-normalization = "0.1"
 optee-teec = { version = "0.10.0", optional = true }
 
 [dev-dependencies]
-lean_xmss = { workspace = true }
 tz-signer-core = { workspace = true, features = ["test-utils"] }
 rcgen = { version = "0.13", default-features = false, features = ["crypto", "pem", "ring"] }
 tempfile = "3"

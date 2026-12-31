@@ -30,7 +30,7 @@ use subtle::ConstantTimeEq;
 use tz_signer_core::crypto::lean_vrf::vrf_node;
 use tz_signer_wire::pq_v25_vrf::{V25_VRF_ROOT_LEN, V25_VRF_UPPER_PATH_LEN};
 
-use crate::witness_file::{write_atomic, WitnessError};
+use crate::pq_witness::{write_atomic, WitnessError};
 
 pub const TZVR5_MAGIC: [u8; 4] = *b"TZV5";
 pub const TZVR5_VERSION: u8 = 1;

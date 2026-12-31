@@ -32,7 +32,7 @@ use tz_signer_wire::pq_v25::{
     V25_UPPER_PATH_LEN,
 };
 
-use crate::witness_file::{write_atomic, WitnessError};
+use crate::pq_witness::{write_atomic, WitnessError};
 
 pub const TZW5_MAGIC: [u8; 4] = *b"TZW5";
 pub const TZW5_VERSION: u8 = 1;
@@ -59,7 +59,7 @@ pub fn v25_merkle_node(
     buf[38..42].copy_from_slice(&idx.to_be_bytes());
     buf[42..62].copy_from_slice(&children[0]);
     buf[62..82].copy_from_slice(&children[1]);
-    let digest = keccak256::hash(&buf);
+    let digest = tz_signer_core::crypto::keccak_sponge::hash(&buf);
     let mut out = [0u8; V25_ROOT_LEN];
     out.copy_from_slice(&digest[..V25_ROOT_LEN]);
     out

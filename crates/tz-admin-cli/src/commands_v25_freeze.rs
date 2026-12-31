@@ -24,7 +24,7 @@ use crate::client::{probe_private_file_writable, write_private_file_atomic};
 use crate::commands_v25::{build_v25_admin_frame, fetch_v25_status};
 use crate::commands_v25_eip8559::{execute_prepared_eip8559_import, prepare_eip8559_import_request};
 use crate::eip8559_ext_codec::build_optee_handover_attestation;
-use crate::eip8559_v6_json::{
+use crate::eip8559_v6_codec::{
     persist_eip8559_export_output, resolve_eip8559_target, Eip8559DataItemJson, Eip8559DocumentV6,
     Eip8559LeafRangeJson, Eip8559MetadataV6, Eip8559SignedAttestationJson, Eip8559SignedBlockJson,
     ParsedEip8559DocumentV6,

@@ -1,4 +1,4 @@
-#![cfg(feature = "legacy-v4-tests")]
+#![cfg(feature = "external-spec-vectors")]
 
 //! Official `ethereum/remote-signing-api` v1.4.0 `sign.yaml` Examples (All 18 Types)
 //! verifying V4 canonical `postcard` frame roundtrip + exact `signingRoot` parity.
@@ -126,7 +126,7 @@ fn remote_signing_api_v1_4_0_all_18_types_and_v4_wire_roundtrip() {
                     ForkName::Phase0 | ForkName::Altair | ForkName::Bellatrix | ForkName::Capella | ForkName::Deneb => {
                         AggregateAndProofV2Data::Phase0(parse_aggregate_and_proof_phase0(data))
                     }
-                    ForkName::Electra | ForkName::Fulu | ForkName::Gloas => {
+                    ForkName::Electra | ForkName::Fulu | ForkName::Gloas | ForkName::Heze | ForkName::Izar => {
                         AggregateAndProofV2Data::Electra(parse_aggregate_and_proof_electra(data))
                     }
                 };

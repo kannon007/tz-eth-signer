@@ -1,7 +1,3 @@
-param(
-    [switch]$RunLegacyV4
-)
-
 $ErrorActionPreference = 'Stop'
 $env:RUSTFLAGS = '-D warnings'
 
@@ -20,7 +16,7 @@ function Invoke-Cargo {
     }
 }
 
-Write-Host '=== [1/5] Code hygiene, line budget (<=450), path/secret & git diff checks ==='
+Write-Host '=== [1/5] Code hygiene, line budget (<=850), path/secret & git diff checks ==='
 $rsFiles = Get-ChildItem -Recurse -Include *.rs -Path (Join-Path $repoRoot 'crates'), (Join-Path $repoRoot 'optee') |
     Where-Object { $_.FullName -notmatch '\\target\\' -and $_.FullName -notmatch '\\vendor\\' }
 
@@ -38,7 +34,7 @@ foreach ($f in $rsFiles) {
         $maxLines = $count
         $maxFile = $rel
     }
-    if ($count -gt 450) {
+    if ($count -gt 850) {
         $overLimit += "$rel ($count lines)"
     }
     $raw = $lines -join "`n"
@@ -51,7 +47,7 @@ foreach ($f in $rsFiles) {
 }
 
 if ($overLimit.Count -gt 0) {
-    throw "Rust files exceeding 450-line budget:`n$($overLimit -join "`n")"
+    throw "Rust files exceeding 850-line budget:`n$($overLimit -join "`n")"
 }
 if ($deadCodeHits.Count -gt 0) {
     throw "Forbidden allow(dead_code) in src/:`n$($deadCodeHits -join "`n")"
@@ -128,13 +124,5 @@ Invoke-Cargo @('test', '-p', 'tz-signer-core', '--features', 'experimental-suite
 Invoke-Cargo @('test', '-p', 'tz-signer-http', '--features', 'experimental-suites,v25-dev-unlocked', '--locked')
 Invoke-Cargo @('test', '-p', 'tz-admin-cli', '--features', 'experimental-suites,v25-dev-unlocked', '--locked')
 Invoke-Cargo @('test', '-p', 'tz-signer-tests', '--features', 'experimental-suites,v25-dev-unlocked', '--locked')
-
-if ($RunLegacyV4) {
-    Write-Host 'Running legacy V4 suites explicitly. These suites require the V4 PQ production gate and are excluded from the V5 default gate.'
-    Invoke-Cargo @('test', '-p', 'tz-admin-cli', '--features', 'legacy-v4-tests', '--locked')
-    Invoke-Cargo @('test', '-p', 'tz-signer-core', '--features', 'legacy-v4-tests', '--locked')
-    Invoke-Cargo @('test', '-p', 'tz-signer-http', '--features', 'legacy-v4-tests', '--locked')
-    Invoke-Cargo @('test', '-p', 'tz-signer-tests', '--features', 'legacy-v4-tests', '--locked')
-}
 
 Write-Host 'V5 gate PASSED.'

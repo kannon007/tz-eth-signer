@@ -1,5 +1,5 @@
-//! Subcommand execution helper for `import` (ERC-2335 BLS keystore, `pq_psk`-wrapped PQ/Dual key
-//! bundles, and quantum-safe encrypted vault `--backup` restore).
+//! Subcommand execution helper for `import` (ERC-2335 BLS keystore, `pq_psk`-wrapped BLS key,
+//! and quantum-safe encrypted vault `--backup` restore).
 
 use std::fs;
 use std::path::PathBuf;
@@ -9,8 +9,7 @@ use tz_signer_core::crypto::bls::BlsSecretKey;
 use tz_signer_http::api_types::parse_hex_vec;
 use tz_signer_http::transport::TeeTransport;
 use tz_signer_wire::{
-    AdminAction, AdminResponse, Bytes32, KeyImportSecret, NetworkClass, MAX_BATCH_SIZE,
-    SCHEME_BLS, SCHEME_DUAL_BLS_XMSS, SCHEME_LEAN_XMSS,
+    AdminAction, AdminResponse, Bytes32, KeyImportSecret, NetworkClass, MAX_BATCH_SIZE, SCHEME_BLS,
 };
 use zeroize::Zeroizing;
 
@@ -30,9 +29,6 @@ pub(crate) struct ImportSecrets {
     pub password_file: Option<PathBuf>,
     pub password_stdin: bool,
     pub bls_sk_file: Option<PathBuf>,
-    pub xmss_seed_file: Option<PathBuf>,
-    pub vrf_seed_file: Option<PathBuf>,
-    pub vrf_chunk_idx: u64,
     pub backup: Option<PathBuf>,
     pub backup_x25519_sk_file: Option<PathBuf>,
     pub backup_pq_psk_file: Option<PathBuf>,
@@ -52,15 +48,8 @@ pub(crate) fn run_import(
         .ok_or("import requires --pq-psk-file <path> or --pq-psk-stdin")?;
 
     if let Some(backup_path) = s.backup {
-        if s.keystore.is_some()
-            || s.bls_sk_file.is_some()
-            || s.xmss_seed_file.is_some()
-            || s.vrf_seed_file.is_some()
-        {
-            return Err(
-                "--backup cannot be combined with --keystore, --bls-sk-file, --xmss-seed-file, or --vrf-seed-file"
-                    .into(),
-            );
+        if s.keystore.is_some() || s.bls_sk_file.is_some() {
+            return Err("--backup cannot be combined with --keystore or --bls-sk-file".into());
         }
         let sk_path = s
             .backup_x25519_sk_file
@@ -96,10 +85,10 @@ pub(crate) fn run_import(
         }
         let live: Vec<(u16, KeyImportSecret)> = entries
             .into_iter()
-            .filter(|(_, sec)| sec.bls_sk.is_some() || sec.xmss_seed.is_some() || sec.vrf_seed.is_some())
+            .filter(|(scheme_id, sec)| *scheme_id == SCHEME_BLS && sec.bls_sk.is_some())
             .collect();
         if live.is_empty() {
-            return Err("backup contains no restorable validator keys".into());
+            return Err("backup contains no restorable BLS validator keys".into());
         }
 
         let mut all_imported = Vec::with_capacity(live.len());
@@ -130,36 +119,28 @@ pub(crate) fn run_import(
 
     let (st, _) = fetch_status_and_pubkeys(tr)?;
     let nonce = auth.nonce.unwrap_or(st.admin_nonce + 1);
-    let bls_opt: Option<Zeroizing<Bytes32>> = if let Some(ks_path) = s.keystore {
+    let bls_sk: Zeroizing<Bytes32> = if let Some(ks_path) = s.keystore {
         let raw = fs::read_to_string(&ks_path).map_err(|e| format!("read keystore: {e}"))?;
         let pw = load_optional_secret_string(s.password_file.as_deref(), s.password_stdin, "password")?
             .ok_or("--keystore requires --password-file <path> or --password-stdin")?;
-        Some(decrypt_keystore_json(&raw, &pw)?.secret_key)
+        decrypt_keystore_json(&raw, &pw)?.secret_key
     } else if let Some(sk_path) = s.bls_sk_file {
         let sk = read_secret_hex32_file(&sk_path, "bls-sk")?;
         BlsSecretKey::from_bytes(&sk).map_err(|e| format!("invalid BLS sk: {e}"))?;
-        Some(sk)
+        sk
     } else {
-        None
-    };
-    let xmss_opt = s.xmss_seed_file.as_deref().map(|p| read_secret_hex32_file(p, "xmss-seed")).transpose()?;
-    let vrf_opt = s.vrf_seed_file.as_deref().map(|p| read_secret_hex32_file(p, "vrf-seed")).transpose()?;
-    let scheme_id = match (bls_opt.is_some(), xmss_opt.is_some()) {
-        (true, true) => SCHEME_DUAL_BLS_XMSS,
-        (true, false) => SCHEME_BLS,
-        (false, true) => SCHEME_LEAN_XMSS,
-        (false, false) => return Err("import requires --keystore, --bls-sk-file, --xmss-seed-file, or --backup".into()),
+        return Err("import requires --keystore, --bls-sk-file, or --backup".into());
     };
     let secret = KeyImportSecret {
-        bls_sk: bls_opt.as_deref().copied(),
-        xmss_seed: xmss_opt.as_deref().copied(),
+        bls_sk: Some(*bls_sk),
+        xmss_seed: None,
         xmss_pk: None,
-        vrf_seed: vrf_opt.as_deref().copied(),
+        vrf_seed: None,
         vrf_root: None,
-        vrf_chunk_idx: s.vrf_chunk_idx,
+        vrf_chunk_idx: 0,
     };
     let bundle = seal_key_import_bundle(
-        scheme_id, &secret, &st.import_x25519_pk, &dest_psk,
+        SCHEME_BLS, &secret, &st.import_x25519_pk, &dest_psk,
         &st.genesis_validators_root, st.chain_id, st.network_class, nonce,
     )?;
     let resp = dispatch_admin_with_status(

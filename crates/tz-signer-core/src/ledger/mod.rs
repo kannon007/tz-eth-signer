@@ -3,7 +3,6 @@ pub mod storage;
 pub mod swm_codec;
 #[cfg(any(test, feature = "test-utils"))]
 pub mod test_storage;
-pub mod xmss_region;
 
 pub use bls_eip3076::{BlsSlashingRecord, InterchangeImportResult, SlashingError};
 pub use storage::{
@@ -13,7 +12,7 @@ pub use storage::{
     V5_OBJ_COLD_A, V5_OBJ_COLD_B, V5_OBJ_MANIFEST_A, V5_OBJ_MANIFEST_B, V5_OBJ_SDIR_A,
     V5_OBJ_SDIR_B, V5_OBJ_SWM_A, V5_OBJ_SWM_B, V5_OBJ_VAULT_A, V5_OBJ_VAULT_B,
 };
-pub use xmss_region::{
-    validate_region_bounds, HotLedger, LedgerError, SlidingWindow128, SlidingWindow64,
-    SlotLedgerRecord, VrfWindow64, DPA_MAX_STRIKES, SWM_V4_RECORD_SIZE,
+pub use swm_codec::{
+    validate_region_bounds, HotLedger, LedgerError, SlotLedgerRecord, DPA_MAX_STRIKES,
+    SWM_V4_RECORD_SIZE,
 };

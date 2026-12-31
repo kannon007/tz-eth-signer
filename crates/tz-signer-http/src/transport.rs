@@ -8,9 +8,8 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use tz_signer_core::{EntropySource, MonotonicClock, SecureStorage, SignerEngine};
 use tz_signer_wire::{
-    decode_frame, encode_frame, TaError, TaResult, CMD_ADMIN, CMD_DERIVE_R0,
-    CMD_EXPORT_PUBLIC_LEAVES, CMD_FINALIZE_TREE, CMD_GET_PUBKEYS, CMD_GET_STATUS, CMD_INIT,
-    CMD_SIGN_BATCH, MAX_WIRE_MESSAGE_SIZE, TZ_SIGNER_TA_UUID,
+    decode_frame, encode_frame, TaError, TaResult, CMD_ADMIN, CMD_GET_PUBKEYS, CMD_GET_STATUS,
+    CMD_INIT, CMD_SIGN_BATCH, MAX_WIRE_MESSAGE_SIZE, TZ_SIGNER_TA_UUID,
 };
 #[cfg(feature = "experimental-suites")]
 use tz_signer_wire::{
@@ -43,7 +42,7 @@ pub trait TeeTransport: Send + Sync {
 /// Returns `true` ONLY for strictly read-only SMC commands safe to retry on `ShortBuffer`.
 pub const fn is_read_only_cmd(cmd_id: u32) -> bool {
     match cmd_id {
-        CMD_GET_STATUS | CMD_GET_PUBKEYS | CMD_EXPORT_PUBLIC_LEAVES | CMD_DERIVE_R0 => true,
+        CMD_GET_STATUS | CMD_GET_PUBKEYS => true,
         #[cfg(feature = "experimental-suites")]
         CMD_STATUS_V25
         | CMD_GET_PUBKEYS_V25
@@ -64,10 +63,7 @@ pub const fn output_capacity_for_cmd(cmd_id: u32) -> usize {
         CMD_GET_STATUS => 32 * 1024,
         CMD_GET_PUBKEYS => MAX_WIRE_MESSAGE_SIZE,
         CMD_ADMIN => 1024 * 1024,
-        CMD_EXPORT_PUBLIC_LEAVES => 64 * 1024,
-        CMD_DERIVE_R0 => 16 * 1024,
         CMD_SIGN_BATCH => 256 * 1024,
-        CMD_FINALIZE_TREE => 16 * 1024,
         #[cfg(feature = "experimental-suites")]
         CMD_INIT_V25 => 8 * 1024,
         #[cfg(feature = "experimental-suites")]

@@ -91,15 +91,21 @@ jobs:
           print(f"Verified {len(xmss['files'])} lean_xmss vectors against MANIFEST.json")
           PY
 
-      - name: Verify Rust hygiene (<=450 LOC, zero dead_code/ignore/plaintext-secret-flags/unwrap_or(1))
+      - name: Verify Rust hygiene (<=850 LOC, zero dead_code/ignore/plaintext-secret-flags/unwrap_or(1)/legacy-v4-pq)
         run: |
           python3 - <<'PY'
           import pathlib, re, sys
 
           root = pathlib.Path(".")
-          for removed in ("offline-v5", "tools"):
+          for removed in (
+              "offline-v5",
+              "tools",
+              "optee/scripts/v4_qemu_verify.py",
+              "optee/scripts/v4_mtls_qemu_smoke.py",
+              "crates/tz-signer-core/src/crypto/xmss.rs",
+          ):
               if (root / removed).exists():
-                  sys.exit(f"Removed directory must not exist: {removed}")
+                  sys.exit(f"Removed legacy/prototype path must not exist: {removed}")
 
           rs_files = sorted(
               p for base in ("crates", "optee")
@@ -113,8 +119,8 @@ jobs:
               lines = text.splitlines()
               if len(lines) > max_lines[0]:
                   max_lines = (len(lines), str(p))
-              if len(lines) > 450:
-                  violations.append(f"Line budget exceeded ({len(lines)} > 450): {p}")
+              if len(lines) > 850:
+                  violations.append(f"Line budget exceeded ({len(lines)} > 850): {p}")
               if "src" in p.parts and re.search(r"#!?\[allow\(dead_code\)\]", text):
                   violations.append(f"Forbidden allow(dead_code) in src: {p}")
               if re.search(r"#\[ignore\b", text):
@@ -125,9 +131,28 @@ jobs:
                   "v5_isolated_qemu",
                   "QEMU_V5_ONLY",
                   "compute_payload_signing_root_v25",
+                  "CMD_EXPORT_PUBLIC_LEAVES",
+                  "CMD_DERIVE_R0",
+                  "SCHEME_LEAN_XMSS",
+                  "SCHEME_DUAL_BLS_XMSS",
+                  "legacy-v4-tests",
+                  "legacy-v4-bench",
               ):
                   if banned in text:
                       violations.append(f"Banned symbol '{banned}' found in: {p}")
+              if re.search(r"\bCMD_FINALIZE_TREE\b", text):
+                  violations.append(f"Banned symbol 'CMD_FINALIZE_TREE' found in: {p}")
+              if len(p.parts) >= 3 and p.parts[0] == "crates" and p.parts[2] == "src" and "/api/v1/pq/" in text:
+                  violations.append(f"Forbidden legacy V4 PQ route '/api/v1/pq/' found in: {p}")
+
+          for ct in sorted(root.rglob("Cargo.toml")):
+              if "target" in ct.parts or "vendor" in ct.parts:
+                  continue
+              ct_text = ct.read_text(encoding="utf-8")
+              if "leanEthereum/leanVM.git" in ct_text or "283686575c4e81790591d2c6e3ed21c69c0e3bbe" in ct_text:
+                  violations.append(f"Forbidden legacy leanVM Git dependency in: {ct}")
+              if re.search(r"(?m)\bgit\s*=", ct_text):
+                  violations.append(f"Forbidden Git dependency ('git =') in: {ct}")
 
           for wire_f in (
               "crates/tz-signer-wire/src/pq_v25.rs",

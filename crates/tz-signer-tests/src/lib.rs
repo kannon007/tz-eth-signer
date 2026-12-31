@@ -1,9 +1,5 @@
-//! Shared zero-mock test & benchmark harness utilities for `tz-eth-signer` V4.
+//! Shared zero-mock test harness utilities for `tz-eth-signer`.
 
-pub mod bench_report;
-#[cfg(feature = "legacy-v4-bench")]
-pub mod bench_runners;
-pub mod pq_helpers;
 pub mod yaml_parsers;
 
 use std::fs;
@@ -17,10 +13,6 @@ use tz_signer_wire::{
     AdminAction, AdminCommandEnvelope, AdminSignature, Bytes32, Bytes64, NetworkClass, Root,
 };
 
-pub use pq_helpers::{
-    grind_least_c_single, grind_least_c_striped, vrf_witness_from_heap, warm_top_and_bottom,
-    warm_tree_setup_parallel, warm_vrf_chunk, AtomicClock, FlatXmssTree,
-};
 pub use tz_signer_core::ledger::storage::test_harness::{
     DeterministicTestRng, MemoryStorage, TestMonotonicClock,
 };
@@ -248,11 +240,9 @@ pub fn ed25519_keypair(seed: Bytes32) -> (SigningKey, Bytes32) {
     (sk, pk)
 }
 
-pub type LegacySigner = dyn Fn(&Bytes32, u32) -> Vec<u8>;
-
-/// Builds a real V4 M-of-N `AdminCommandEnvelope` (Ed25519 or Hybrid `Ed25519 + leanXMSS(leaf=nonce)`).
+/// Builds a real V4.1 M-of-N Ed25519 `AdminCommandEnvelope`.
 pub fn sign_admin_v4(
-    signers: &[(u8, &SigningKey, Option<&LegacySigner>)],
+    signers: &[(u8, &SigningKey)],
     gvr: &Root,
     chain_id: u64,
     network_class: NetworkClass,
@@ -263,15 +253,12 @@ pub fn sign_admin_v4(
     let digest = admin_auth::compute_admin_signing_digest(gvr, chain_id, network_class, nonce, &raw_action);
     let signatures = signers
         .iter()
-        .map(|&(signer_index, ed_sk, xmss_sk)| {
+        .map(|&(signer_index, ed_sk)| {
             let ed25519_sig: Bytes64 = ed_sk.sign(&digest).to_bytes();
-            let xmss_sig = xmss_sk.map(|sk| {
-                sk(&digest, u32::try_from(nonce).expect("u32 nonce"))
-            });
             AdminSignature {
                 signer_index,
                 ed25519_sig,
-                xmss_sig,
+                xmss_sig: None,
             }
         })
         .collect();

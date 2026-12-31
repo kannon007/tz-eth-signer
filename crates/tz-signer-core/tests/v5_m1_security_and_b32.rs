@@ -12,10 +12,6 @@
 
 #[path = "common/v25.rs"]
 mod v25;
-#[path = "common/v25_ceremony.rs"]
-mod v25_ceremony;
-#[path = "common/v25_handover.rs"]
-mod v25_handover;
 
 use ed25519_dalek::{Signer as _, SigningKey};
 use tz_signer_core::crypto::admin_auth_v25::{
@@ -45,8 +41,6 @@ use tz_signer_wire::pq_v25_ext::{
 use tz_signer_wire::pq_v25_handover::EmergencySkipAheadRecoverV25;
 use tz_signer_wire::*;
 use v25::*;
-use v25_ceremony::stage_ceremony_at_chunk_4095_tail;
-use v25_handover::build_import_cmd;
 
 fn stage_b32_slot(
     eng: &mut SignerEngine<MemoryStorage, DeterministicTestRng, TestMonotonicClock>,

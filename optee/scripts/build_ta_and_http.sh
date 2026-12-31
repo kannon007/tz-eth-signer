@@ -81,37 +81,6 @@ tar -C "${SRC_ROOT}" \
     --exclude='__pycache__' \
     -cf - "${TAR_ITEMS[@]}" | tar -C "${WORK_DIR}" -xf -
 
-if [ -n "${LEANVM_LOCAL:-}" ]; then
-    if [ ! -f "${LEANVM_LOCAL}/crates/lean_xmss/Cargo.toml" ] || [ ! -f "${LEANVM_LOCAL}/crates/keccak256/Cargo.toml" ]; then
-        echo "ERROR: explicit LEANVM_LOCAL is invalid: ${LEANVM_LOCAL}" >&2
-        exit 42
-    fi
-    if [ "${BUILD_HARNESS}" = "1" ] && [ -f "${WORK_DIR}/optee/qemu-harness/Cargo.toml" ]; then
-        python3 - "${WORK_DIR}/optee/qemu-harness/Cargo.toml" "${LEANVM_LOCAL}" <<'PY'
-import pathlib, sys, re
-p = pathlib.Path(sys.argv[1])
-root = sys.argv[2]
-s = p.read_text()
-s = re.sub(r'^keccak256\s*=.*$', f'keccak256 = {{ path = "{root}/crates/keccak256" }}', s, flags=re.M)
-s = re.sub(r'^lean_xmss\s*=.*$', f'lean_xmss = {{ path = "{root}/crates/lean_xmss" }}', s, flags=re.M)
-p.write_text(s)
-PY
-        rm -f "${WORK_DIR}/optee/qemu-harness/Cargo.lock"
-    fi
-    if [ -f "${WORK_DIR}/Cargo.toml" ]; then
-        python3 - "${WORK_DIR}/Cargo.toml" "${LEANVM_LOCAL}" <<'PY'
-import pathlib, sys, re
-p = pathlib.Path(sys.argv[1])
-root = sys.argv[2]
-s = p.read_text()
-s = re.sub(r'^keccak256\s*=.*$', f'keccak256 = {{ path = "{root}/crates/keccak256" }}', s, flags=re.M)
-s = re.sub(r'^lean_xmss\s*=.*$', f'lean_xmss = {{ path = "{root}/crates/lean_xmss" }}', s, flags=re.M)
-p.write_text(s)
-PY
-        rm -f "${WORK_DIR}/Cargo.lock"
-    fi
-fi
-
 # Strip any Windows CRLF on Cargo manifests/locks just in case
 find "${WORK_DIR}" -maxdepth 4 -name 'Cargo.*' -exec sed -i 's/\r$//' {} +
 
@@ -154,7 +123,7 @@ echo "=== [1/4] Building tz-signer-ta (AArch64 OP-TEE S-EL0 no_std TA, ta_featur
 # (providing wide margin inside OP-TEE S-EL0 256 KiB TA stacks).
 TA_LOCK_ARGS=()
 TA_FEATURE_ARGS=()
-  if [ -f "${WORK_DIR}/crates/tz-signer-ta/Cargo.lock" ] && [ -z "${LEANVM_LOCAL:-}" ]; then
+if [ -f "${WORK_DIR}/crates/tz-signer-ta/Cargo.lock" ]; then
     TA_LOCK_ARGS+=(--locked)
 fi
 if [ -n "${TA_FEATURES}" ]; then
@@ -204,7 +173,7 @@ if [ "${BUILD_HARNESS}" = "1" ] && [ -f "${WORK_DIR}/optee/qemu-harness/Cargo.to
     if [ -n "${HARNESS_FEATURES}" ]; then
         HARNESS_EXTRA_ARGS+=(--features "${HARNESS_FEATURES}")
     fi
-    if [ -f "${WORK_DIR}/optee/qemu-harness/Cargo.lock" ] && [ -z "${LEANVM_LOCAL:-}" ]; then
+    if [ -f "${WORK_DIR}/optee/qemu-harness/Cargo.lock" ]; then
         HARNESS_LOCK_ARGS+=(--locked)
     fi
     (

@@ -175,23 +175,62 @@ if ($buildSh -notmatch 'HARNESS_FEATURES="\$\{HARNESS_FEATURES:-\}"') {
     throw 'optee/scripts/build_ta_and_http.sh must default HARNESS_FEATURES="${HARNESS_FEATURES:-}"'
 }
 
-Write-Host '=== [4/7] Prototype removal, dead-symbol & panic-free invariants ==='
-foreach ($removedDir in @('offline-v5', 'tools')) {
-    if (Test-Path -LiteralPath (Join-Path $repoRoot $removedDir)) {
-        throw "Removed prototype directory still exists: $removedDir"
+Write-Host '=== [4/7] Prototype removal, dead-symbol, anti-resurrection & panic-free invariants ==='
+foreach ($removedPath in @(
+    'offline-v5',
+    'tools',
+    'optee\scripts\v4_qemu_verify.py',
+    'optee\scripts\v4_mtls_qemu_smoke.py',
+    'crates\tz-signer-core\src\crypto\xmss.rs'
+)) {
+    if (Test-Path -LiteralPath (Join-Path $repoRoot $removedPath)) {
+        throw "Removed legacy/prototype path must not exist: $removedPath"
     }
 }
 
 $rsFiles = Get-ChildItem -Recurse -Include *.rs -Path (Join-Path $repoRoot 'crates'), (Join-Path $repoRoot 'optee') |
     Where-Object { $_.FullName -notmatch '\\target\\' -and $_.FullName -notmatch '\\vendor\\' }
 
-$bannedSymbols = @('V25Registry', 'offline-v5', 'v5_isolated_qemu', 'QEMU_V5_ONLY', 'compute_payload_signing_root_v25')
+$bannedSymbols = @(
+    'V25Registry',
+    'offline-v5',
+    'v5_isolated_qemu',
+    'QEMU_V5_ONLY',
+    'compute_payload_signing_root_v25',
+    'CMD_EXPORT_PUBLIC_LEAVES',
+    'CMD_DERIVE_R0',
+    'CMD_FINALIZE_TREE',
+    'SCHEME_LEAN_XMSS',
+    'SCHEME_DUAL_BLS_XMSS',
+    'legacy-v4-tests',
+    'legacy-v4-bench'
+)
 foreach ($f in $rsFiles) {
     $raw = Get-Content -LiteralPath $f.FullName -Raw
+    $rel = $f.FullName.Substring($repoRoot.Length + 1)
     foreach ($sym in $bannedSymbols) {
-        if ($raw -match [regex]::Escape($sym)) {
+        if ($sym -eq 'CMD_FINALIZE_TREE') {
+            if ($raw -match '\bCMD_FINALIZE_TREE\b') {
+                throw "Forbidden legacy/prototype symbol '$sym' found in $($f.FullName)"
+            }
+        } elseif ($raw -match [regex]::Escape($sym)) {
             throw "Forbidden legacy/prototype symbol '$sym' found in $($f.FullName)"
         }
+    }
+    if ($rel -match '^crates\\[^\\]+\\src\\' -and $raw -match '/api/v1/pq/') {
+        throw "Forbidden legacy V4 PQ route '/api/v1/pq/' found in $rel"
+    }
+}
+
+$cargoTomls = Get-ChildItem -Recurse -Filter 'Cargo.toml' -Path $repoRoot |
+    Where-Object { $_.FullName -notmatch '\\target\\' -and $_.FullName -notmatch '\\vendor\\' }
+foreach ($ct in $cargoTomls) {
+    $raw = Get-Content -LiteralPath $ct.FullName -Raw
+    if ($raw -match 'leanEthereum/leanVM\.git' -or $raw -match '283686575c4e81790591d2c6e3ed21c69c0e3bbe') {
+        throw "Forbidden legacy leanVM Git dependency found in $($ct.FullName)"
+    }
+    if ($raw -match '(?m)\bgit\s*=') {
+        throw "Forbidden Git dependency ('git =') found in $($ct.FullName)"
     }
 }
 

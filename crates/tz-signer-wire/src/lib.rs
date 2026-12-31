@@ -95,24 +95,51 @@ mod tests {
     }
 
     #[test]
-    fn xmss_layer_sig_bytes_and_witness_roundtrip() {
-        let layer = XmssLayerSig {
-            randomizer: [0x5a; 16],
-            chain_values: [[0x7c; 16]; XMSS_V],
-            path: [[0x9e; 16]; XMSS_LAYER_HEIGHT],
-        };
-        let raw = layer.to_bytes();
-        assert_eq!(raw.len(), XMSS_LAYER_SIG_LEN);
-        assert_eq!(XmssLayerSig::from_bytes(&raw), layer);
-
-        let witness = XmssWitness {
-            bottom_root: [0x34; 16],
-            top_signature: layer,
-            bottom_path: [[0x12; 16]; XMSS_LAYER_HEIGHT],
-        };
-        let frame = encode_frame(&witness).unwrap();
-        assert!(frame.len() < 1600);
-        assert_eq!(decode_frame::<XmssWitness>(&frame).unwrap(), witness);
+    fn admin_action_postcard_discriminants_locked_for_ta_min_output_capacity() {
+        let cases: &[(u8, AdminAction)] = &[
+            (0, AdminAction::GenerateKey { scheme_id: SCHEME_BLS, with_vrf: false, inline_finalize_top: false }),
+            (1, AdminAction::ImportEncryptedKeys { bundles: alloc::vec![] }),
+            (2, AdminAction::DisableKey { slot_id: ValidatorSlotId(0) }),
+            (3, AdminAction::ExportEncryptedBackup { recipient_x25519_pk: [0u8; 32] }),
+            (4, AdminAction::UpdateEpochLease { lease: EpochLease { min_epoch: 0, max_epoch: 1 } }),
+            (5, AdminAction::SkipAheadRecover { slot_id: ValidatorSlotId(0), new_lease: EpochLease { min_epoch: 0, max_epoch: 1 }, reset_dpa_strikes: false }),
+            (6, AdminAction::RotateAdminSet { new_policy: AdminPolicy { threshold: 1, signers: alloc::vec![] } }),
+            (7, AdminAction::UpdatePolicy {
+                policy: PolicyConfig {
+                    preset: NetworkPreset::Mainnet,
+                    capella_fork_version: None,
+                    allow_any_fee_recipient: false,
+                    fee_recipient_allowlist: alloc::vec![],
+                    max_gas_limit: 30_000_000,
+                    allow_voluntary_exit: false,
+                    allow_deposit: false,
+                    allow_builder_request_auth: false,
+                    genesis_time: None,
+                    pq_mode: PqConsensusMode::PqGasper8530,
+                },
+            }),
+            (8, AdminAction::SignPreSignedExit {
+                slot_id: ValidatorSlotId(0),
+                fork_info: ForkInfo {
+                    fork: Fork { previous_version: [0; 4], current_version: [0; 4], epoch: 0 },
+                    genesis_validators_root: [0; 32],
+                },
+                voluntary_exit: VoluntaryExit { epoch: 0, validator_index: 0 },
+            }),
+            (9, AdminAction::ImportSlashingInterchange {
+                interchange: InterchangeData {
+                    format_version: 5,
+                    genesis_validators_root: [0; 32],
+                    data: alloc::vec![],
+                },
+            }),
+            (10, AdminAction::ExportSlashingInterchange),
+            (11, AdminAction::ResetDpaLockout { slot_id: ValidatorSlotId(0) }),
+        ];
+        for (expected_disc, action) in cases {
+            let encoded = postcard::to_allocvec(action).expect("encode AdminAction");
+            assert_eq!(encoded.first().copied(), Some(*expected_disc), "discriminant mismatch for {action:?}");
+        }
     }
 
     #[test]

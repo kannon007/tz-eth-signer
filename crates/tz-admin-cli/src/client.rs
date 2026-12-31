@@ -11,10 +11,7 @@ use std::time::Duration;
 use rustls::{ClientConfig, RootCertStore};
 use rustls_pki_types::{CertificateDer, PrivateKeyDer};
 use tz_signer_http::transport::{TeeError, TeeTransport};
-use tz_signer_wire::{
-    decode_frame, ValidatorSlotId, XmssWitness, CMD_ADMIN, CMD_DERIVE_R0,
-    CMD_EXPORT_PUBLIC_LEAVES, CMD_FINALIZE_TREE, CMD_GET_PUBKEYS, CMD_GET_STATUS, CMD_INIT,
-};
+use tz_signer_wire::{CMD_ADMIN, CMD_GET_PUBKEYS, CMD_GET_STATUS, CMD_INIT};
 #[cfg(feature = "experimental-suites")]
 use tz_signer_wire::{
     CMD_ADMIN_V25, CMD_EIP8559_EXPORT_V25, CMD_EIP8559_IMPORT_V25, CMD_EXPORT_LEVEL10_ROOTS_V25,
@@ -58,34 +55,12 @@ impl UreqAdminTransport {
         Ok(Self { base_url, agent: builder.build() })
     }
 
-    /// Fetches a pre-warmed `XmssWitness` from the daemon's disk cache (`/api/v1/tz/witness/{slot}/{leaf}`).
-    pub fn fetch_witness(&self, slot_id: ValidatorSlotId, leaf_index: u32) -> Result<XmssWitness, String> {
-        let url = format!("{}/api/v1/tz/witness/{}/{}", self.base_url, slot_id.0, leaf_index);
-        let safe_url = crate::diag::sanitize_url_arg(&url);
-        let resp = self
-            .agent
-            .get(&url)
-            .call()
-            .map_err(|e| {
-                format!(
-                    "GET {safe_url}: {}",
-                    crate::diag::redact_urls_in_text(&e.to_string())
-                )
-            })?;
-        let mut buf = Vec::new();
-        resp.into_reader().take(64 * 1024).read_to_end(&mut buf).map_err(|e| e.to_string())?;
-        decode_frame(&buf).map_err(|e| format!("decode witness failed: {e}"))
-    }
-
     fn cmd_endpoint(&self, cmd_id: u32) -> Result<(&'static str, String), TeeError> {
         let (method, path) = match cmd_id {
             CMD_GET_STATUS => ("GET", "/api/v1/tz/status"),
             CMD_GET_PUBKEYS => ("GET", "/api/v1/tz/pubkeys"),
             CMD_INIT => ("POST", "/api/v1/tz/init"),
             CMD_ADMIN => ("POST", "/api/v1/tz/admin"),
-            CMD_EXPORT_PUBLIC_LEAVES => ("POST", "/api/v1/tz/export-leaves"),
-            CMD_FINALIZE_TREE => ("POST", "/api/v1/tz/finalize-tree"),
-            CMD_DERIVE_R0 => ("POST", "/api/v1/tz/derive-r0"),
             #[cfg(feature = "experimental-suites")]
             CMD_INIT_V25 => ("POST", "/api/v1/tz/v25/init"),
             #[cfg(feature = "experimental-suites")]

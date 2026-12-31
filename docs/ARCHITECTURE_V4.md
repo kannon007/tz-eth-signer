@@ -1,8 +1,7 @@
-# `tz-eth-signer` V4.1 Architecture Specification
+# `tz-eth-signer` V4.1 Architecture Specification (Production BLS Active / V4 PQ Retired)
 
-> **Status**: Authoritative Architecture (Branch: `feat/v4-pq-architecture`)  
-> **Target**: Lido LEGO RFP #12209 + [Amendment 1 (Post-Quantum `leanXMSS`)](https://research.lido.fi/t/12209/21)  
-> **Supersedes**: Phase-0 BLS-only architecture (`v0.1.0-phase0`; legacy code permanently removed from this branch)  
+> **Status**: **Production BLS12-381 V4.1 Engine Active** (`TA_FEATURES=""`, `SWM_V4_RECORD_SIZE = 84 B` with `[24..80)` `reserved_v4_compat`, `TZV4` on-disk layout compatible). **Legacy V4 PQ (`leanXMSS` rev `28368657`, V4 VRF, `/api/v1/pq/*`, `.tzwt`/`.tzvr`) was permanently retired and removed in `v0.6.0` (M3)** in favor of the clean-slate V5 PQ architecture in [`docs/ARCHITECTURE_V5.md`](ARCHITECTURE_V5.md).
+> **Target**: Lido LEGO RFP #12209 (Production BLS12-381 Web3Signer v1.4.0 Remote Signer)
 > **License**: Dual `MIT OR Apache-2.0` (`Rust >= 1.96`, pinned via `rust-version = "1.96"`)
 
 ---

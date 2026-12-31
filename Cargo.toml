@@ -15,7 +15,7 @@ exclude = [
 ]
 
 [workspace.package]
-version = "0.5.0-rc.4"
+version = "0.6.0"
 edition = "2021"
 rust-version = "1.96"
 license = "MIT OR Apache-2.0"
@@ -38,22 +38,11 @@ postcard = { version = "1.1", default-features = false, features = ["alloc"] }
 zeroize = { version = "1.8.1", default-features = false, features = ["alloc", "derive"] }
 subtle = { version = "2.6.1", default-features = false }
 
-# Normal World & verification reference crates (std, pinned EF leanVM rev 28368657)
-keccak256 = { git = "https://github.com/leanEthereum/leanVM.git", rev = "283686575c4e81790591d2c6e3ed21c69c0e3bbe" }
-lean_xmss = { git = "https://github.com/leanEthereum/leanVM.git", rev = "283686575c4e81790591d2c6e3ed21c69c0e3bbe" }
-proptest = "1.6"
-
-# Optimize heavy crypto & PQ reference crates during `cargo test` without skipping any checks.
+# Optimize heavy crypto crates during `cargo test` without skipping any checks.
 [profile.test]
 opt-level = 2
 
 [profile.dev.package.keccak]
-opt-level = 3
-
-[profile.dev.package.keccak256]
-opt-level = 3
-
-[profile.dev.package.lean_xmss]
 opt-level = 3
 
 [profile.dev.package.blst]

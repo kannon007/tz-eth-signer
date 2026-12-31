@@ -5,10 +5,6 @@
 
 #[path = "common/v25.rs"]
 mod v25;
-#[path = "common/v25_ceremony.rs"]
-mod v25_ceremony;
-#[path = "common/v25_handover.rs"]
-mod v25_handover;
 
 use ed25519_dalek::SigningKey;
 use tz_signer_core::crypto::bls::BlsSecretKey;
@@ -30,7 +26,6 @@ use tz_signer_wire::pq_v25_handover::{EmergencySkipAheadRecoverV25, SlotHandover
 use tz_signer_wire::{EpochLease, TaError, ValidatorSlotId};
 use tz_v5::policy::{ATT, SLOT};
 use v25::*;
-use v25_handover::*;
 
 fn commit_dpa_strikes(storage: &mut MemoryStorage, slot_id: u8, strikes: u8) {
     let mut s = V5CleanSlateStore::open(storage);
@@ -279,7 +274,7 @@ fn imported_b32_ceremony_and_emergency_skip_ahead_fixed_orbit_and_dpa_guards() {
     assert_eq!(eng.handle_admin_v25(&imp32).unwrap(), AdminResponseV25::CeremonyInitialized { slot_id: 2 });
 
     let (mut cer, _) =
-        v25_ceremony::stage_ceremony_at_chunk_4095_tail(2, V5Mode::Fixed, Erc8517Role::Validator, seed32);
+        v25::stage_ceremony_at_chunk_4095_tail(2, V5Mode::Fixed, Erc8517Role::Validator, seed32);
     cer.handover_locked = true;
     cer.expected_source_device_pk = Some(src_dev);
     cer.imported_bls_sk = Some(*bls_sk.as_secret_bytes());

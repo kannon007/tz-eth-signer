@@ -65,6 +65,4 @@ pub struct HttpDaemonArgs {
     pub ta_uuid: String,
     #[arg(long, default_value_t = 0)]
     pub coalesce_ms: u64,
-    #[arg(long)]
-    pub rayon_threads: Option<usize>,
 }

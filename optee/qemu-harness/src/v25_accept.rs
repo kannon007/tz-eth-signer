@@ -9,12 +9,12 @@ use crate::tee::{
     admin_keys, make_admin_env, make_fork_info, signing_ctx, TeeClient, CHAIN_ID, FORK_VER, GVR,
     PQ_PSK,
 };
-use crate::v25_accept_v5::{run_v5_boot1, run_v5_f4_refuse_v4_disk};
+use crate::v25_accept_v5_lifecycle::{run_v5_boot1, run_v5_f4_refuse_v4_disk};
 use crate::v25_accept_v5_board_c::{run_v5_board_b_preinit, run_v5_board_c_replay};
-use crate::v25_accept_v5_boot2::{run_v5_boot2, run_v5_boot3_revoked};
+use crate::v25_accept_v5_lifecycle::{run_v5_boot2, run_v5_boot3_revoked};
 use crate::v25_accept_v5_handover::{run_v5_boot4_handover, run_v5_boot4_handover_reboot};
-use crate::v25_accept_v5_m2_interop::run_v5_m2_interop;
-use crate::v25_accept_v5_multislot_freeze::{
+use crate::v25_accept_v5_m1_m2::run_v5_m2_interop;
+use crate::v25_accept_v5_m1_m2::{
     run_v5_multislot_board_a_freeze, run_v5_multislot_board_b_preinit,
     run_v5_multislot_board_b_reboot, run_v5_multislot_board_b_unlock,
     run_v5_multislot_board_c_replay, run_v5_multislot_f3_mount_check, run_v5_multislot_reexport_f3,
@@ -173,70 +173,32 @@ pub fn run_v25_p0_gate_check(phase_label: &str, state_path: Option<&str>) {
     };
     sign_and_verify_bls_block(&mut tee, bls_pk, 10, 0xaa);
 
+    // Removed legacy V4 PQ commands (0x0005, 0x0006, 0x0008) MUST return InvalidFrame in BOTH Phase 1a & 2a,
+    // and GenerateKey { scheme_id: 0x0201 } MUST return InvalidScheme in BOTH Phase 1a & 2a.
     let mut legacy_pq_errors = Vec::new();
-    if phase_label == "experimental-locked" {
-        let pq_gen = make_admin_env(
-            &quorum,
-            status.admin_nonce + 1,
-            &AdminAction::GenerateKey {
-                scheme_id: SCHEME_DUAL_BLS_XMSS,
-                with_vrf: false,
-                inline_finalize_top: false,
-            },
+    let pq_gen = make_admin_env(
+        &quorum,
+        status.admin_nonce + 1,
+        &AdminAction::GenerateKey {
+            scheme_id: 0x0201,
+            with_vrf: false,
+            inline_finalize_top: false,
+        },
+    );
+    let e_gen = tee
+        .call::<_, AdminResponse>(CMD_ADMIN, &pq_gen, 8192)
+        .expect_err("legacy PQ GenerateKey(0x0201) must fail with InvalidScheme");
+    assert_eq!(e_gen, TaError::InvalidScheme);
+    legacy_pq_errors.push(format!("GenerateKey(0x0201):{e_gen:?}"));
+
+    for dead_cmd in [0x0005u32, 0x0006, 0x0008] {
+        let e_dead = tee.probe_v25_cmd_rejected(dead_cmd);
+        assert_eq!(
+            e_dead,
+            TaError::InvalidFrame,
+            "{phase_label}: removed legacy cmd 0x{dead_cmd:04x} expected InvalidFrame, got {e_dead:?}"
         );
-        let e_gen = tee
-            .call::<_, AdminResponse>(CMD_ADMIN, &pq_gen, 8192)
-            .expect_err("legacy PQ GenerateKey must fail with InvalidScheme");
-        assert_eq!(e_gen, TaError::InvalidScheme);
-        legacy_pq_errors.push(format!("GenerateKey(DUAL):{e_gen:?}"));
-
-        let e_exp = tee
-            .call::<_, ExportLeavesResponse>(
-                CMD_EXPORT_PUBLIC_LEAVES,
-                &ExportLeavesRequest {
-                    slot_id: ValidatorSlotId(0),
-                    kind: LeafExportKind::Top,
-                    start: 0,
-                    count: 1,
-                },
-                4096,
-            )
-            .expect_err("CMD_EXPORT_PUBLIC_LEAVES must fail with InvalidScheme");
-        assert_eq!(e_exp, TaError::InvalidScheme);
-        legacy_pq_errors.push(format!("CMD_EXPORT_PUBLIC_LEAVES:{e_exp:?}"));
-
-        let e_r0 = tee
-            .call::<_, DeriveR0Response>(
-                CMD_DERIVE_R0,
-                &DeriveR0Request {
-                    items: vec![DeriveR0Item {
-                        slot_id: ValidatorSlotId(0),
-                        leaf_index: 0,
-                        message: [0u8; 32],
-                    }],
-                },
-                4096,
-            )
-            .expect_err("CMD_DERIVE_R0 must fail with InvalidScheme");
-        assert_eq!(e_r0, TaError::InvalidScheme);
-        legacy_pq_errors.push(format!("CMD_DERIVE_R0:{e_r0:?}"));
-
-        let e_fin = tee
-            .call::<_, FinalizeTreeResponse>(
-                CMD_FINALIZE_TREE,
-                &FinalizeTreeRequest {
-                    slot_id: ValidatorSlotId(0),
-                    kind: FinalizeTreeKind::Vrf {
-                        chunk_idx: 0,
-                        chunk_roots: Box::new(ChunkDigests32([[0u8; 32]; 64])),
-                        chunk_macs: Box::new(ChunkDigests32([[0u8; 32]; 64])),
-                    },
-                },
-                4096,
-            )
-            .expect_err("CMD_FINALIZE_TREE must fail with InvalidScheme");
-        assert_eq!(e_fin, TaError::InvalidScheme);
-        legacy_pq_errors.push(format!("CMD_FINALIZE_TREE:{e_fin:?}"));
+        legacy_pq_errors.push(format!("0x{dead_cmd:04x}:{e_dead:?}"));
     }
 
     let mut post_errors = Vec::with_capacity(ALL_V25_CMDS.len());

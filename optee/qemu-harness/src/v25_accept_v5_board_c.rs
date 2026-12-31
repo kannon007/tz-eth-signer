@@ -16,12 +16,12 @@ use tz_v5::handover::{
 };
 
 use crate::tee::TeeClient;
-use crate::v25_accept_v5_dto::{
+use crate::v25_accept_v5_common::{
     board_b_preinit_path, export_to_import_req, make_import_validator_env, sign_blk_req,
     slot_handover_state, transfer_bundle_path, BoardBPreinitState, HandoverTransferBundle,
     BOARD_A_HANDOVER_SLOT, BOARD_B_PQ_PSK, BOARD_C_PQ_PSK, HANDOVER_TARGET_NONCE,
 };
-use crate::v25_accept_v5_helpers::{
+use crate::v25_accept_v5_common::{
     make_hybrid_admin_env_v25, make_hybrid_init_v25_req, HybridAdmin, V5AcceptState,
 };
 use crate::v25_accept_v5_ledger::{

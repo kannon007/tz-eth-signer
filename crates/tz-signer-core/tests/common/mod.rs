@@ -102,19 +102,3 @@ pub fn init_engine(
 ) -> TestEngine {
     init_engine_with_policy(ed_sk, network_class, lease, default_policy())
 }
-
-pub fn xmss_batch_item(
-    slot_id: ValidatorSlotId,
-    duty: PqDutyPayload,
-    witness: XmssWitness,
-    c_offset: u32,
-    expected_leaf_index: Option<u32>,
-) -> SignBatchItem {
-    SignBatchItem::Xmss(Box::new(SignBatchXmssItem {
-        slot_id,
-        duty,
-        witness,
-        c_offset,
-        expected_leaf_index,
-    }))
-}
