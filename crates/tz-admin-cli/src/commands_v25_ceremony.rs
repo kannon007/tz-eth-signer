@@ -15,7 +15,7 @@ use tz_signer_wire::{
 };
 
 use crate::ceremony::parse_hex_fixed;
-use crate::cli_v25_ceremony::{V25BuildWitnessArgs, V25FinalizeTreeArgs};
+use crate::cli_v25::{V25BuildWitnessArgs, V25FinalizeTreeArgs};
 use crate::commands_v25::fetch_v25_status;
 use crate::v25_witness_builder::{
     append_tzr5_roots, fold_and_build_witnesses, open_or_recover_tzr5, TZR5_TOTAL_SUBTREES,

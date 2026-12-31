@@ -3,20 +3,15 @@
 //! Compile-time isolated `EngineStore`:
 //! - Default (`""`): ONLY `LegacyV4` (`V4LegacyBls`) with F4 V5-absence probe; 0 bytes of V5.
 //! - Experimental-locked (`experimental-suites` without `v25-dev-unlocked`): `LegacyV4` + F4 probe;
-//!   all `CMD_*_V25` and legacy PQ entrypoints fail closed with `TaError::InvalidScheme`.
+//!   all 15 `CMD_*_V25` fail closed with `TaError::InvalidScheme`.
 //! - V5-unlocked (`experimental-suites,v25-dev-unlocked`): ONLY `V5CleanSlate` with V4 6-object F4
 //!   hard stop, `BootSeal` `S1..S5`, single-anchor `Anchor_v5`, 48-slot PQ+BLS coexistence.
 
-#[cfg(not(feature = "v25-dev-unlocked"))]
-use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use tz_signer_wire::{
-    decode_frame, encode_frame, AdminCommandEnvelope, DeriveR0Request, DeriveR0Response,
-    ExportLeavesRequest, ExportLeavesResponse, FinalizeTreeRequest, FinalizeTreeResponse,
-    GetPubkeysResponse, InitRequest, InitResponse, SignBatchRequest, SignBatchResponse,
-    StatusResponse, TaError, TaResult, ValidatorSlotId, CMD_ADMIN, CMD_DERIVE_R0,
-    CMD_EXPORT_PUBLIC_LEAVES, CMD_FINALIZE_TREE, CMD_GET_PUBKEYS, CMD_GET_STATUS, CMD_INIT,
-    CMD_SIGN_BATCH,
+    decode_frame, encode_frame, AdminCommandEnvelope, GetPubkeysResponse, InitRequest,
+    InitResponse, SignBatchRequest, SignBatchResponse, StatusResponse, TaError, TaResult,
+    CMD_ADMIN, CMD_GET_PUBKEYS, CMD_GET_STATUS, CMD_INIT, CMD_SIGN_BATCH,
 };
 
 #[cfg(not(feature = "v25-dev-unlocked"))]
@@ -24,57 +19,20 @@ use crate::admin::execute_admin;
 #[cfg(not(feature = "v25-dev-unlocked"))]
 use crate::batch::execute_sign_batch;
 #[cfg(not(feature = "v25-dev-unlocked"))]
-use crate::engine_v4::{derive_r0_legacy_v4, init_legacy_v4, open_legacy_v4};
-use crate::fork::pq_consensus::{check_epoch_lease, general_non_pop_leaf};
+use crate::engine_v4::{init_legacy_v4, open_legacy_v4};
 #[cfg(not(feature = "v25-dev-unlocked"))]
 use crate::fork::pq_consensus::IntraBootBurstGuard;
 use crate::ledger::storage::{EntropySource, MonotonicClock, SecureStorage};
-use crate::ledger::xmss_region::HotLedger;
 #[cfg(not(feature = "v25-dev-unlocked"))]
-use crate::prewarm::{execute_export_public_leaves, execute_finalize_tree};
+use crate::ledger::HotLedger;
+#[cfg(not(feature = "v25-dev-unlocked"))]
 use crate::vault::VaultState;
-
-/// Per-`(slot, leaf)` `CMD_DERIVE_R0` derivation cap per boot session (blocks infinite chosen-message oracle, C3).
-pub const MAX_DERIVE_R0_PER_LEAF: u8 = 4;
-
-/// Returns `true` iff `(slot_id, leaf)` is still signable in legacy V4.
-pub(crate) fn is_r0_leaf_eligible(
-    v: &VaultState,
-    l: &HotLedger,
-    slot_id: ValidatorSlotId,
-    leaf: u32,
-) -> bool {
-    let Some(slot) = v.slot(slot_id) else { return false; };
-    let Some(rec) = l.records.get(usize::from(slot_id.0)) else { return false; };
-    if rec.tombstone || rec.pq_recovery_locked || slot.xmss_pk.is_none() || slot.xmss_seed.is_none() {
-        return false;
-    }
-    let b = &v.region_bounds;
-    if rec.is_leaf_used_or_closed(leaf, b) {
-        return false;
-    }
-    let spe = v.policy.preset.slots_per_epoch();
-    if leaf >= b[0].start && leaf < b[0].end {
-        check_epoch_lease(&v.epoch_lease, u64::from(leaf - b[0].start)).is_ok()
-    } else if leaf >= b[1].start && leaf < b[1].end {
-        let slot_num = u64::from(leaf - b[1].start) / 4;
-        check_epoch_lease(&v.epoch_lease, slot_num / spe).is_ok()
-    } else if leaf >= b[2].start && leaf < b[2].end {
-        let non_pop = general_non_pop_leaf(b[2], rec.region_2_gen_next).ok();
-        leaf == rec.region_2_gen_next || Some(leaf) == non_pop
-    } else if leaf >= b[3].start && leaf < b[3].end {
-        leaf == rec.region_3_bid_next
-    } else {
-        false
-    }
-}
 
 #[cfg(not(feature = "v25-dev-unlocked"))]
 pub(crate) struct LegacyV4Store {
     pub(crate) vault: Option<VaultState>,
     pub(crate) ledger: Option<HotLedger>,
     pub(crate) burst: IntraBootBurstGuard,
-    pub(crate) r0_counts: BTreeMap<(ValidatorSlotId, u32), u8>,
 }
 
 #[cfg(not(feature = "v25-dev-unlocked"))]
@@ -99,7 +57,12 @@ impl<S: SecureStorage, E: EntropySource, C: MonotonicClock> SignerEngine<S, E, C
     #[cfg(not(feature = "v25-dev-unlocked"))]
     pub fn open(storage: S, entropy: E, clock: C) -> Result<Self, TaError> {
         let store = open_legacy_v4(&storage)?;
-        Ok(Self { storage, entropy, clock, store: EngineStore::LegacyV4(store) })
+        Ok(Self {
+            storage,
+            entropy,
+            clock,
+            store: EngineStore::LegacyV4(store),
+        })
     }
 
     #[cfg(feature = "v25-dev-unlocked")]
@@ -152,25 +115,10 @@ impl<S: SecureStorage, E: EntropySource, C: MonotonicClock> SignerEngine<S, E, C
                     .map_err(|_| TaError::InvalidFrame)
                     .and_then(|e| self.handle_admin(&e)),
             ),
-            CMD_EXPORT_PUBLIC_LEAVES => Self::wrap_res(
-                decode_frame::<ExportLeavesRequest>(input_frame)
-                    .map_err(|_| TaError::InvalidFrame)
-                    .and_then(|r| self.handle_export_public_leaves(&r)),
-            ),
-            CMD_DERIVE_R0 => Self::wrap_res(
-                decode_frame::<DeriveR0Request>(input_frame)
-                    .map_err(|_| TaError::InvalidFrame)
-                    .and_then(|r| self.handle_derive_r0(&r)),
-            ),
             CMD_SIGN_BATCH => Self::wrap_res(
                 decode_frame::<SignBatchRequest>(input_frame)
                     .map_err(|_| TaError::InvalidFrame)
                     .and_then(|r| self.handle_sign_batch(&r)),
-            ),
-            CMD_FINALIZE_TREE => Self::wrap_res(
-                decode_frame::<FinalizeTreeRequest>(input_frame)
-                    .map_err(|_| TaError::InvalidFrame)
-                    .and_then(|r| self.handle_finalize_tree(&r)),
             ),
             #[cfg(feature = "experimental-suites")]
             tz_signer_wire::CMD_INIT_V25..=tz_signer_wire::CMD_EXPORT_VRF_LEVEL10_ROOTS_V25 => {
@@ -265,70 +213,7 @@ impl<S: SecureStorage, E: EntropySource, C: MonotonicClock> SignerEngine<S, E, C
             let EngineStore::LegacyV4(ref mut s) = self.store;
             let v = s.vault.as_mut().ok_or(TaError::NotInitialized)?;
             let l = s.ledger.as_mut().ok_or(TaError::NotInitialized)?;
-            execute_admin(
-                v,
-                l,
-                &mut s.burst,
-                &mut s.r0_counts,
-                &mut self.storage,
-                &mut self.entropy,
-                env,
-            )
-        }
-    }
-
-    pub fn handle_export_public_leaves(
-        &self,
-        req: &ExportLeavesRequest,
-    ) -> Result<ExportLeavesResponse, TaError> {
-        #[cfg(feature = "v25-dev-unlocked")]
-        {
-            let _ = req;
-            Err(TaError::InvalidScheme)
-        }
-        #[cfg(not(feature = "v25-dev-unlocked"))]
-        {
-            if !crate::production_pq_enabled() {
-                return Err(TaError::InvalidScheme);
-            }
-            let EngineStore::LegacyV4(ref s) = self.store;
-            let v = s.vault.as_ref().ok_or(TaError::NotInitialized)?;
-            let l = s.ledger.as_ref().ok_or(TaError::NotInitialized)?;
-            execute_export_public_leaves(v, l, req)
-        }
-    }
-
-    pub fn handle_derive_r0(&mut self, req: &DeriveR0Request) -> Result<DeriveR0Response, TaError> {
-        #[cfg(feature = "v25-dev-unlocked")]
-        {
-            let _ = req;
-            Err(TaError::InvalidScheme)
-        }
-        #[cfg(not(feature = "v25-dev-unlocked"))]
-        {
-            let EngineStore::LegacyV4(ref mut s) = self.store;
-            derive_r0_legacy_v4(s, req)
-        }
-    }
-
-    pub fn handle_finalize_tree(
-        &mut self,
-        req: &FinalizeTreeRequest,
-    ) -> Result<FinalizeTreeResponse, TaError> {
-        #[cfg(feature = "v25-dev-unlocked")]
-        {
-            let _ = req;
-            Err(TaError::InvalidScheme)
-        }
-        #[cfg(not(feature = "v25-dev-unlocked"))]
-        {
-            if !crate::production_pq_enabled() {
-                return Err(TaError::InvalidScheme);
-            }
-            let EngineStore::LegacyV4(ref mut s) = self.store;
-            let v = s.vault.as_mut().ok_or(TaError::NotInitialized)?;
-            let l = s.ledger.as_mut().ok_or(TaError::NotInitialized)?;
-            execute_finalize_tree(v, l, &mut self.storage, req)
+            execute_admin(v, l, &mut s.burst, &mut self.storage, &mut self.entropy, env)
         }
     }
 
@@ -344,27 +229,11 @@ impl<S: SecureStorage, E: EntropySource, C: MonotonicClock> SignerEngine<S, E, C
         }
         #[cfg(not(feature = "v25-dev-unlocked"))]
         {
-            if !crate::production_pq_enabled()
-                && req
-                    .items
-                    .iter()
-                    .any(|item| !matches!(item, tz_signer_wire::SignBatchItem::Bls { .. }))
-            {
-                return Err(TaError::InvalidScheme);
-            }
             let EngineStore::LegacyV4(ref mut s) = self.store;
             let v = s.vault.as_ref().ok_or(TaError::NotInitialized)?;
             let l = s.ledger.as_mut().ok_or(TaError::NotInitialized)?;
             let now_ms = self.clock.now_ms();
-            execute_sign_batch(
-                v,
-                l,
-                &mut s.burst,
-                &mut s.r0_counts,
-                &mut self.storage,
-                req,
-                now_ms,
-            )
+            execute_sign_batch(v, l, &mut s.burst, &mut self.storage, req, now_ms)
         }
     }
 }

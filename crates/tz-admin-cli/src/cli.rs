@@ -2,17 +2,15 @@
 
 use std::path::PathBuf;
 
-use clap::{ArgAction, Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 use tz_signer_http::transport::DEFAULT_TA_UUID;
 
 #[cfg(feature = "experimental-suites")]
 use crate::cli_v25::{
-    V25EmergencyRecoverArgs, V25ExportEip8559Args, V25GenerateArgs, V25ImportEip8559Args,
-    V25ImportValidatorArgs, V25InitArgs, V25PromoteArgs, V25RegisterArgs, V25RotatePolicyArgs,
-    V25SignPopArgs, V25SlotAdminArgs,
+    V25BuildWitnessArgs, V25EmergencyRecoverArgs, V25ExportEip8559Args, V25FinalizeTreeArgs,
+    V25GenerateArgs, V25ImportEip8559Args, V25ImportValidatorArgs, V25InitArgs, V25PromoteArgs,
+    V25RegisterArgs, V25RotatePolicyArgs, V25SignPopArgs, V25SlotAdminArgs,
 };
-#[cfg(feature = "experimental-suites")]
-use crate::cli_v25_ceremony::{V25BuildWitnessArgs, V25FinalizeTreeArgs};
 
 #[derive(Debug, Parser)]
 #[command(name = "tz-admin-cli", version, about = "TrustZone Ethereum Signer Admin CLI (default BLS-only; V5 Clean-Slate PQ feature-gated)")]
@@ -52,10 +50,9 @@ pub struct AdminAuthArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Generate Ed25519 + optional Post-Quantum leanXMSS admin keypair (mode 0600).
+    /// Generate Ed25519 admin keypair (mode 0600).
     AdminKeygen {
         #[arg(long)] out: PathBuf,
-        #[arg(long, default_value_t = false)] pq: bool,
         #[arg(long, default_value_t = false)] force: bool,
     },
     /// One-time TA initialization (immutable chain lock, M-of-N admin set, EpochLease, optional /dev/tee0 pq_psk).
@@ -79,30 +76,9 @@ pub enum Command {
         #[arg(long, default_value_t = false)] allow_unsafe_remote_psk_for_tests: bool,
         #[command(flatten)] transport: TransportArgs,
     },
-    /// Generate a validator key inside Secure World + optional chunked witness pre-warming & finalization.
+    /// Generate a BLS validator key inside Secure World.
     Keygen {
-        #[arg(long, default_value = "dual")] scheme: String,
-        #[arg(
-            long,
-            default_value_t = true,
-            default_missing_value = "true",
-            num_args = 0..=1,
-            action = ArgAction::Set
-        )]
-        with_vrf: bool,
-        #[arg(long, default_value_t = false)] inline_finalize_top: bool,
-        #[arg(long)] warm_cache_dir: Option<PathBuf>,
-        #[arg(long = "warm-bottom-tree")] warm_bottom_trees: Vec<u16>,
-        #[arg(long = "warm-vrf-chunk")] warm_vrf_chunks: Vec<u64>,
         #[command(flatten)] auth: AdminAuthArgs,
-        #[command(flatten)] transport: TransportArgs,
-    },
-    /// Pre-warm and verify authenticated `.tzwt`/`.tzvr` witness trees for an existing validator slot.
-    Warm {
-        #[arg(long)] slot_id: u16,
-        #[arg(long)] cache_dir: PathBuf,
-        #[arg(long = "bottom-tree")] bottom_trees: Vec<u16>,
-        #[arg(long = "vrf-chunk")] vrf_chunks: Vec<u64>,
         #[command(flatten)] transport: TransportArgs,
     },
     /// Permanently tombstone (disable) a validator slot in RPMB.
@@ -117,23 +93,12 @@ pub enum Command {
         #[command(flatten)] auth: AdminAuthArgs,
         #[command(flatten)] transport: TransportArgs,
     },
-    /// Sign EIP-8483 PoP (General leaf 0) and emit registration JSON + ABI calldata.
-    ExportPop {
-        #[arg(long)] slot_id: u16,
-        #[arg(long)] cache_dir: Option<PathBuf>,
-        #[arg(long)] out: Option<PathBuf>,
-        #[command(flatten)] auth: AdminAuthArgs,
-        #[command(flatten)] transport: TransportArgs,
-    },
-    /// Import ERC-2335 BLS keystore, pq_psk-wrapped PQ/Dual key bundle, or restore encrypted vault `--backup`.
+    /// Import ERC-2335 BLS keystore, pq_psk-wrapped BLS key, or restore encrypted vault `--backup`.
     Import {
         #[arg(long)] keystore: Option<PathBuf>,
         #[arg(long)] password_file: Option<PathBuf>,
         #[arg(long, default_value_t = false, conflicts_with = "password_file")] password_stdin: bool,
         #[arg(long)] bls_sk_file: Option<PathBuf>,
-        #[arg(long)] xmss_seed_file: Option<PathBuf>,
-        #[arg(long)] vrf_seed_file: Option<PathBuf>,
-        #[arg(long, default_value_t = 0)] vrf_chunk_idx: u64,
         #[arg(long)] backup: Option<PathBuf>,
         #[arg(long)] backup_x25519_sk_file: Option<PathBuf>,
         #[arg(long)] backup_pq_psk_file: Option<PathBuf>,
@@ -163,16 +128,11 @@ pub enum Command {
         #[arg(long)] slot_id: u16,
         #[arg(long)] min_epoch: u64,
         #[arg(long)] max_epoch: u64,
-        #[arg(long)] min_att_leaf: Option<u32>,
-        #[arg(long)] min_slot_leaf: Option<u32>,
-        #[arg(long)] min_gen_leaf: Option<u32>,
-        #[arg(long)] min_bid_leaf: Option<u32>,
-        #[arg(long)] min_vrf_slot: Option<u64>,
         #[arg(long, default_value_t = false)] reset_dpa_strikes: bool,
         #[command(flatten)] auth: AdminAuthArgs,
         #[command(flatten)] transport: TransportArgs,
     },
-    /// Sign EIP-7044 pre-signed voluntary exit (BLS + optional PQ leanXMSS General cursor).
+    /// Sign EIP-7044 pre-signed voluntary exit (BLS).
     PresignedExit {
         #[arg(long)] slot_id: u16,
         #[arg(long)] epoch: u64,
@@ -180,12 +140,11 @@ pub enum Command {
         #[arg(long)] prev_fork_version: Option<String>,
         #[arg(long)] curr_fork_version: Option<String>,
         #[arg(long, default_value_t = 0)] fork_epoch: u64,
-        #[arg(long)] cache_dir: Option<PathBuf>,
         #[arg(long)] out: Option<PathBuf>,
         #[command(flatten)] auth: AdminAuthArgs,
         #[command(flatten)] transport: TransportArgs,
     },
-    /// Query read-only Secure World status, EpochLease, region bounds, and validator slots.
+    /// Query read-only Secure World status, EpochLease, and validator slots.
     Status {
         #[command(flatten)] transport: TransportArgs,
     },

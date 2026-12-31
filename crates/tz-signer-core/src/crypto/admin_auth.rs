@@ -12,12 +12,12 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use tz_signer_wire::{
     AdminPolicy, AdminSignature, Bytes32, Bytes64, NetworkClass, Root, ADMIN_DOMAIN_PREFIX,
-    MAX_ADMIN_SIGNERS, XMSS_SIG_LEN,
+    MAX_ADMIN_SIGNERS,
 };
 use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret as X25519StaticSecret};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
-use crate::crypto::{xmss, CryptoError};
+use crate::crypto::CryptoError;
 #[cfg(feature = "experimental-suites")]
 pub use crate::crypto::admin_auth_v25::{
     compute_admin_set_hash_v25, compute_admin_signing_digest_v5, compute_admin_signing_digest_v6,
@@ -207,7 +207,7 @@ pub fn verify_ed25519_strict(pk: &Bytes32, msg: &[u8], sig: &Bytes64) -> Result<
 }
 
 /// Validates an M-of-N `AdminPolicy` (`1 <= threshold <= N <= 7`, unique non-weak Ed25519 keys,
-/// unique non-zero optional `leanXMSS` keys).
+/// legacy V4 `xmss_pk` rejected).
 pub fn validate_admin_policy(policy: &AdminPolicy) -> Result<(), CryptoError> {
     let n = policy.signers.len();
     if n == 0 || n > MAX_ADMIN_SIGNERS || policy.threshold == 0 || (policy.threshold as usize) > n {
@@ -215,19 +215,12 @@ pub fn validate_admin_policy(policy: &AdminPolicy) -> Result<(), CryptoError> {
     }
     for i in 0..n {
         validate_ed25519_pk(&policy.signers[i].ed25519_pk)?;
-        if let Some(xpk) = &policy.signers[i].xmss_pk {
-            if bool::from(xpk.ct_eq(&[0u8; 32])) {
-                return Err(CryptoError::InvalidPolicyConfig);
-            }
+        if policy.signers[i].xmss_pk.is_some() {
+            return Err(CryptoError::InvalidPolicyConfig);
         }
         for j in (i + 1)..n {
             if bool::from(policy.signers[i].ed25519_pk.ct_eq(&policy.signers[j].ed25519_pk)) {
                 return Err(CryptoError::InvalidPolicyConfig);
-            }
-            if let (Some(a), Some(b)) = (&policy.signers[i].xmss_pk, &policy.signers[j].xmss_pk) {
-                if bool::from(a.ct_eq(b)) {
-                    return Err(CryptoError::InvalidPolicyConfig);
-                }
             }
         }
     }
@@ -313,7 +306,7 @@ pub fn verify_admin_signatures(
 
     let digest = compute_admin_signing_digest(gvr, chain_id, network_class, nonce, raw_action);
     let mut seen_mask: u8 = 0;
-    let mut updated_leaves = last_xmss_leaves.to_vec();
+    let updated_leaves = last_xmss_leaves.to_vec();
 
     for sig in signatures {
         let idx = sig.signer_index as usize;
@@ -329,29 +322,11 @@ pub fn verify_admin_signatures(
         seen_mask |= bit;
 
         let admin_key = &policy.signers[idx];
-        verify_ed25519_strict(&admin_key.ed25519_pk, &digest, &sig.ed25519_sig)
-            .map_err(|_| CryptoError::UnauthorizedAdmin)?;
-
-        if let Some(xmss_pk) = &admin_key.xmss_pk {
-            let raw_xmss = sig.xmss_sig.as_deref().ok_or(CryptoError::UnauthorizedAdmin)?;
-            if raw_xmss.len() != XMSS_SIG_LEN {
-                return Err(CryptoError::UnauthorizedAdmin);
-            }
-            let mut fixed = [0u8; XMSS_SIG_LEN];
-            fixed.copy_from_slice(raw_xmss);
-            let sig_leaf = u32::from_le_bytes([fixed[0], fixed[1], fixed[2], fixed[3]]);
-            if let Some(prev_leaf) = last_xmss_leaves[idx] {
-                if sig_leaf <= prev_leaf {
-                    return Err(CryptoError::UnauthorizedAdmin);
-                }
-            }
-            if !xmss::verify_signature(xmss_pk, &digest, &fixed) {
-                return Err(CryptoError::UnauthorizedAdmin);
-            }
-            updated_leaves[idx] = Some(sig_leaf);
-        } else if sig.xmss_sig.is_some() {
+        if admin_key.xmss_pk.is_some() || sig.xmss_sig.is_some() {
             return Err(CryptoError::UnauthorizedAdmin);
         }
+        verify_ed25519_strict(&admin_key.ed25519_pk, &digest, &sig.ed25519_sig)
+            .map_err(|_| CryptoError::UnauthorizedAdmin)?;
     }
 
     Ok((next_nonce, updated_leaves))

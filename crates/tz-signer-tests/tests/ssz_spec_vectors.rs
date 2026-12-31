@@ -1,4 +1,4 @@
-#![cfg(feature = "legacy-v4-tests")]
+#![cfg(feature = "external-spec-vectors")]
 
 //! Official `ethereum/consensus-specs` v1.7.0-beta.6 Mainnet `ssz_static` Tests (840/840)
 //! across all 8 forks (`phase0`..`gloas`) + Gloas domain & fork-transition signing roots.

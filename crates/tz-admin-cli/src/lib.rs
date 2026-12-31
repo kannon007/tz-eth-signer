@@ -4,8 +4,6 @@ pub mod ceremony;
 pub mod cli;
 #[cfg(feature = "experimental-suites")]
 pub mod cli_v25;
-#[cfg(feature = "experimental-suites")]
-pub mod cli_v25_ceremony;
 pub mod client;
 pub mod commands;
 mod commands_import;
@@ -30,9 +28,9 @@ pub mod eip2335;
 #[cfg(feature = "experimental-suites")]
 pub mod eip8559_ext_codec;
 #[cfg(feature = "experimental-suites")]
-pub mod eip8559_v6_json;
+pub mod eip8559_v6_codec;
 #[cfg(feature = "experimental-suites")]
-mod eip8559_v6_parse;
+pub use eip8559_v6_codec as eip8559_v6_json;
 pub mod secret_input;
 #[cfg(feature = "experimental-suites")]
 pub mod v25_admin_journal;

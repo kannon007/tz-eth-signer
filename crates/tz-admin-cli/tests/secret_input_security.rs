@@ -121,9 +121,9 @@ fn p1_1_file_and_stdin_secret_flags_parse_and_conflict_safely() {
 
     let imp_files = Cli::try_parse_from([
         "tz-admin-cli", "import", "--keystore", "ks.json", "--password-file", "pw.txt",
-        "--bls-sk-file", "bls.hex", "--xmss-seed-file", "xmss.hex", "--vrf-seed-file", "vrf.hex",
-        "--backup-x25519-sk-file", "bk.hex", "--backup-pq-psk-file", "bk_psk.hex",
-        "--pq-psk-file", "psk.hex", "--signer", "0:file:k.json", "--tee",
+        "--bls-sk-file", "bls.hex", "--backup-x25519-sk-file", "bk.hex",
+        "--backup-pq-psk-file", "bk_psk.hex", "--pq-psk-file", "psk.hex",
+        "--signer", "0:file:k.json", "--tee",
     ])
     .expect("import with --*-file flags");
     assert!(matches!(
@@ -132,8 +132,6 @@ fn p1_1_file_and_stdin_secret_flags_parse_and_conflict_safely() {
             password_file: Some(_),
             password_stdin: false,
             bls_sk_file: Some(_),
-            xmss_seed_file: Some(_),
-            vrf_seed_file: Some(_),
             backup_x25519_sk_file: Some(_),
             backup_pq_psk_file: Some(_),
             pq_psk_file: Some(_),

@@ -1,4 +1,4 @@
-#![cfg(feature = "legacy-v4-tests")]
+#![cfg(feature = "external-spec-vectors")]
 
 //! Official EIP-3076 Slashing Protection Interchange Tests (38/38: zero mocks, zero skips)
 //! verifying V4 `bls_eip3076::validate_and_merge_interchange`, fixed 84-byte `swm_v4` binary
@@ -14,7 +14,7 @@ use tz_signer_core::crypto::bls::BlsSecretKey;
 use tz_signer_core::ledger::bls_eip3076::{
     export_interchange_from_records, validate_and_merge_interchange,
 };
-use tz_signer_core::ledger::xmss_region::{HotLedger, SlotLedgerRecord, SWM_V4_RECORD_SIZE};
+use tz_signer_core::ledger::{HotLedger, SlotLedgerRecord, SWM_V4_RECORD_SIZE};
 use tz_signer_core::SignerEngine;
 use tz_signer_tests::{
     decode_fixed_hex, ed25519_keypair, require_test_vector, sign_admin_v4, DeterministicTestRng,
@@ -182,7 +182,7 @@ fn eip3076_all_38_official_interchange_tests_with_swm_v4_roundtrip() {
                     ledger.records[i].bls = bls_rec;
                 } else {
                     let i = ledger.records.len();
-                    let mut rec = SlotLedgerRecord::new(&bounds, true, false, false);
+                    let mut rec = SlotLedgerRecord::new(&bounds, true);
                     rec.bls = bls_rec;
                     ledger.records.push(rec);
                     index.insert(pk, i);
@@ -200,7 +200,7 @@ fn eip3076_all_38_official_interchange_tests_with_swm_v4_roundtrip() {
                 let slot: u64 = blk.slot.parse().unwrap();
                 let idx = *index.entry(pk).or_insert_with(|| {
                     let i = ledger.records.len();
-                    ledger.records.push(SlotLedgerRecord::new(&bounds, true, false, false));
+                    ledger.records.push(SlotLedgerRecord::new(&bounds, true));
                     i
                 });
                 let ok = ledger.records[idx].bls.check_and_update_block(slot).is_ok();
@@ -217,7 +217,7 @@ fn eip3076_all_38_official_interchange_tests_with_swm_v4_roundtrip() {
                 let tgt: u64 = att.target_epoch.parse().unwrap();
                 let idx = *index.entry(pk).or_insert_with(|| {
                     let i = ledger.records.len();
-                    ledger.records.push(SlotLedgerRecord::new(&bounds, true, false, false));
+                    ledger.records.push(SlotLedgerRecord::new(&bounds, true));
                     i
                 });
                 let ok = ledger.records[idx].bls.check_and_update_attestation(src, tgt).is_ok();
@@ -295,14 +295,14 @@ fn eip3076_interchange_enforced_across_cold_restart_in_v4_engine() {
             signed_attestations: vec![InterchangeSignedAttestation { source_epoch: 10, target_epoch: 15, signing_root: None }],
         }],
     };
-    let env1 = sign_admin_v4(&[(0, &ed_sk, None)], &gvr, chain_id, NetworkClass::Mainnet, 1, &AdminAction::ImportSlashingInterchange { interchange: ic });
+    let env1 = sign_admin_v4(&[(0, &ed_sk)], &gvr, chain_id, NetworkClass::Mainnet, 1, &AdminAction::ImportSlashingInterchange { interchange: ic });
     assert_eq!(engine.handle_admin(&env1).unwrap(), AdminResponse::InterchangeImported { contains_slashable_data: false });
 
     // 2. Import encrypted BLS key into the pre-watermarked placeholder slot.
     let secret = KeyImportSecret { bls_sk: Some(*bls_sk.as_secret_bytes()), xmss_seed: None, xmss_pk: None, vrf_seed: None, vrf_root: None, vrf_chunk_idx: 0 };
     let pt = postcard::to_allocvec(&secret).unwrap();
     let (eph_pk, ct) = encrypt_pq_envelope(IMPORT_KEY_DOMAIN_PREFIX, &[0x66; 32], &init.import_x25519_pk, &pq_psk, &pt, &gvr, chain_id, NetworkClass::Mainnet, 2).unwrap();
-    let env2 = sign_admin_v4(&[(0, &ed_sk, None)], &gvr, chain_id, NetworkClass::Mainnet, 2, &AdminAction::ImportEncryptedKeys {
+    let env2 = sign_admin_v4(&[(0, &ed_sk)], &gvr, chain_id, NetworkClass::Mainnet, 2, &AdminAction::ImportEncryptedKeys {
         bundles: vec![EncryptedKeyBundle { ephemeral_x25519_pk: eph_pk, scheme_id: SCHEME_BLS, ciphertext: ct }],
     });
     engine.handle_admin(&env2).unwrap();

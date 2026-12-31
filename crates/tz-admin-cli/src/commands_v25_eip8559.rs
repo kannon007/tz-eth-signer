@@ -31,12 +31,11 @@ use crate::commands_v25_freeze::{
     run_v25_reexport_frozen,
 };
 use crate::commands_v25_query::parse_target_status_file;
-use crate::eip8559_v6_json::{
+use crate::eip8559_v6_codec::{
     build_eip8559_v6_document_for_role, parse_eip8559_v6_json, persist_eip8559_export_output,
-    resolve_eip8559_target, ParsedEip8559DocumentV6, ResolvedEip8559Target,
-    ERR_UNVERIFIABLE_UNFROZEN_WITH_PIN,
+    resolve_eip8559_target, validate_canonical_ed25519_pk, ParsedEip8559DocumentV6,
+    ResolvedEip8559Target, ERR_UNVERIFIABLE_UNFROZEN_WITH_PIN,
 };
-use crate::eip8559_v6_parse::validate_canonical_ed25519_pk;
 
 fn random_nonzero_bytes_32() -> Result<[u8; 32], String> {
     loop {

@@ -17,7 +17,6 @@ CONTAINER_NAME="${CONTAINER_NAME:-arm-tz-v5-accept}"
 HTTP_PORT="${HTTP_PORT:-19000}"
 CACHE_DIR="${ARM_TZ_CACHE_DIR:-${XDG_CACHE_HOME:-${HOME}/.cache}/arm-tz-optee}"
 VENDOR_DIR="${ARM_TZ_VENDOR_DIR:-${CACHE_DIR}/vendor-v4}"
-LEANVM_DIR="${LEANVM_DIR:-}"
 WORK_ROOT="${WORK_ROOT:-${TMPDIR:-/tmp}/tz-v5-accept}"
 HARNESS_GUEST="/mnt/host/bin/tz-qemu-harness"
 STATE_GUEST="/mnt/host/v5-p0-accept-state.json"
@@ -160,10 +159,6 @@ build_phase_ta() {
     -e TA_ONLY=1 -e BUILD_HARNESS=1
     -e "TA_FEATURES=${ta_features}" -e "HARNESS_FEATURES=experimental-suites"
   )
-  if [[ -n "${LEANVM_DIR}" ]]; then
-    [[ -d "${LEANVM_DIR}" ]] || die "Explicit LEANVM_DIR missing at ${LEANVM_DIR}"
-    args+=(-v "${LEANVM_DIR}:/leanvm:ro" -e LEANVM_LOCAL=/leanvm)
-  fi
   [[ -d "${VENDOR_DIR}" ]] && args+=(-v "${VENDOR_DIR}:/vendor:ro" -e VENDOR_DIR=/vendor)
   docker run "${args[@]}" "${IMAGE_NAME}" /src/optee/scripts/build_ta_and_http.sh
 }

@@ -1,15 +1,11 @@
 //! Strongly typed `serde` + `serde_json` DTOs for Web3Signer v1.4.0 BLS endpoints
-//! (all 18 Phase0..Gloas types) and V4 Post-Quantum (`leanXMSS`, VRF, EIP-8483 PoP) endpoints.
+//! (all 18 Phase0..Gloas types) and shared HTTP/JSON helpers.
 
 use serde::de::{self, Deserializer, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
-use tz_signer_wire::{
-    Bytes32, Bytes48, ForkInfo, PqDutyPayload, Root, SigningPayload, TaError,
-};
+use tz_signer_wire::{Bytes32, Bytes48, Root, SigningPayload, TaError};
 
-use crate::bls_dto::{
-    parse_bls_envelope, parse_pq_envelope, ForkInfoDto,
-};
+use crate::bls_dto::parse_bls_envelope;
 
 #[derive(Debug, Clone)]
 pub struct ApiParseError(pub String);
@@ -61,10 +57,6 @@ pub fn parse_bls_pubkey(id: &str) -> Result<Bytes48, ApiParseError> {
     parse_hex_fixed::<48>(id, "bls_pubkey")
 }
 
-pub fn parse_xmss_pubkey(id: &str) -> Result<Bytes32, ApiParseError> {
-    parse_hex_fixed::<32>(id, "xmss_pubkey")
-}
-
 /// Decoded Web3Signer v1.4.0 BLS signing request.
 pub struct ParsedBlsSignRequest {
     pub payload: SigningPayload,
@@ -76,85 +68,9 @@ pub fn parse_bls_sign_request(body: &[u8]) -> Result<ParsedBlsSignRequest, ApiPa
     parse_bls_envelope(body)
 }
 
-/// Decoded PQ `leanXMSS` signing request (`POST /api/v1/pq/sign/{pubkey}`).
-pub struct ParsedPqSignRequest {
-    pub duty: PqDutyPayload,
-    pub expected_signing_root: Option<Root>,
-}
-
-/// Parses `POST /api/v1/pq/sign/{pubkey}` JSON body into a canonical `PqDutyPayload`.
-pub fn parse_pq_sign_request(body: &[u8]) -> Result<ParsedPqSignRequest, ApiParseError> {
-    parse_pq_envelope(body)
-}
-
-/// Request DTO for `POST /api/v1/pq/vrf/{pubkey}`.
-#[derive(Debug, Deserialize)]
-pub struct PqVrfRequestDto {
-    pub fork_info: ForkInfoDto,
-    #[serde(with = "eth_serde::u64_val")]
-    pub slot: u64,
-}
-
-impl PqVrfRequestDto {
-    pub fn into_parts(self) -> (ForkInfo, u64) {
-        (self.fork_info.into(), self.slot)
-    }
-}
-
-/// Request DTO for `POST /api/v1/pq/pop`: carries a hex-encoded canonical M-of-N signed
-/// `TZV4` `AdminCommandEnvelope` frame executing `AdminAction::SignEip8483Pop`.
-#[derive(Debug, Serialize, Deserialize)]
-pub struct PqPopRequestDto {
-    pub admin_envelope_hex: String,
-}
-
 #[derive(Debug, Serialize, Deserialize)]
 pub struct BlsSignResponseDto {
     pub signature: String,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct PqSignResponseDto {
-    pub signature: String,
-    pub leaf_index: u32,
-    pub signing_root: String,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct PqVrfResponseDto {
-    pub slot: String,
-    pub secret: String,
-    pub output: String,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct PqPopResponseDto {
-    pub slot_id: u16,
-    pub pop_digest: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub bls_signature: Option<String>,
-    pub xmss_leaf_index: u32,
-    pub xmss_signature: String,
-    pub calldata: String,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct PqPublicKeyEntryDto {
-    pub slot_id: u16,
-    pub scheme_id: u16,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub bls_pubkey: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub xmss_pubkey: Option<String>,
-    pub xmss_root_finalized: bool,
-    pub vrf_chunks: Vec<VrfChunkSummaryDto>,
-    pub dpa_locked: bool,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct VrfChunkSummaryDto {
-    pub chunk_idx: u64,
-    pub vrf_root: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -177,31 +93,6 @@ pub const fn ta_error_http_status(err: TaError) -> u16 {
         TaError::InvalidSignature | TaError::StorageError | TaError::CryptoError
         | TaError::CapacityExceeded => 500,
     }
-}
-
-/// Encodes EIP-8483 registration calldata (`registerPQValidator(bytes32,uint32,bytes,bytes)`).
-pub fn encode_eip8483_calldata(pop_digest: &Root, bls_sig: Option<&[u8]>, xmss_leaf_index: u32, xmss_sig: &[u8]) -> Vec<u8> {
-    let selector = &keccak256::hash(b"registerPQValidator(bytes32,uint32,bytes,bytes)")[..4];
-    let bls = bls_sig.unwrap_or(&[]);
-    let (bls_pad, xmss_pad) = (bls.len().div_ceil(32) * 32, xmss_sig.len().div_ceil(32) * 32);
-    let mut out = Vec::with_capacity(4 + 192 + bls_pad + xmss_pad);
-    let push_u64 = |buf: &mut Vec<u8>, v: u64| {
-        let mut w = [0u8; 32];
-        w[24..32].copy_from_slice(&v.to_be_bytes());
-        buf.extend_from_slice(&w);
-    };
-    out.extend_from_slice(selector);
-    out.extend_from_slice(pop_digest);
-    push_u64(&mut out, u64::from(xmss_leaf_index));
-    push_u64(&mut out, 128);
-    push_u64(&mut out, 128 + 32 + bls_pad as u64);
-    push_u64(&mut out, bls.len() as u64);
-    out.extend_from_slice(bls);
-    out.resize(out.len() + (bls_pad - bls.len()), 0);
-    push_u64(&mut out, xmss_sig.len() as u64);
-    out.extend_from_slice(xmss_sig);
-    out.resize(out.len() + (xmss_pad - xmss_sig.len()), 0);
-    out
 }
 
 // ---------------------------------------------------------------------------

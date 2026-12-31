@@ -1,10 +1,9 @@
-//! Declarative `serde::Deserialize` DTOs for Phase0..Fulu Web3Signer v1.4.0 signing types
-//! and unified BLS / Post-Quantum signing request envelope parsers.
+//! Declarative `serde::Deserialize` DTOs for Phase0..Gloas Web3Signer v1.4.0 BLS signing types.
 
 use serde::Deserialize;
 use tz_signer_wire::*;
 
-use crate::api_types::{eth_serde, ApiParseError, ParsedBlsSignRequest, ParsedPqSignRequest};
+use crate::api_types::{eth_serde, ApiParseError, ParsedBlsSignRequest};
 use crate::gloas_dto::{
     BuilderAuthDto, ExecBidGloasDto, ExecEnvGloasDto, PayloadAttDto, ProposerPrefDto,
 };
@@ -178,7 +177,6 @@ struct SignEnvelopeDto {
     #[serde(default)] attestation: Option<AttDataDto>,
     #[serde(default)] block: Option<BlockDto>,
     #[serde(default, alias = "beaconBlock")] beacon_block: Option<BlockV2Dto>,
-    #[serde(default, alias = "blockHeader")] block_header: Option<HeaderDto>,
     #[serde(default)] deposit: Option<DepSignDto>,
     #[serde(default)] randao_reveal: Option<EpochDto>,
     #[serde(default)] voluntary_exit: Option<ExitDto>,
@@ -247,24 +245,4 @@ pub(crate) fn parse_bls_envelope(body: &[u8]) -> Result<ParsedBlsSignRequest, Ap
         other => return Err(ApiParseError(format!("unsupported BLS request type: {other}"))),
     };
     Ok(ParsedBlsSignRequest { payload, expected_signing_root })
-}
-
-pub(crate) fn parse_pq_envelope(body: &[u8]) -> Result<ParsedPqSignRequest, ApiParseError> {
-    let env: SignEnvelopeDto = serde_json::from_slice(body).map_err(|e| ApiParseError(format!("invalid JSON: {e}")))?;
-    let expected_signing_root = env.signing_root;
-    let duty = match env.req_type.as_str() {
-        "ATTESTATION" => PqDutyPayload::Attestation { fork_info: req_fi(env.fork_info)?, attestation: req_some(env.attestation, "attestation")?.into() },
-        "BLOCK_PROPOSAL" | "BLOCK_V2" => {
-            let header = if let Some(h) = env.block_header { h.into() } else if let Some(w) = env.beacon_block { req_some(w.block_header, "block_header")?.into() } else { return Err(ApiParseError("missing block_header".into())); };
-            PqDutyPayload::BlockProposal { fork_info: req_fi(env.fork_info)?, header }
-        }
-        "SYNC_COMMITTEE_MESSAGE" => { let m = req_some(env.sync_committee_message, "sync_committee_message")?; PqDutyPayload::SyncCommittee { fork_info: req_fi(env.fork_info)?, data: SyncCommitteeMessageData { beacon_block_root: m.beacon_block_root, slot: m.slot } } }
-        "AGGREGATE_AND_PROOF_V2" => { let (version, d) = parse_agg_v2(req_some(env.aggregate_and_proof, "aggregate_and_proof")?)?; PqDutyPayload::AggregateAndProof { fork_info: req_fi(env.fork_info)?, version, aggregate_and_proof: Box::new(d) } }
-        "SYNC_COMMITTEE_CONTRIBUTION_AND_PROOF" => PqDutyPayload::SyncCommitteeContributionAndProof { fork_info: req_fi(env.fork_info)?, contribution_and_proof: Box::new(req_some(env.contribution_and_proof, "contribution_and_proof")?.into()) },
-        "EXECUTION_PAYLOAD_BID" | "BUILDER_BID" => { let w = req_some(env.execution_payload_bid, "execution_payload_bid")?; PqDutyPayload::BuilderBid { fork_info: req_fi(env.fork_info)?, version: req_gloas(&w.version, "EXECUTION_PAYLOAD_BID")?, data: Box::new(de_val::<ExecBidGloasDto>(w.data, "data")?.into()) } }
-        "VALIDATOR_REGISTRATION" => PqDutyPayload::ValidatorRegistration { validator_registration: req_some(env.validator_registration, "validator_registration")?.into() },
-        "VOLUNTARY_EXIT" => PqDutyPayload::VoluntaryExit { fork_info: req_fi(env.fork_info)?, voluntary_exit: req_some(env.voluntary_exit, "voluntary_exit")?.into() },
-        other => return Err(ApiParseError(format!("unsupported PQ request type: {other}"))),
-    };
-    Ok(ParsedPqSignRequest { duty, expected_signing_root })
 }

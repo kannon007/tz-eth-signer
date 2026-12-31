@@ -11,7 +11,7 @@ use tz_signer_wire::pq_v25::{LeanXmssV25Signature, V5Mode, V25_PUBLIC_KEY_LEN};
 use tz_signer_wire::{EpochLease, NetworkClass};
 
 use crate::tee::{CHAIN_ID, FORK_VER, GVR};
-use crate::v25_accept_v5_helpers::HybridAdmin;
+use crate::v25_accept_v5_common::HybridAdmin;
 use crate::v25_harness::{default_v25_policy, hex_prefixed};
 
 /// Deterministic unique admin XMSS signature counts enforced at every QEMU acceptance phase.

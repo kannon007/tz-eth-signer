@@ -9,7 +9,6 @@ use tz_signer_wire::pq_v25::{
 use tz_signer_wire::pq_v25_ext::{DisableValidatorV25, ResetDpaLockoutV25, RotatePolicyV25};
 use tz_signer_wire::{
     GetPubkeysResponse, TaError, ValidatorPubkeyInfo, ValidatorSlotId, SCHEME_BLS,
-    SCHEME_DUAL_BLS_XMSS,
 };
 use tz_v5::handover::Closed;
 use tz_v5::policy::{Mode, State, BID};
@@ -203,7 +202,7 @@ pub fn get_pubkeys_v4_compat_v5(store: &V5CleanSlateStore) -> Result<GetPubkeysR
         .filter(|e| e.bls_pk.is_some())
         .map(|e| ValidatorPubkeyInfo {
             slot_id: ValidatorSlotId(u16::from(e.slot_id)),
-            scheme_id: if e.xmss_pk.is_some() { SCHEME_DUAL_BLS_XMSS } else { SCHEME_BLS },
+            scheme_id: SCHEME_BLS,
             bls_pk: e.bls_pk,
             xmss_pk: None,
             xmss_public_param: None,

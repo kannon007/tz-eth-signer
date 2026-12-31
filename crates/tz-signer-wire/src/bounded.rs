@@ -74,22 +74,6 @@ where
     Option::<BoundedVecWrap<T, MAX>>::deserialize(de).map(|opt| opt.map(|w| w.0))
 }
 
-/// Deserializes `Option<(u32, Vec<u8>)>` enforcing inner `Vec<u8>` length `<= MAX`.
-pub fn deserialize_opt_u32_bytes<'de, D, const MAX: usize>(
-    de: D,
-) -> Result<Option<(u32, Vec<u8>)>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    #[derive(Deserialize)]
-    struct Pair<const MAX: usize>(
-        u32,
-        #[serde(deserialize_with = "deserialize_vec::<_, _, MAX>")] Vec<u8>,
-    );
-
-    Option::<Pair<MAX>>::deserialize(de).map(|opt| opt.map(|p| (p.0, p.1)))
-}
-
 /// Deserializes `Vec<Vec<u8>>` enforcing outer `<= MAX_ITEMS` and each inner `<= MAX_ITEM_LEN`.
 pub fn deserialize_vec_of_bytes<'de, D, const MAX_ITEMS: usize, const MAX_ITEM_LEN: usize>(
     de: D,

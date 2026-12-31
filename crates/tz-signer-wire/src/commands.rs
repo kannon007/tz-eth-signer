@@ -5,7 +5,7 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 pub use crate::batch_wire::*;
 use crate::codec::MAX_WIRE_MESSAGE_SIZE;
 use crate::pq::{
-    EpochLease, LeafRegionBounds, NetworkClass, PqConsensusMode, ValidatorSlotId, XmssWitness,
+    EpochLease, LeafRegionBounds, NetworkClass, PqConsensusMode, ValidatorSlotId,
     MAX_ADMIN_SIGNERS, MAX_ENCRYPTED_KEY_BUNDLE_LEN, MAX_FEE_RECIPIENT_ALLOWLIST,
     MAX_IMPORT_BUNDLES, MAX_SIG_BUFFER_LEN, MAX_VALIDATOR_SLOTS, XMSS_PP_LEN,
 };
@@ -25,10 +25,7 @@ pub const CMD_INIT: u32 = 0x0001;
 pub const CMD_GET_STATUS: u32 = 0x0002;
 pub const CMD_GET_PUBKEYS: u32 = 0x0003;
 pub const CMD_ADMIN: u32 = 0x0004;
-pub const CMD_EXPORT_PUBLIC_LEAVES: u32 = 0x0005;
-pub const CMD_DERIVE_R0: u32 = 0x0006;
 pub const CMD_SIGN_BATCH: u32 = 0x0007;
-pub const CMD_FINALIZE_TREE: u32 = 0x0008;
 #[cfg(feature = "experimental-suites")]
 pub const CMD_INIT_V25: u32 = 0x0009;
 #[cfg(feature = "experimental-suites")]
@@ -71,7 +68,6 @@ pub const REVOKE_V5_DOMAIN_PREFIX: &[u8] = b"TZ-REVOKE-V5";
 pub const IMPORT_KEY_DOMAIN_PREFIX: &[u8] = b"TZ-SIGNER-IMPORT-V4";
 pub const IMPORT_KEY_V5_DOMAIN: &[u8] = b"TZ-SIGNER-IMPORT-V5";
 pub const BACKUP_DOMAIN_PREFIX: &[u8] = b"TZ-SIGNER-BACKUP-V4";
-pub const EIP8483_POP_DOMAIN: &[u8] = b"EIP-8483-PQ-POP-V1";
 pub const EIP8559_V5_HANDOVER_DOMAIN: &[u8] = b"EIP-8559-HANDOVER-V1";
 pub const EIP8559_TARGET_BIND_DOMAIN: &[u8] = b"EIP-8559-TARGET-BIND-V1";
 
@@ -317,11 +313,6 @@ pub enum AdminAction {
     SkipAheadRecover {
         slot_id: ValidatorSlotId,
         new_lease: EpochLease,
-        min_att_leaf: Option<u32>,
-        min_slot_leaf: Option<u32>,
-        min_gen_leaf: Option<u32>,
-        min_bid_leaf: Option<u32>,
-        min_vrf_slot: Option<u64>,
         reset_dpa_strikes: bool,
     },
     RotateAdminSet {
@@ -330,16 +321,10 @@ pub enum AdminAction {
     UpdatePolicy {
         policy: PolicyConfig,
     },
-    SignEip8483Pop {
-        slot_id: ValidatorSlotId,
-        witness: XmssWitness,
-        c_offset: u32,
-    },
     SignPreSignedExit {
         slot_id: ValidatorSlotId,
         fork_info: ForkInfo,
         voluntary_exit: VoluntaryExit,
-        xmss_witness: Option<(XmssWitness, u32)>,
     },
     ImportSlashingInterchange {
         interchange: InterchangeData,
@@ -374,22 +359,11 @@ pub enum AdminResponse {
         admin_set_hash: Root,
     },
     PolicyUpdated,
-    Eip8483PopSigned {
-        slot_id: ValidatorSlotId,
-        pop_digest: Root,
-        #[serde(deserialize_with = "crate::bounded::deserialize_opt_vec::<_, _, MAX_SIG_BUFFER_LEN>")]
-        bls_signature: Option<Vec<u8>>,
-        xmss_leaf_index: u32,
-        #[serde(deserialize_with = "crate::bounded::deserialize_vec::<_, _, MAX_SIG_BUFFER_LEN>")]
-        xmss_signature: Vec<u8>,
-    },
     PreSignedExit {
         slot_id: ValidatorSlotId,
         signing_root: Root,
         #[serde(deserialize_with = "crate::bounded::deserialize_opt_vec::<_, _, MAX_SIG_BUFFER_LEN>")]
         bls_signature: Option<Vec<u8>>,
-        #[serde(deserialize_with = "crate::bounded::deserialize_opt_u32_bytes::<_, MAX_SIG_BUFFER_LEN>")]
-        xmss_signature: Option<(u32, Vec<u8>)>,
     },
     InterchangeImported {
         contains_slashable_data: bool,

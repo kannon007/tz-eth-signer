@@ -5,7 +5,6 @@ extern crate alloc;
 
 pub mod admin;
 mod admin_keys;
-mod admin_sign;
 #[cfg(not(feature = "v25-dev-unlocked"))]
 mod batch;
 pub mod crypto;
@@ -14,8 +13,6 @@ pub mod engine;
 mod engine_v4;
 pub mod fork;
 pub mod ledger;
-#[cfg(not(feature = "v25-dev-unlocked"))]
-mod prewarm;
 pub mod vault;
 
 #[cfg(feature = "experimental-suites")]

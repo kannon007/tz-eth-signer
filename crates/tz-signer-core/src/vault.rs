@@ -1,22 +1,22 @@
-//! Cold RPMB Vault (`tz_signer_vault_v4`) and Append-Only Dual-Key Directory (`tz_signer_sdir_v4`).
+//! Cold RPMB Vault (`tz_signer_vault_v4`) and Append-Only Key Directory (`tz_signer_sdir_v4`).
+//! Preserves exact V4.1 `TZV4` / `TZSD` positional field layouts for backward disk compatibility.
 
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use serde::{Deserialize, Serialize};
-use subtle::ConstantTimeEq;
 use tz_signer_wire::{
     AdminPolicy, Bytes32, Bytes48, EpochLease, LeafRegionBounds, NetworkClass, PolicyConfig, Root,
     TaError, ValidatorPubkeyInfo, ValidatorSlotId, Version, MAX_ADMIN_SIGNERS,
-    MAX_FEE_RECIPIENT_ALLOWLIST, MAX_VALIDATOR_SLOTS, SCHEME_BLS, SCHEME_DUAL_BLS_XMSS,
-    SCHEME_LEAN_XMSS, VRF_SLOTS_PER_CHUNK, XMSS_PP_LEN,
+    MAX_FEE_RECIPIENT_ALLOWLIST, MAX_VALIDATOR_SLOTS, SCHEME_BLS, XMSS_PP_LEN,
 };
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::crypto::admin_auth::{compute_admin_set_hash, validate_admin_policy, X25519SecretKey};
 use crate::crypto::bls::BlsSecretKey;
 use crate::fork::SigningContext;
-use crate::ledger::swm_codec::{open_tagged_object, seal_tagged_object};
-use crate::ledger::xmss_region::{validate_region_bounds, SlotLedgerRecord};
+use crate::ledger::swm_codec::{
+    open_tagged_object, seal_tagged_object, validate_region_bounds, SlotLedgerRecord,
+};
 
 const VAULT_MAGIC: [u8; 4] = *b"TZV4";
 const VAULT_VERSION: u8 = 4;
@@ -37,64 +37,6 @@ pub struct ValidatorSecretSlot {
 }
 
 impl ValidatorSecretSlot {
-    pub fn vrf_root_for_chunk(&self, chunk_idx: u64) -> Option<Bytes32> {
-        self.vrf_roots.iter().flatten().find(|(c, _)| *c == chunk_idx).map(|(_, r)| *r)
-    }
-
-    pub fn try_seal_vrf_root(
-        &mut self,
-        chunk_idx: u64,
-        root: Bytes32,
-        lease: &EpochLease,
-        slots_per_epoch: u64,
-        vrf_high_slot: Option<u64>,
-    ) -> Result<bool, TaError> {
-        let (lease_start, _) = vrf_chunk_intersects_lease(chunk_idx, lease, slots_per_epoch)?;
-        if let Some(existing) = self.vrf_root_for_chunk(chunk_idx) {
-            return if bool::from(existing.ct_eq(&root)) { Ok(false) } else { Err(TaError::PolicyViolation) };
-        }
-        let active_chunk = vrf_high_slot.map_or(lease_start, |s| s.max(lease_start)) / VRF_SLOTS_PER_CHUNK;
-        match (self.vrf_roots[0], self.vrf_roots[1]) {
-            (None, None) => {
-                if chunk_idx != active_chunk {
-                    return Err(TaError::LeaseViolation);
-                }
-                self.vrf_roots[0] = Some((chunk_idx, root));
-            }
-            (Some((c0, _)), None) => {
-                if active_chunk > c0 {
-                    if chunk_idx != active_chunk {
-                        return Err(TaError::LeaseViolation);
-                    }
-                    self.vrf_roots = [Some((chunk_idx, root)), None];
-                } else {
-                    if c0.checked_add(1) != Some(chunk_idx) {
-                        return Err(TaError::LeaseViolation);
-                    }
-                    self.vrf_roots[1] = Some((chunk_idx, root));
-                }
-            }
-            (Some(_), Some((c1, r1))) => {
-                if active_chunk < c1 {
-                    return Err(TaError::LeaseViolation);
-                }
-                if active_chunk == c1 {
-                    if c1.checked_add(1) != Some(chunk_idx) {
-                        return Err(TaError::LeaseViolation);
-                    }
-                    self.vrf_roots = [Some((c1, r1)), Some((chunk_idx, root))];
-                } else {
-                    if chunk_idx != active_chunk {
-                        return Err(TaError::LeaseViolation);
-                    }
-                    self.vrf_roots = [Some((chunk_idx, root)), None];
-                }
-            }
-            (None, Some(_)) => return Err(TaError::StorageError),
-        }
-        Ok(true)
-    }
-
     pub fn to_pubkey_info(&self, rec: &SlotLedgerRecord) -> ValidatorPubkeyInfo {
         ValidatorPubkeyInfo {
             slot_id: self.slot_id,
@@ -104,11 +46,11 @@ impl ValidatorSecretSlot {
             xmss_public_param: self.xmss_public_param,
             xmss_root_finalized: self.xmss_pk.is_some(),
             vrf_roots: self.vrf_roots,
-            gen_next_leaf: rec.region_2_gen_next,
-            bid_next_leaf: rec.region_3_bid_next,
-            att_high_leaf: (!rec.region_0_att.is_empty()).then_some(rec.region_0_att.high_leaf),
-            slot_high_leaf: (!rec.region_1_slot.is_empty()).then_some(rec.region_1_slot.high_leaf),
-            vrf_high_slot: (!rec.vrf.is_empty()).then_some(rec.vrf.high_slot),
+            gen_next_leaf: 0,
+            bid_next_leaf: 0,
+            att_high_leaf: None,
+            slot_high_leaf: None,
+            vrf_high_slot: None,
             tombstoned: rec.tombstone,
             dpa_locked: rec.is_dpa_locked(),
         }
@@ -131,7 +73,6 @@ pub struct VaultState {
     pub region_bounds: [LeafRegionBounds; 4],
     pub slots: Vec<ValidatorSecretSlot>,
     pub bls_index: BTreeMap<Bytes48, ValidatorSlotId>,
-    pub xmss_index: BTreeMap<Bytes32, ValidatorSlotId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -211,31 +152,9 @@ pub fn validate_epoch_lease(lease: &EpochLease, slots_per_epoch: u64) -> Result<
     Ok(())
 }
 
-/// Validates that `chunk_idx` intersects `[lease.min_epoch, lease.max_epoch]` using checked arithmetic.
-pub fn vrf_chunk_intersects_lease(
-    chunk_idx: u64,
-    lease: &EpochLease,
-    slots_per_epoch: u64,
-) -> Result<(u64, u64), TaError> {
-    validate_epoch_lease(lease, slots_per_epoch)?;
-    let chunk_start = chunk_idx.checked_mul(VRF_SLOTS_PER_CHUNK).ok_or(TaError::LeaseViolation)?;
-    let chunk_end = chunk_start.checked_add(VRF_SLOTS_PER_CHUNK - 1).ok_or(TaError::LeaseViolation)?;
-    let lease_start = lease.min_epoch.checked_mul(slots_per_epoch).ok_or(TaError::LeaseViolation)?;
-    let lease_end = lease
-        .max_epoch
-        .checked_add(1)
-        .and_then(|e| e.checked_mul(slots_per_epoch))
-        .and_then(|s| s.checked_sub(1))
-        .ok_or(TaError::LeaseViolation)?;
-    if chunk_end < lease_start || chunk_start > lease_end {
-        return Err(TaError::LeaseViolation);
-    }
-    Ok((lease_start, lease_end))
-}
-
 pub fn validate_scheme_id(scheme_id: u16) -> Result<(), TaError> {
     match scheme_id {
-        SCHEME_BLS | SCHEME_LEAN_XMSS | SCHEME_DUAL_BLS_XMSS => Ok(()),
+        SCHEME_BLS => Ok(()),
         _ => Err(TaError::InvalidScheme),
     }
 }
@@ -256,36 +175,45 @@ impl VaultState {
         }
     }
 
-    pub fn admin_set_hash(&self) -> Root { compute_admin_set_hash(&self.admin_policy) }
-    pub fn slot(&self, id: ValidatorSlotId) -> Option<&ValidatorSecretSlot> { self.slots.get(usize::from(id.0)) }
+    pub fn admin_set_hash(&self) -> Root {
+        compute_admin_set_hash(&self.admin_policy)
+    }
+
+    pub fn slot(&self, id: ValidatorSlotId) -> Option<&ValidatorSecretSlot> {
+        self.slots.get(usize::from(id.0))
+    }
 
     pub fn rebuild_indices(&mut self) -> Result<(), TaError> {
         self.bls_index.clear();
-        self.xmss_index.clear();
         for (i, s) in self.slots.iter().enumerate() {
-            if usize::from(s.slot_id.0) != i { return Err(TaError::StorageError); }
-            if let Some(bpk) = s.bls_pk {
-                if self.bls_index.insert(bpk, s.slot_id).is_some() { return Err(TaError::StorageError); }
+            if usize::from(s.slot_id.0) != i {
+                return Err(TaError::StorageError);
             }
-            if let Some(xpk) = s.xmss_pk {
-                if self.xmss_index.insert(xpk, s.slot_id).is_some() { return Err(TaError::StorageError); }
+            if let Some(bpk) = s.bls_pk {
+                if self.bls_index.insert(bpk, s.slot_id).is_some() {
+                    return Err(TaError::StorageError);
+                }
             }
         }
         Ok(())
     }
 
     pub fn encode_vault(&self) -> Result<Zeroizing<Vec<u8>>, TaError> {
-        let slots = self.slots.iter().map(|s| PersistedSlot {
-            slot_id: s.slot_id,
-            scheme_id: s.scheme_id,
-            bls_sk: s.bls_sk.as_ref().map(|k| *k.as_secret_bytes()),
-            bls_pk: s.bls_pk,
-            xmss_seed: s.xmss_seed.as_ref().map(|k| **k),
-            xmss_public_param: s.xmss_public_param,
-            xmss_pk: s.xmss_pk,
-            vrf_seed: s.vrf_seed.as_ref().map(|k| **k),
-            vrf_roots: s.vrf_roots,
-        }).collect();
+        let slots = self
+            .slots
+            .iter()
+            .map(|s| PersistedSlot {
+                slot_id: s.slot_id,
+                scheme_id: s.scheme_id,
+                bls_sk: s.bls_sk.as_ref().map(|k| *k.as_secret_bytes()),
+                bls_pk: s.bls_pk,
+                xmss_seed: s.xmss_seed.as_ref().map(|k| **k),
+                xmss_public_param: s.xmss_public_param,
+                xmss_pk: s.xmss_pk,
+                vrf_seed: s.vrf_seed.as_ref().map(|k| **k),
+                vrf_roots: s.vrf_roots,
+            })
+            .collect();
         let pv = PersistedVault {
             genesis_validators_root: self.genesis_validators_root,
             genesis_fork_version: self.genesis_fork_version,
@@ -307,8 +235,11 @@ impl VaultState {
 
     pub fn decode_vault(bytes: &[u8]) -> Result<Self, TaError> {
         let payload = open_tagged_object(bytes, VAULT_MAGIC, VAULT_VERSION).ok_or(TaError::StorageError)?;
-        let (pv, rest) = postcard::take_from_bytes::<PersistedVault>(payload).map_err(|_| TaError::StorageError)?;
-        if !rest.is_empty() || pv.slots.len() > MAX_VALIDATOR_SLOTS { return Err(TaError::StorageError); }
+        let (pv, rest) =
+            postcard::take_from_bytes::<PersistedVault>(payload).map_err(|_| TaError::StorageError)?;
+        if !rest.is_empty() || pv.slots.len() > MAX_VALIDATOR_SLOTS {
+            return Err(TaError::StorageError);
+        }
         validate_admin_policy(&pv.admin_policy).map_err(|_| TaError::StorageError)?;
         validate_policy_config(&pv.policy).map_err(|_| TaError::StorageError)?;
         validate_epoch_lease(&pv.epoch_lease, pv.policy.preset.slots_per_epoch())
@@ -322,7 +253,8 @@ impl VaultState {
                 return Err(TaError::StorageError);
             }
         }
-        let import_x25519_sk = X25519SecretKey::from_bytes(&pv.import_x25519_sk).map_err(|_| TaError::StorageError)?;
+        let import_x25519_sk =
+            X25519SecretKey::from_bytes(&pv.import_x25519_sk).map_err(|_| TaError::StorageError)?;
         let mut slots = Vec::with_capacity(pv.slots.len());
         for ps in &pv.slots {
             let bls_sk = match ps.bls_sk {
@@ -356,29 +288,38 @@ impl VaultState {
             region_bounds: pv.region_bounds,
             slots,
             bls_index: BTreeMap::new(),
-            xmss_index: BTreeMap::new(),
         };
         state.rebuild_indices()?;
         Ok(state)
     }
 
     pub fn encode_sdir(&self) -> Result<Vec<u8>, TaError> {
-        let entries = self.slots.iter().map(|s| SdirEntry {
-            slot_id: s.slot_id,
-            scheme_id: s.scheme_id,
-            bls_pk: s.bls_pk,
-            xmss_pk: s.xmss_pk,
-            vrf_roots: s.vrf_roots,
-        }).collect();
-        let body = postcard::to_allocvec(&PersistedSdir { gvr: self.genesis_validators_root, entries })
-            .map_err(|_| TaError::StorageError)?;
+        let entries = self
+            .slots
+            .iter()
+            .map(|s| SdirEntry {
+                slot_id: s.slot_id,
+                scheme_id: s.scheme_id,
+                bls_pk: s.bls_pk,
+                xmss_pk: s.xmss_pk,
+                vrf_roots: s.vrf_roots,
+            })
+            .collect();
+        let body = postcard::to_allocvec(&PersistedSdir {
+            gvr: self.genesis_validators_root,
+            entries,
+        })
+        .map_err(|_| TaError::StorageError)?;
         Ok(seal_tagged_object(SDIR_MAGIC, SDIR_VERSION, &body))
     }
 
     pub fn decode_sdir(bytes: &[u8]) -> Result<(Root, Vec<SdirEntry>), TaError> {
         let payload = open_tagged_object(bytes, SDIR_MAGIC, SDIR_VERSION).ok_or(TaError::StorageError)?;
-        let (ps, rest) = postcard::take_from_bytes::<PersistedSdir>(payload).map_err(|_| TaError::StorageError)?;
-        if !rest.is_empty() || ps.entries.len() > MAX_VALIDATOR_SLOTS { return Err(TaError::StorageError); }
+        let (ps, rest) =
+            postcard::take_from_bytes::<PersistedSdir>(payload).map_err(|_| TaError::StorageError)?;
+        if !rest.is_empty() || ps.entries.len() > MAX_VALIDATOR_SLOTS {
+            return Err(TaError::StorageError);
+        }
         Ok((ps.gvr, ps.entries))
     }
 }

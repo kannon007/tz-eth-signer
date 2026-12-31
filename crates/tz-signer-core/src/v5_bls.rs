@@ -49,9 +49,7 @@ pub fn execute_bls_batch_on_v5<S: SecureStorage>(
     let mut plan: Vec<Result<(u8, [u8; 32]), TaError>> = Vec::with_capacity(req.items.len());
 
     for item in &req.items {
-        let SignBatchItem::Bls { pubkey, payload } = item else {
-            return Err(TaError::InvalidScheme);
-        };
+        let SignBatchItem::Bls { pubkey, payload } = item;
         let res = (|| -> Result<(u8, [u8; 32]), TaError> {
             let vslot = vault.slot_by_bls(pubkey).ok_or(TaError::UnknownValidator)?;
             let slot_id = vslot.slot_id;
