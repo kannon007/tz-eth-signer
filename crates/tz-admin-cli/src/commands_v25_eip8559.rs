@@ -1,6 +1,6 @@
 //! V5 EIP-8559 Draft v6 JSON handover subcommand handlers:
-//! `v25-export-eip8559` (with optional `--freeze-for-handover` revocation tombstone + DeviceAttest)
-//! and `v25-import-eip8559` (canonical `{metadata, data[]}` parser, tombstone verification flags).
+//! `v25-export-eip8559` (single-slot v2, whole-board v3, or F3 `--reexport-frozen`)
+//! and `v25-import-eip8559` (canonical `{metadata, data[]}` parser, single-slot or `--all-slots`).
 
 use std::fs;
 use std::io;
@@ -22,13 +22,18 @@ use tz_signer_wire::pq_v25_handover::SlotHandoverStateV25;
 use tz_signer_wire::{CMD_EIP8559_EXPORT_V25, CMD_EIP8559_IMPORT_V25};
 
 use crate::ceremony::{parse_hex_fixed, random_bytes_32};
+use crate::cli::AdminAuthArgs;
 use crate::cli_v25::{V25ExportEip8559Args, V25ImportEip8559Args};
 use crate::client::{probe_private_file_writable, write_private_file_atomic};
 use crate::commands_v25::{build_v25_admin_frame, fetch_v25_status};
+use crate::commands_v25_freeze::{
+    export_auth_args, run_v25_export_board_freeze, run_v25_import_all_slots,
+    run_v25_reexport_frozen,
+};
 use crate::commands_v25_query::parse_target_status_file;
 use crate::eip8559_v6_json::{
     build_eip8559_v6_document_for_role, parse_eip8559_v6_json, persist_eip8559_export_output,
-    resolve_eip8559_target,
+    resolve_eip8559_target, ParsedEip8559DocumentV6, ResolvedEip8559Target,
 };
 use crate::eip8559_v6_parse::validate_canonical_ed25519_pk;
 
@@ -41,11 +46,8 @@ fn random_nonzero_bytes_32() -> Result<[u8; 32], String> {
     }
 }
 
-pub(crate) fn run_v25_export_eip8559(
-    tr: &dyn TeeTransport,
-    args: &V25ExportEip8559Args,
-) -> Result<Value, String> {
-    let (target_device_pk, target_nonce) = if !args.freeze_for_handover {
+fn parse_target_binding(args: &V25ExportEip8559Args) -> Result<(Option<[u8; 32]>, Option<[u8; 32]>), String> {
+    if !args.freeze_for_handover {
         if args.target_device_pk.is_some()
             || args.target_status_file.is_some()
             || args.target_nonce.is_some()
@@ -55,58 +57,87 @@ pub(crate) fn run_v25_export_eip8559(
                     .into(),
             );
         }
-        (None, None)
-    } else {
-        if args.out.is_none() {
+        return Ok((None, None));
+    }
+    if args.out.is_none() {
+        return Err(
+            "--freeze-for-handover requires --out <path> so the frozen revocation receipt and leaf history are persisted atomically"
+                .into(),
+        );
+    }
+    let target_pk = match (args.target_status_file.as_deref(), args.target_device_pk.as_deref()) {
+        (None, None) => {
             return Err(
-                "--freeze-for-handover requires --out <path> so the frozen revocation receipt and leaf history are persisted atomically"
+                "--freeze-for-handover requires --target-status-file <path> or --target-device-pk <64-hex>"
                     .into(),
             );
         }
-        let target_pk = match (
-            args.target_status_file.as_deref(),
-            args.target_device_pk.as_deref(),
-        ) {
-            (None, None) => {
+        (Some(status_path), None) => parse_target_status_file(status_path)?,
+        (None, Some(pk_hex)) => {
+            let pk = parse_hex_fixed::<32>(pk_hex, "target-device-pk")?;
+            validate_canonical_ed25519_pk(&pk, "target-device-pk")?;
+            pk
+        }
+        (Some(status_path), Some(pk_hex)) => {
+            let from_file = parse_target_status_file(status_path)?;
+            let from_cli = parse_hex_fixed::<32>(pk_hex, "target-device-pk")?;
+            validate_canonical_ed25519_pk(&from_cli, "target-device-pk")?;
+            if from_file != from_cli {
                 return Err(
-                    "--freeze-for-handover requires --target-status-file <path> or --target-device-pk <64-hex>"
+                    "--target-device-pk does not match device_attest_pk in --target-status-file"
                         .into(),
                 );
             }
-            (Some(status_path), None) => parse_target_status_file(status_path)?,
-            (None, Some(pk_hex)) => {
-                let pk = parse_hex_fixed::<32>(pk_hex, "target-device-pk")?;
-                validate_canonical_ed25519_pk(&pk, "target-device-pk")?;
-                pk
-            }
-            (Some(status_path), Some(pk_hex)) => {
-                let from_file = parse_target_status_file(status_path)?;
-                let from_cli = parse_hex_fixed::<32>(pk_hex, "target-device-pk")?;
-                validate_canonical_ed25519_pk(&from_cli, "target-device-pk")?;
-                if from_file != from_cli {
-                    return Err(
-                        "--target-device-pk does not match device_attest_pk in --target-status-file"
-                            .into(),
-                    );
-                }
-                from_file
-            }
-        };
-        let nonce = match args.target_nonce.as_deref() {
-            Some(hex_str) => {
-                let parsed = parse_hex_fixed::<32>(hex_str, "target-nonce")?;
-                if parsed == [0u8; 32] {
-                    return Err("target-nonce: must not be all-zero".into());
-                }
-                parsed
-            }
-            None => random_nonzero_bytes_32()?,
-        };
-        (Some(target_pk), Some(nonce))
+            from_file
+        }
     };
+    let nonce = match args.target_nonce.as_deref() {
+        Some(hex_str) => {
+            let parsed = parse_hex_fixed::<32>(hex_str, "target-nonce")?;
+            if parsed == [0u8; 32] {
+                return Err("target-nonce: must not be all-zero".into());
+            }
+            parsed
+        }
+        None => random_nonzero_bytes_32()?,
+    };
+    Ok((Some(target_pk), Some(nonce)))
+}
+
+pub(crate) fn run_v25_export_eip8559(
+    tr: &dyn TeeTransport,
+    args: &V25ExportEip8559Args,
+) -> Result<Value, String> {
+    if args.reexport_frozen {
+        return run_v25_reexport_frozen(tr, args);
+    }
+    if args.all_active_slots && !args.freeze_for_handover {
+        return Err("--all-active-slots requires --freeze-for-handover".into());
+    }
+    if args.all_active_slots && args.slot_id.is_some() {
+        return Err("--all-active-slots cannot be combined with --slot-id".into());
+    }
+
+    let (target_device_pk, target_nonce) = parse_target_binding(args)?;
     if let Some(ref out_path) = args.out {
         probe_private_file_writable(out_path)?;
     }
+
+    if args.freeze_for_handover && (args.all_active_slots || args.slot_id.is_none()) {
+        return run_v25_export_board_freeze(
+            tr,
+            args,
+            target_device_pk.unwrap(),
+            target_nonce.unwrap(),
+            args.out.as_deref().unwrap(),
+        );
+    }
+
+    let slot_id = args.slot_id.ok_or_else(|| {
+        "--slot-id is required for non-frozen export (or pass --freeze-for-handover to freeze all active slots)"
+            .to_string()
+    })?;
+    let auth = export_auth_args(args)?;
 
     let pre_status = fetch_v25_status(tr)?;
     if let Some(target_pk) = target_device_pk {
@@ -120,41 +151,38 @@ pub(crate) fn run_v25_export_eip8559(
     let target_slot = pre_status
         .slots
         .iter()
-        .find(|s| s.slot_id == args.slot_id)
-        .ok_or_else(|| format!("unknown validator slot_id {} on TA", args.slot_id))?;
+        .find(|s| s.slot_id == slot_id)
+        .ok_or_else(|| format!("unknown validator slot_id {slot_id} on TA"))?;
     if !args.freeze_for_handover && !target_slot.tombstoned {
         return Err(format!(
-            "refusing non-frozen EIP-8559 export for active slot {}: disable the slot first or use --freeze-for-handover",
-            args.slot_id
+            "refusing non-frozen EIP-8559 export for active slot {slot_id}: disable the slot first or use --freeze-for-handover"
         ));
     }
     if args.freeze_for_handover && target_slot.tombstoned {
         return Err(format!(
-            "refusing --freeze-for-handover for already disabled (tombstoned) slot {}: target slot must be active (use non-frozen export without --freeze-for-handover for disabled slots)",
-            args.slot_id
+            "refusing --freeze-for-handover for already disabled (tombstoned) slot {slot_id}: target slot must be active (use non-frozen export without --freeze-for-handover for disabled slots)"
         ));
     }
     if args.freeze_for_handover
         && pre_status
             .slots
             .iter()
-            .any(|s| s.slot_id != args.slot_id && !s.tombstoned)
+            .any(|s| s.slot_id != slot_id && !s.tombstoned)
     {
         return Err(format!(
-            "refusing --freeze-for-handover for slot {} while other active (non-tombstoned) slots exist; disable other slots first",
-            args.slot_id
+            "refusing single-slot --freeze-for-handover for slot {slot_id} while other active (non-tombstoned) slots exist; disable other slots first or omit --slot-id / pass --all-active-slots for whole-board freeze"
         ));
     }
     let target_role = target_slot.role;
 
     let req = Eip8559ExportRequestV25 {
-        slot_id: args.slot_id,
+        slot_id,
         freeze_for_handover: args.freeze_for_handover,
         target_device_pk,
         target_nonce,
     };
     let action = AdminActionV25::Eip8559Export(req);
-    let (frame, _, _, nonce) = build_v25_admin_frame(tr, &args.auth, &action)?;
+    let (frame, _, _, nonce) = build_v25_admin_frame(tr, &auth, &action)?;
     let raw = tr
         .invoke(CMD_EIP8559_EXPORT_V25, &frame)
         .map_err(|e| e.to_string())?;
@@ -217,8 +245,12 @@ pub(crate) fn run_v25_import_eip8559(
     let raw_json = fs::read_to_string(&args.file)
         .map_err(|e| format!("read EIP-8559 file '{}': {e}", args.file.display()))?;
     let parsed = parse_eip8559_v6_json(&raw_json)?;
-    let pre_status = fetch_v25_status(tr)?;
 
+    if args.all_slots {
+        return run_v25_import_all_slots(tr, args, &parsed);
+    }
+
+    let pre_status = fetch_v25_status(tr)?;
     let mut known_slots: Vec<(u8, [u8; V25_PUBLIC_KEY_LEN])> = Vec::new();
     for s in &pre_status.slots {
         if let Some(ref pk) = s.xmss_pk {
@@ -227,8 +259,18 @@ pub(crate) fn run_v25_import_eip8559(
             }
         }
     }
-
     let resolved = resolve_eip8559_target(&parsed, args.slot_id, &known_slots)?;
+    import_single_resolved_slot(tr, args, &parsed, resolved, args.auth.nonce)
+}
+
+pub(crate) fn import_single_resolved_slot(
+    tr: &dyn TeeTransport,
+    args: &V25ImportEip8559Args,
+    parsed: &ParsedEip8559DocumentV6,
+    resolved: ResolvedEip8559Target,
+    nonce_override: Option<u64>,
+) -> Result<Value, String> {
+    let pre_status = fetch_v25_status(tr)?;
     let target_slot = pre_status
         .slots
         .iter()
@@ -250,7 +292,6 @@ pub(crate) fn run_v25_import_eip8559(
             resolved.slot_id
         ));
     }
-
     if target_slot.handover_state != SlotHandoverStateV25::HandoverLocked
         && !target_slot.tombstoned
         && !args.confirm_signer_stopped
@@ -260,7 +301,6 @@ pub(crate) fn run_v25_import_eip8559(
             resolved.slot_id
         ));
     }
-
     if let Some(ref exp_hex) = args.expected_source_device_pk {
         let exp_pk = parse_hex_fixed::<32>(exp_hex, "expected-source-device-pk")?;
         let actual_pk = resolved
@@ -279,7 +319,6 @@ pub(crate) fn run_v25_import_eip8559(
             ));
         }
     }
-
     if !frozen {
         if args.require_tombstone {
             return Err(
@@ -374,10 +413,16 @@ pub(crate) fn run_v25_import_eip8559(
         handover_attestation_sig,
         require_verified_tombstone: args.require_tombstone,
         target_nonce,
+        board_slot_digests: resolved.board_slot_digests,
     };
 
+    let auth = AdminAuthArgs {
+        signers: args.auth.signers.clone(),
+        nonce: nonce_override,
+        confirm_xmss_leaf_jump: args.auth.confirm_xmss_leaf_jump,
+    };
     let action = AdminActionV25::Eip8559Import(req);
-    let (frame, _, _, nonce) = build_v25_admin_frame(tr, &args.auth, &action)?;
+    let (frame, _, _, nonce) = build_v25_admin_frame(tr, &auth, &action)?;
     let raw = tr
         .invoke(CMD_EIP8559_IMPORT_V25, &frame)
         .map_err(|e| e.to_string())?;

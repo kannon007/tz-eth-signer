@@ -37,8 +37,8 @@ usage() {
 Usage: verify_v5_p0_qemu.sh --isolated-rpmb <scratch-rpmb-file> [--allow-reset-isolated] [--dry-run] [--help]
 
 Phases verified live in QEMU ARMv8 OP-TEE (CFG_RPMB_FS=y, CFG_REE_FS=n):
-  Phase 1a: Default TA (TA_FEATURES="") rejects all 11 CMD_*_V25 with InvalidFrame while V4 BLS succeeds.
-  Phase 2a: Experimental-locked TA (TA_FEATURES="experimental-suites") rejects all 11 CMD_*_V25 and legacy
+  Phase 1a: Default TA (TA_FEATURES="") rejects all 13 CMD_*_V25 with InvalidFrame while V4 BLS succeeds.
+  Phase 2a: Experimental-locked TA (TA_FEATURES="experimental-suites") rejects all 13 CMD_*_V25 and legacy
             PQ entrypoints with InvalidScheme at front gate while V4 BLS succeeds.
   Phase 3a: V5-unlocked TA (experimental-suites,v25-dev-unlocked) rejects Phase 1a V4 RPMB disk with F4 hard stop.
   Phase 3b-pre: Pre-initialize replacement Board B (phase3-replacement-board) to capture hardware device_attest_pk_b.
@@ -99,7 +99,7 @@ check_guardrails() {
     fi
     local base_dir phase_dir
     base_dir="$(dirname "${ISOLATED_RPMB}")"
-    for phase_dir in phase1-default-bls phase2-exp-locked phase3-dev-unlocked phase3-f4-v4-disk phase3-board-c-replay phase3-replacement-board phase1-f4-v5-disk phase2-f4-v5-disk v5-operational-snapshot; do
+    for phase_dir in phase1-default-bls phase2-exp-locked phase3-dev-unlocked phase3-f4-v4-disk phase3-board-c-replay phase3-replacement-board phase3-ms-board-a phase3-ms-board-b phase3-ms-board-c phase1-f4-v5-disk phase2-f4-v5-disk v5-operational-snapshot; do
       if [[ -e "${base_dir}/${phase_dir}" ]]; then
         die "Isolated RPMB phase directory '${base_dir}/${phase_dir}' already exists; pass --allow-reset-isolated to reset"
       fi
@@ -210,7 +210,7 @@ qemu_ctl() {
 }
 
 run_phase1a_default_bls_only() {
-  log "=== Phase 1a: Default TA (TA_FEATURES='') rejects all 11 CMD_*_V25 with InvalidFrame; V4 BLS succeeds ==="
+  log "=== Phase 1a: Default TA (TA_FEATURES='') rejects all 13 CMD_*_V25 with InvalidFrame; V4 BLS succeeds ==="
   ACTIVE_OUT_DIR="${WORK_ROOT}/out-phase1"
   build_phase_ta "phase1-default-bls" "" "${ACTIVE_OUT_DIR}"
   prepare_phase_rpmb "phase1-default-bls"
@@ -220,7 +220,7 @@ run_phase1a_default_bls_only() {
 }
 
 run_phase2a_experimental_locked() {
-  log "=== Phase 2a: Experimental-locked TA (TA_FEATURES='experimental-suites') rejects all 11 CMD_*_V25 + legacy PQ with InvalidScheme ==="
+  log "=== Phase 2a: Experimental-locked TA (TA_FEATURES='experimental-suites') rejects all 13 CMD_*_V25 + legacy PQ with InvalidScheme ==="
   ACTIVE_OUT_DIR="${WORK_ROOT}/out-phase2"
   build_phase_ta "phase2-exp-locked" "experimental-suites" "${ACTIVE_OUT_DIR}"
   prepare_phase_rpmb "phase2-exp-locked"
@@ -301,6 +301,59 @@ run_phase3_v5_unlocked_acceptance() {
   qemu_ctl exec-guest "${HARNESS_GUEST}" v25_p0_accept "${STATE_GUEST}" --phase v5-boot4-handover-reboot
   qemu_ctl stop
   log_rpmb_counter "board-b-after-reboot" "${base_dir}/phase3-replacement-board/rpmb_state.bin"
+
+  log "  [3f] Whole-board >=3-slot atomic freeze -> F3 cold-reboot idempotent re-export (0 RPMB growth) -> Board C2 replay + cross-board admin replay -> Board B2 unlock & reboot"
+  if [[ "${DRY_RUN}" == "0" ]]; then
+    rm -f "${ACTIVE_OUT_DIR}/v5-multislot-board-b-preinit.json" "${ACTIVE_OUT_DIR}/v5-multislot-bundle.json"
+  fi
+  prepare_phase_rpmb "phase3-ms-board-b"
+  qemu_ctl start
+  qemu_ctl exec-guest "${HARNESS_GUEST}" v25_p0_accept "${STATE_GUEST}" --phase v5-multislot-board-b-preinit
+  qemu_ctl stop
+
+  prepare_phase_rpmb "phase3-ms-board-a"
+  qemu_ctl start
+  qemu_ctl exec-guest "${HARNESS_GUEST}" v25_p0_accept "${STATE_GUEST}" --phase v5-multislot-board-a-freeze
+  qemu_ctl stop
+  log_rpmb_counter "ms-board-a-before-f3-reexport" "${base_dir}/phase3-ms-board-a/rpmb_state.bin"
+  local f3_wr_before=""
+  if [[ "${DRY_RUN}" == "0" ]]; then
+    f3_wr_before="$(python3 -B -c 'import struct,sys; print(struct.unpack("<IIIII", open(sys.argv[1],"rb").read(20))[2])' "${base_dir}/phase3-ms-board-a/rpmb_state.bin")"
+  fi
+
+  qemu_ctl start
+  qemu_ctl exec-guest "${HARNESS_GUEST}" v25_p0_accept "${STATE_GUEST}" --phase v5-multislot-reexport-f3
+  local f3_wr_after1=""
+  if [[ "${DRY_RUN}" == "0" ]]; then
+    f3_wr_after1="$(python3 -B -c 'import struct,sys; print(struct.unpack("<IIIII", open(sys.argv[1],"rb").read(20))[2])' "${base_dir}/phase3-ms-board-a/rpmb_state.bin")"
+  fi
+  qemu_ctl exec-guest "${HARNESS_GUEST}" v25_p0_accept "${STATE_GUEST}" --phase v5-multislot-reexport-f3
+  qemu_ctl stop
+  log_rpmb_counter "ms-board-a-after-f3-reexport" "${base_dir}/phase3-ms-board-a/rpmb_state.bin"
+  if [[ "${DRY_RUN}" == "0" ]]; then
+    python3 -B - "${base_dir}/phase3-ms-board-a/rpmb_state.bin" "${f3_wr_before}" "${f3_wr_after1}" <<'PY'
+import struct, sys
+p, before, after1 = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+with open(p, "rb") as f:
+    _, _, after2, _, _ = struct.unpack("<IIIII", f.read(20))
+assert after1 - before <= 1, f"F3 cold boot exceeded 1-frame OP-TEE mount overhead: {before} -> {after1}"
+assert after2 == after1, f"F3 re-export incremented RPMB write_counter: {after1} -> {after2}"
+print(f"[v5-qemu-accept] verified F3 re-export 0 RPMB write_counter delta across repeated re-exports ({before} -> {after1} [mount] -> {after2} [delta=0])")
+PY
+  fi
+
+  prepare_phase_rpmb "phase3-ms-board-c"
+  qemu_ctl start
+  qemu_ctl exec-guest "${HARNESS_GUEST}" v25_p0_accept "${STATE_GUEST}" --phase v5-multislot-board-c-replay
+  qemu_ctl stop
+
+  resume_phase_rpmb "phase3-ms-board-b"
+  qemu_ctl start
+  qemu_ctl exec-guest "${HARNESS_GUEST}" v25_p0_accept "${STATE_GUEST}" --phase v5-multislot-board-b-unlock
+  qemu_ctl stop
+  qemu_ctl start
+  qemu_ctl exec-guest "${HARNESS_GUEST}" v25_p0_accept "${STATE_GUEST}" --phase v5-multislot-board-b-reboot
+  qemu_ctl stop
 }
 
 run_reverse_f4_checks() {

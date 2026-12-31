@@ -5,9 +5,11 @@
 //! `experimental-suites,v25-dev-unlocked`) so V4 and experimental-locked builds can execute real
 //! RPMB F4 mutual-exclusion probes via `tz_signer_core::ledger::storage::probe_v5_absent`.
 //!
-//! ## RPMB Write-Counter Units
-//! `rpmb_write_counter()` counts monotonic **256-byte RPMB data frames** committed to
-//! `ObjectStorageConstants::PrivateRpmb`:
+//! ## Estimated RPMB Payload-Frame Telemetry Units
+//! `estimated_rpmb_payload_frames()` computes a deterministic software lower-bound estimate of
+//! **256-byte RPMB payload frames** committed to `ObjectStorageConstants::PrivateRpmb`
+//! (NOT the physical JEDEC eMMC hardware write counter, which also includes OP-TEE FAT/metadata
+//! frames and MAC blocks):
 //! - Each successful `write_raw_object` / `commit_slot` adds `ceil(data.len() / 256).max(1)`.
 //! - Each successful `delete_raw_object` adds `1` metadata-deletion frame.
 //!
@@ -15,7 +17,7 @@
 //! - `SWM_v5` (`4,105 B` = `17` frames)
 //! - `ManifestV5` (`208 B` = `1` frame)
 //! - `AnchorV5` (`48 B` = `1` frame)
-//! yielding a deterministic single-batch `last_batch_rpmb_write_delta = 19` frames.
+//! yielding a deterministic single-batch `last_batch_est_rpmb_payload_frames = 19` frames.
 
 use optee_utee::{
     DataFlag, ErrorKind, GenericObject, ObjectStorageConstants, PersistentObject, Whence,
@@ -36,8 +38,9 @@ pub fn is_corrupt_kind(kind: ErrorKind) -> bool {
     matches!(kind, ErrorKind::CorruptObject | ErrorKind::CorruptObject2)
 }
 
-/// Converts a committed object payload length into deterministic 256-byte RPMB data frames.
-pub const fn rpmb_frames_for_len(len: usize) -> u64 {
+/// Converts a committed object payload length into a software `ceil(payload / 256)` lower-bound
+/// estimate of 256-byte RPMB payload frames (NOT the physical JEDEC hardware write counter).
+pub const fn estimated_payload_frames_for_len(len: usize) -> u64 {
     if len == 0 {
         return 1;
     }
@@ -163,7 +166,7 @@ pub fn write_raw_object_optee(
         Err(e) => return Err(e.kind()),
     }
 
-    *write_counter = write_counter.saturating_add(rpmb_frames_for_len(data.len()));
+    *write_counter = write_counter.saturating_add(estimated_payload_frames_for_len(data.len()));
     Ok(())
 }
 
@@ -200,15 +203,17 @@ mod tests {
 
     #[test]
     fn rpmb_frame_accounting_matches_v5_object_sizes() {
-        assert_eq!(rpmb_frames_for_len(48), 1); // AnchorV5
-        assert_eq!(rpmb_frames_for_len(88), 1); // BootSeal
-        assert_eq!(rpmb_frames_for_len(208), 1); // ManifestV5
-        assert_eq!(rpmb_frames_for_len(580), 3); // V25ProductionCeremony
-        assert_eq!(rpmb_frames_for_len(4105), 17); // SwmTableV5
-        assert_eq!(rpmb_frames_for_len(16384), 64); // ColdV5 ceiling
+        assert_eq!(estimated_payload_frames_for_len(48), 1); // AnchorV5
+        assert_eq!(estimated_payload_frames_for_len(88), 1); // BootSeal
+        assert_eq!(estimated_payload_frames_for_len(208), 1); // ManifestV5
+        assert_eq!(estimated_payload_frames_for_len(580), 3); // V25ProductionCeremony
+        assert_eq!(estimated_payload_frames_for_len(4105), 17); // SwmTableV5
+        assert_eq!(estimated_payload_frames_for_len(16384), 64); // ColdV5 ceiling
         // Hot-sign single batch = SWM(17) + Manifest(1) + Anchor(1) = 19 frames.
         assert_eq!(
-            rpmb_frames_for_len(4105) + rpmb_frames_for_len(208) + rpmb_frames_for_len(48),
+            estimated_payload_frames_for_len(4105)
+                + estimated_payload_frames_for_len(208)
+                + estimated_payload_frames_for_len(48),
             19
         );
     }

@@ -8,7 +8,7 @@ use tz_signer_wire::pq_v25::{
     ValidatorPubkeyInfoV25, V25_MESSAGE_LEN, V25_SIGNATURE_LEN, V25_UPPER_PATH_LEN,
 };
 use tz_signer_wire::pq_v25_ext::{
-    Eip8483PqDataV25, ResetDpaLockoutV25, SignEip8483PopV25, SignV25Request, ValidatorTargetV25,
+    Eip8483PqDataV25, SignEip8483PopV25, SignV25Request, ValidatorTargetV25,
 };
 use tz_signer_wire::*;
 
@@ -81,6 +81,8 @@ impl HybridAdmin {
 
 #[derive(Serialize, Deserialize)]
 pub struct V5AcceptState {
+    pub device_attest_pk: [u8; 32],
+    pub init_id: [u8; 32],
     pub admins: Vec<HybridAdmin>,
     pub last_accepted_leaves: Vec<Option<u32>>,
     pub sig_ledger: AdminSigLedger,
@@ -91,6 +93,8 @@ pub struct V5AcceptState {
     pub xmss_pk2: Vec<u8>,
     pub ceremony_slot: u8,
     pub ceremony_subchunks: u16,
+    pub ceremony_l10_root0: [u8; 20],
+    pub ceremony_public_param: [u8; 20],
 }
 
 pub fn record_accepted_leaves(
@@ -121,8 +125,13 @@ pub fn make_att_duty(slot: u64, src: u64, tgt: u64, root_byte: u8) -> V25Consens
 pub fn make_blk_duty(block_slot: u64, root_byte: u8) -> V25ConsensusDuty {
     V25ConsensusDuty::BlockProposal {
         fork_info: make_fork_info(),
-        block_slot,
-        block_root: [root_byte; 32],
+        header: BeaconBlockHeader {
+            slot: block_slot,
+            proposer_index: 0,
+            parent_root: [0x11; 32],
+            state_root: [0x22; 32],
+            body_root: [root_byte; 32],
+        },
     }
 }
 
@@ -154,6 +163,8 @@ pub fn verify_v25_sig(
 #[allow(clippy::too_many_arguments)]
 pub fn provision_pruned_slot(
     tee: &mut TeeClient,
+    dev_pk: &[u8; 32],
+    init_id: &[u8; 32],
     admins: &mut [HybridAdmin],
     quorum: &[usize],
     nonce: &mut u64,
@@ -167,6 +178,8 @@ pub fn provision_pruned_slot(
 ) -> ValidatorPubkeyInfoV25 {
     *nonce += 1;
     let gen_env = make_hybrid_admin_env_v25(
+        dev_pk,
+        init_id,
         admins,
         quorum,
         *nonce,
@@ -188,6 +201,8 @@ pub fn provision_pruned_slot(
 
     *nonce += 1;
     let pop_env = make_hybrid_admin_env_v25(
+        dev_pk,
+        init_id,
         admins,
         quorum,
         *nonce,
@@ -236,6 +251,8 @@ pub fn provision_pruned_slot(
 
     *nonce += 1;
     let reg_env = make_hybrid_admin_env_v25(
+        dev_pk,
+        init_id,
         admins,
         quorum,
         *nonce,
@@ -255,20 +272,15 @@ pub fn provision_pruned_slot(
     info
 }
 
-/// Real 3-strike DPA lockout on a pruned slot (`0 -> 1 -> 2 -> 3`, persisted via `Anchor_v5`),
-/// 4th valid call rejected with `ValidatorLockedDpa`, M-of-N `ResetDpaLockout` recovery, and
-/// 5th valid call verified with `lean_xmss_v25::verify`.
-#[allow(clippy::too_many_arguments)]
-pub fn verify_pruned_3strike_dpa_and_recovery(
+/// Verifies Module 1.1: explicit `upper_path: Some(_)` on a pruned slot (`b != 32`) is rejected
+/// with `InvalidWitness` and **0 DPA strikes** (no lockout DoS), so subsequent valid signing
+/// succeeds immediately without `ResetDpaLockout`.
+pub fn verify_pruned_zero_dpa_strike(
     tee: &mut TeeClient,
-    admins: &mut [HybridAdmin],
-    quorum: &[usize],
-    nonce: &mut u64,
     slot_id: u8,
     xmss_pk: &LeanXmssV25PublicKey,
     next_leaf: u32,
     duty: V25ConsensusDuty,
-    ledger: &mut AdminSigLedger,
 ) {
     let slot_strikes = |st: &pq_v25_ext::StatusResponseV25| {
         st.slots
@@ -277,11 +289,11 @@ pub fn verify_pruned_3strike_dpa_and_recovery(
             .expect("slot present in CMD_STATUS_V25")
             .dpa_strikes
     };
-    assert_eq!(slot_strikes(&tee.status_v25().expect("pre-DPA status")), 0);
+    let pre = tee.status_v25().expect("pre-DPA status");
+    assert_eq!(slot_strikes(&pre), 0);
 
-    // Strikes 1..=3: explicitly supplied invalid upper_path on pruned slot commits DPA strikes.
     let bad_upper = Some(vec![[0xA5; 20]; V25_UPPER_PATH_LEN]);
-    for expected in 1..=3u8 {
+    for _ in 0..3 {
         assert_eq!(
             tee.sign_single_v25(&SignV25Request {
                 target: ValidatorTargetV25::Slot(slot_id),
@@ -291,53 +303,23 @@ pub fn verify_pruned_3strike_dpa_and_recovery(
             }),
             Err(TaError::InvalidWitness)
         );
-        let st = tee.status_v25().expect("post-strike CMD_STATUS_V25");
-        assert_eq!(slot_strikes(&st), expected);
+        let st = tee.status_v25().expect("post-probe CMD_STATUS_V25");
+        assert_eq!(slot_strikes(&st), 0);
+        assert_eq!(st.manifest_gen, pre.manifest_gen);
     }
-    let locked_compat: StatusResponse = tee
+    let compat: StatusResponse = tee
         .call_empty(CMD_GET_STATUS, 8192)
         .expect("CMD_GET_STATUS locked_dpa_count check");
-    assert_eq!(locked_compat.locked_dpa_count, 1);
+    assert_eq!(compat.locked_dpa_count, 0);
 
-    // 4th call with a VALID request MUST be rejected with ValidatorLockedDpa (leaf not burned).
-    assert_eq!(
-        tee.sign_single_v25(&SignV25Request {
-            target: ValidatorTargetV25::Slot(slot_id),
-            leaf_index: Some(next_leaf),
-            duty: duty.clone(),
-            upper_path: None,
-        }),
-        Err(TaError::ValidatorLockedDpa)
-    );
-
-    // Hybrid PQ M-of-N admin invokes ResetDpaLockout -> strikes == 0, locked_dpa == false.
-    *nonce += 1;
-    let dpa_env = make_hybrid_admin_env_v25(
-        admins,
-        quorum,
-        *nonce,
-        &AdminActionV25::ResetDpaLockout(ResetDpaLockoutV25 { slot_id }),
-        ledger,
-    );
-    assert_eq!(
-        tee.admin_v25(&dpa_env).expect("ResetDpaLockout"),
-        AdminResponseV25::DpaLockoutReset { slot_id }
-    );
-    assert_eq!(slot_strikes(&tee.status_v25().expect("post-reset status")), 0);
-    let unlocked_compat: StatusResponse = tee
-        .call_empty(CMD_GET_STATUS, 8192)
-        .expect("CMD_GET_STATUS post-reset locked_dpa_count check");
-    assert_eq!(unlocked_compat.locked_dpa_count, 0);
-
-    // 5th call with the VALID request SUCCEEDS and produces a verified leanXMSS v0.25 signature.
-    let recovered = tee
+    let ok = tee
         .sign_single_v25(&SignV25Request {
             target: ValidatorTargetV25::Slot(slot_id),
             leaf_index: Some(next_leaf),
             duty,
             upper_path: None,
         })
-        .expect("post-ResetDpaLockout valid sign must succeed");
-    assert_eq!(recovered.leaf_index, next_leaf);
-    verify_v25_sig(xmss_pk, next_leaf, &recovered.signature, &recovered.signing_message);
+        .expect("valid sign on pruned slot must succeed immediately");
+    assert_eq!(ok.leaf_index, next_leaf);
+    verify_v25_sig(xmss_pk, next_leaf, &ok.signature, &ok.signing_message);
 }

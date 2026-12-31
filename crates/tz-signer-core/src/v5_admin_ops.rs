@@ -18,7 +18,7 @@ use crate::crypto::admin_auth_v25::validate_admin_policy_v25;
 use crate::ledger::storage::SecureStorage;
 use crate::v5_commit::advance_cursors_past_closed;
 use crate::v5_store::V5CleanSlateStore;
-use crate::v5_types::{mode_to_tz_v5, VaultV5};
+use crate::v5_types::{mode_to_tz_v5, sha256_bytes, VaultV5, MAX_RETIRED_ADMIN_XMSS_KEYS};
 use crate::vault::{validate_epoch_lease, validate_policy_config};
 
 pub fn execute_rotate_policy_v5<S: SecureStorage>(
@@ -33,23 +33,59 @@ pub fn execute_rotate_policy_v5<S: SecureStorage>(
     }
     if let Some(ref new_ap) = req.admin_policy {
         validate_admin_policy_v25(new_ap).map_err(|_| TaError::PolicyViolation)?;
-        let carried: Vec<Option<u32>> = new_ap
+        let mut retired = staged_vault.retired_admin_xmss_watermarks.clone();
+        let new_hashes: Vec<Option<[u8; 32]>> = new_ap
             .signers
             .iter()
-            .map(|ns| {
-                let new_xmss = ns.xmss.as_ref()?;
-                staged_vault
+            .map(|ns| ns.xmss.as_ref().map(|pk| sha256_bytes(pk.as_bytes())))
+            .collect();
+        let carried: Vec<Option<u32>> = new_hashes
+            .iter()
+            .map(|&nh| {
+                let h = nh?;
+                let from_active = staged_vault
                     .admin_policy
                     .signers
                     .iter()
                     .zip(staged_vault.admin_xmss_last_leaves.iter())
                     .find_map(|(os, &leaf)| {
-                        if os.xmss.as_ref() == Some(new_xmss) { leaf } else { None }
-                    })
+                        let opk = os.xmss.as_ref()?;
+                        (sha256_bytes(opk.as_bytes()) == h).then_some(leaf).flatten()
+                    });
+                let from_retired = retired
+                    .iter()
+                    .find_map(|&(rh, rl)| (rh == h).then_some(rl));
+                match (from_active, from_retired) {
+                    (Some(a), Some(r)) => Some(a.max(r)),
+                    (a, r) => a.or(r),
+                }
             })
             .collect();
+        retired.retain(|&(rh, _)| !new_hashes.iter().any(|&nh| nh == Some(rh)));
+        for (os, &leaf_opt) in staged_vault
+            .admin_policy
+            .signers
+            .iter()
+            .zip(staged_vault.admin_xmss_last_leaves.iter())
+        {
+            if let (Some(opk), Some(leaf)) = (os.xmss.as_ref(), leaf_opt) {
+                let h = sha256_bytes(opk.as_bytes());
+                if new_hashes.iter().any(|&nh| nh == Some(h)) {
+                    continue;
+                }
+                if let Some(existing) = retired.iter_mut().find(|(rh, _)| *rh == h) {
+                    existing.1 = existing.1.max(leaf);
+                } else {
+                    if retired.len() >= MAX_RETIRED_ADMIN_XMSS_KEYS {
+                        return Err(TaError::CapacityExceeded);
+                    }
+                    retired.push((h, leaf));
+                }
+            }
+        }
         staged_vault.admin_policy = new_ap.clone();
         staged_vault.admin_xmss_last_leaves = carried;
+        staged_vault.retired_admin_xmss_watermarks = retired;
     }
     if let Some(ref new_pc) = req.policy_config {
         validate_policy_config(new_pc)?;
@@ -100,8 +136,10 @@ pub fn execute_rotate_policy_v5<S: SecureStorage>(
     }
 
     next_sdir.directory_gen = req.directory_generation.max(next_sdir.directory_gen.saturating_add(1));
-    let mut swm_sync = next_swm
-        .unwrap_or_else(|| store.swm.as_ref().expect("operational swm").clone());
+    let mut swm_sync = match next_swm {
+        Some(swm) => swm,
+        None => store.swm.as_ref().ok_or(TaError::NotInitialized)?.clone(),
+    };
     swm_sync.directory_gen = next_sdir.directory_gen;
 
     store.commit_snapshot(storage, Some(staged_vault), Some(next_sdir), Some(swm_sync), next_cold)?;

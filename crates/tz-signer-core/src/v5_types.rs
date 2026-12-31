@@ -18,8 +18,9 @@ pub use crate::v5_dir_cold::{
     COLD_V5_MAX_BYTES,
 };
 
-pub const V5_DATA_VERSION: u8 = 6;
+pub const V5_DATA_VERSION: u8 = 7;
 pub const VAULT_V5_MAGIC: [u8; 4] = *b"TZV5";
+pub const MAX_RETIRED_ADMIN_XMSS_KEYS: usize = 64;
 
 pub const fn mode_to_tz_v5(mode: V5Mode) -> Mode {
     match mode {
@@ -137,6 +138,9 @@ pub struct VaultV5 {
     #[serde(deserialize_with = "tz_signer_wire::bounded::deserialize_vec::<_, _, MAX_ADMIN_SIGNERS>")]
     pub admin_xmss_last_leaves: Vec<Option<u32>>,
     #[zeroize(skip)]
+    #[serde(deserialize_with = "tz_signer_wire::bounded::deserialize_vec::<_, _, MAX_RETIRED_ADMIN_XMSS_KEYS>")]
+    pub retired_admin_xmss_watermarks: Vec<([u8; 32], u32)>,
+    #[zeroize(skip)]
     pub policy_config: PolicyConfig,
     #[zeroize(skip)]
     pub epoch_lease: EpochLease,
@@ -187,11 +191,27 @@ impl VaultV5 {
             || v.chain_id == 0
             || v.slots_per_epoch == 0
             || v.admin_xmss_last_leaves.len() != v.admin_policy.signers.len()
+            || v.retired_admin_xmss_watermarks.len() > MAX_RETIRED_ADMIN_XMSS_KEYS
             || v.slots.len() > V5_MAX_VALIDATORS
             || bool::from(v.device_attest_sk.ct_eq(&[0u8; 32]))
             || bool::from(v.import_x25519_sk.ct_eq(&[0u8; 32]))
         {
             return Err(TaError::StorageError);
+        }
+        for (i, &(pk_hash, _)) in v.retired_admin_xmss_watermarks.iter().enumerate() {
+            if v.retired_admin_xmss_watermarks[i + 1..]
+                .iter()
+                .any(|&(other, _)| other == pk_hash)
+            {
+                return Err(TaError::StorageError);
+            }
+            if v.admin_policy.signers.iter().any(|s| {
+                s.xmss
+                    .as_ref()
+                    .is_some_and(|pk| sha256_bytes(pk.as_bytes()) == pk_hash)
+            }) {
+                return Err(TaError::StorageError);
+            }
         }
         crate::crypto::admin_auth::validate_ed25519_pk(&v.device_attest_pk())
             .map_err(|_| TaError::StorageError)?;

@@ -84,7 +84,11 @@ impl TeeTransport for CountingTransport {
 fn init_pq_board(dir: &Path, name: &str, rng: [u8; 32]) -> (CountingTransport, AdminAuthArgs, String) {
     let kpath = dir.join(name);
     let key = generate_v25_admin_keyfile(&kpath, true, 6, false).unwrap();
-    let auth = AdminAuthArgs { signers: vec![format!("0:file:{}", kpath.display())], nonce: None };
+    let auth = AdminAuthArgs {
+        signers: vec![format!("0:file:{}", kpath.display())],
+        nonce: None,
+        confirm_xmss_leaf_jump: None,
+    };
     let tr = CountingTransport::new(rng);
     execute(
         Command::V25Init(V25InitArgs {
@@ -247,13 +251,16 @@ fn export_and_import_cli_prechecks_zero_smc_zero_admin_leaf_and_board_c_block() 
         (false, Some(pk_b.clone()), None),
         (false, None, Some(encode_hex_0x(&[0x44u8; 32]))),
     ];
+    let mk_exp = |freeze, tpk, tnonce, out, a: &AdminAuthArgs| V25ExportEip8559Args {
+        slot_id: Some(0), freeze_for_handover: freeze, all_active_slots: false, reexport_frozen: false,
+        target_device_pk: tpk, target_status_file: None, target_nonce: tnonce, out: Some(out),
+        signers: a.signers.clone(), nonce: a.nonce,
+        confirm_xmss_leaf_jump: a.confirm_xmss_leaf_jump, transport: dummy_targs(),
+    };
     tr_a.reset();
     for (freeze, tpk, tnonce) in export_bad_cases {
         assert!(execute(
-            Command::V25ExportEip8559(V25ExportEip8559Args {
-                slot_id: 0, freeze_for_handover: freeze, target_device_pk: tpk, target_status_file: None, target_nonce: tnonce,
-                out: Some(out_a.clone()), auth: auth_a.clone(), transport: dummy_targs(),
-            }),
+            Command::V25ExportEip8559(mk_exp(freeze, tpk, tnonce, out_a.clone(), &auth_a)),
             Some(&tr_a),
         )
         .is_err());
@@ -280,10 +287,7 @@ fn export_and_import_cli_prechecks_zero_smc_zero_admin_leaf_and_board_c_block() 
     tr_dis.reset();
     for (tpk, tnonce) in [(Some(pk_b.clone()), None), (None, Some(encode_hex_0x(&[0x55; 32])))] {
         assert!(execute(
-            Command::V25ExportEip8559(V25ExportEip8559Args {
-                slot_id: 0, freeze_for_handover: false, target_device_pk: tpk, target_status_file: None, target_nonce: tnonce,
-                out: Some(tmp.path().join("nf.json")), auth: auth_dis.clone(), transport: dummy_targs(),
-            }),
+            Command::V25ExportEip8559(mk_exp(false, tpk, tnonce, tmp.path().join("nf.json"), &auth_dis)),
             Some(&tr_dis),
         )
         .is_err());
@@ -293,10 +297,7 @@ fn export_and_import_cli_prechecks_zero_smc_zero_admin_leaf_and_board_c_block() 
 
     // 2. Valid Board A -> Board B frozen export emits target_device_pk, target_nonce, derived transfer_id.
     let exp_ok = execute(
-        Command::V25ExportEip8559(V25ExportEip8559Args {
-            slot_id: 0, freeze_for_handover: true, target_device_pk: Some(pk_b.clone()),
-            target_status_file: None, target_nonce: None, out: Some(out_a.clone()), auth: auth_a, transport: dummy_targs(),
-        }),
+        Command::V25ExportEip8559(mk_exp(true, Some(pk_b.clone()), None, out_a.clone(), &auth_a)),
         Some(&tr_a),
     )
     .unwrap();
@@ -326,7 +327,7 @@ fn export_and_import_cli_prechecks_zero_smc_zero_admin_leaf_and_board_c_block() 
     tr_c.reset();
     let err_c1 = execute(
         Command::V25ImportEip8559(V25ImportEip8559Args {
-            file: out_a.clone(), slot_id: Some(0), transfer_id: None,
+            file: out_a.clone(), slot_id: Some(0), all_slots: false, transfer_id: None,
             expected_source_device_pk: Some(pk_a.clone()), allow_unfrozen_merge: false,
             require_tombstone: true, confirm_signer_stopped: false,
             auth: auth_c.clone(), transport: dummy_targs(),
@@ -342,7 +343,7 @@ fn export_and_import_cli_prechecks_zero_smc_zero_admin_leaf_and_board_c_block() 
     fs::write(&tampered_path, serde_json::to_string_pretty(&tampered_doc).unwrap()).unwrap();
     let err_c2 = execute(
         Command::V25ImportEip8559(V25ImportEip8559Args {
-            file: tampered_path, slot_id: Some(0), transfer_id: None,
+            file: tampered_path, slot_id: Some(0), all_slots: false, transfer_id: None,
             expected_source_device_pk: Some(pk_a.clone()), allow_unfrozen_merge: false,
             require_tombstone: true, confirm_signer_stopped: false,
             auth: auth_c, transport: dummy_targs(),
@@ -360,7 +361,7 @@ fn export_and_import_cli_prechecks_zero_smc_zero_admin_leaf_and_board_c_block() 
     tr_b.reset();
     let err_tid = execute(
         Command::V25ImportEip8559(V25ImportEip8559Args {
-            file: out_a.clone(), slot_id: Some(0), transfer_id: Some(encode_hex_0x(&[0x99; 32])),
+            file: out_a.clone(), slot_id: Some(0), all_slots: false, transfer_id: Some(encode_hex_0x(&[0x99; 32])),
             expected_source_device_pk: Some(pk_a.clone()), allow_unfrozen_merge: false,
             require_tombstone: true, confirm_signer_stopped: false,
             auth: auth_b.clone(), transport: dummy_targs(),
@@ -374,7 +375,7 @@ fn export_and_import_cli_prechecks_zero_smc_zero_admin_leaf_and_board_c_block() 
 
     let imp_b = execute(
         Command::V25ImportEip8559(V25ImportEip8559Args {
-            file: out_a, slot_id: Some(0), transfer_id: None,
+            file: out_a, slot_id: Some(0), all_slots: false, transfer_id: None,
             expected_source_device_pk: Some(pk_a), allow_unfrozen_merge: false,
             require_tombstone: true, confirm_signer_stopped: false,
             auth: auth_b, transport: dummy_targs(),

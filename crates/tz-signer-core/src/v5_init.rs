@@ -121,6 +121,7 @@ pub fn execute_init_v25<S: SecureStorage, E: EntropySource>(
             admin_policy: req.admin_policy.clone(),
             admin_nonce: 0,
             admin_xmss_last_leaves: initial_xmss_leaves,
+            retired_admin_xmss_watermarks: Vec::new(),
             policy_config: req.policy.clone(),
             epoch_lease: req.epoch_lease,
             master_seed: *master_seed,

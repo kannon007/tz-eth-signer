@@ -47,7 +47,11 @@ fn init_single_pq_admin(
     let k0 = generate_v25_admin_keyfile(&k0_path, true, 6, false).unwrap();
     let admin_key = k0["admin_key_spec"].as_str().unwrap().to_string();
     let signer = format!("0:file:{}", k0_path.display());
-    let auth = AdminAuthArgs { signers: vec![signer.clone()], nonce: None };
+    let auth = AdminAuthArgs {
+        signers: vec![signer.clone()],
+        nonce: None,
+        confirm_xmss_leaf_jump: None,
+    };
     let eng = SignerEngine::open(
         MemoryStorage::new(),
         DeterministicTestRng::new([0x66; 32]),
@@ -201,13 +205,17 @@ fn dpa_lockout_not_auto_unlocked_by_eip8559_import_and_reset_by_v25_reset_dpa() 
     let h_path = tmp.path().join("handover_dpa.json");
     assert!(execute(
         Command::V25ExportEip8559(V25ExportEip8559Args {
-            slot_id: 0,
+            slot_id: Some(0),
             freeze_for_handover: false,
+            all_active_slots: false,
+            reexport_frozen: false,
             target_device_pk: None,
             target_status_file: None,
             target_nonce: None,
             out: Some(h_path.clone()),
-            auth: auth.clone(),
+            signers: auth.signers.clone(),
+            nonce: auth.nonce,
+            confirm_xmss_leaf_jump: auth.confirm_xmss_leaf_jump,
             transport: dummy_targs(),
         }),
         Some(&tr2),
@@ -233,6 +241,7 @@ fn dpa_lockout_not_auto_unlocked_by_eip8559_import_and_reset_by_v25_reset_dpa() 
         Command::V25ImportEip8559(V25ImportEip8559Args {
             file: h_path,
             slot_id: None,
+            all_slots: false,
             transfer_id: None,
             expected_source_device_pk: None,
             allow_unfrozen_merge: true,

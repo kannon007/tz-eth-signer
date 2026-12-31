@@ -39,6 +39,8 @@ pub mod v5_entry;
 #[cfg(feature = "experimental-suites")]
 pub mod v5_handover;
 #[cfg(feature = "experimental-suites")]
+pub mod v5_handover_freeze;
+#[cfg(feature = "experimental-suites")]
 pub mod v5_init;
 #[cfg(feature = "experimental-suites")]
 pub mod v5_pop;

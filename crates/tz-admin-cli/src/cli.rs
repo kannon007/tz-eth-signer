@@ -11,6 +11,8 @@ use crate::cli_v25::{
     V25ImportValidatorArgs, V25InitArgs, V25PromoteArgs, V25RegisterArgs, V25RotatePolicyArgs,
     V25SignPopArgs, V25SlotAdminArgs,
 };
+#[cfg(feature = "experimental-suites")]
+use crate::cli_v25_ceremony::{V25BuildWitnessArgs, V25FinalizeTreeArgs};
 
 #[derive(Debug, Parser)]
 #[command(name = "tz-admin-cli", version, about = "TrustZone Ethereum Signer Admin CLI (default BLS-only; V5 Clean-Slate PQ feature-gated)")]
@@ -41,6 +43,10 @@ pub struct AdminAuthArgs {
     pub signers: Vec<String>,
     #[arg(long)]
     pub nonce: Option<u64>,
+    /// Explicit confirmation of the next XMSS admin leaf index when TA-reported `ta_next`
+    /// jumps by more than `MAX_AUTO_SYNC_GAP` (4) ahead of local `.xmss-journal.json`.
+    #[arg(long)]
+    pub confirm_xmss_leaf_jump: Option<u32>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -228,4 +234,10 @@ pub enum Command {
     /// Audited M-of-N emergency skip-ahead recovery for a HandoverLocked slot when the source board is destroyed.
     #[cfg(feature = "experimental-suites")]
     V25EmergencyRecover(V25EmergencyRecoverArgs),
+    /// Drive a resumable b=32 production ceremony while capturing public level-10 roots into a `.tzr5` file.
+    #[cfg(feature = "experimental-suites")]
+    V25FinalizeTree(V25FinalizeTreeArgs),
+    /// Offline zero-secret `.tzw5` witness builder folding a `.tzr5` file against validator `xmss_pk`.
+    #[cfg(feature = "experimental-suites")]
+    V25BuildWitness(V25BuildWitnessArgs),
 }

@@ -101,14 +101,14 @@ impl StorageFaultV25 {
     }
 }
 
-/// S-EL0 TA memory & RPMB write-amplification telemetry.
+/// S-EL0 TA memory & estimated RPMB payload-frame telemetry.
 /// Zeroed or absent (`None`) in default production builds; populated in `v25-dev-unlocked`.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct TaTelemetryV25 {
     pub resident_heap_bytes: u64,
     pub peak_heap_bytes: u64,
     pub peak_stack_bytes: u64,
-    pub last_batch_rpmb_write_delta: u64,
+    pub last_batch_est_rpmb_payload_frames: u64,
 }
 
 /// Public per-slot summary reported in `StatusResponseV25`.
@@ -276,6 +276,10 @@ pub struct Eip8559ImportRequestV25 {
     pub handover_attestation_sig: Option<[u8; 64]>,
     pub require_verified_tombstone: bool,
     pub target_nonce: Option<Bytes32>,
+    /// Optional ordered per-slot digests (`1..=48`) for whole-board `attest_schema_version = 3`
+    /// verification (`None` = legacy `v2` single-slot verification).
+    #[serde(deserialize_with = "crate::bounded::deserialize_opt_vec::<_, _, V5_MAX_VALIDATORS_WIRE>")]
+    pub board_slot_digests: Option<Vec<[u8; 32]>>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

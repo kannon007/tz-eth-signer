@@ -37,10 +37,10 @@ use wots::*;
 
 pub use production::{
     UPPER_PATH_LEN, fold_production_chunk_roots, fold_production_subchunk_roots,
-    production_chunk_root, production_micro_root, production_public_param,
-    production_subchunk_root, push_frontier_node, sign_from_seed_upper_path,
-    sign_from_seed_with_auth_path, verify_production_upper_path,
-    verify_production_upper_path_lower,
+    production_chunk_root, production_level10_root, production_micro_root,
+    production_public_param, production_subchunk_root, push_frontier_node,
+    push_frontier_node_capture_level, sign_from_seed_upper_path, sign_from_seed_with_auth_path,
+    verify_production_upper_path, verify_production_upper_path_lower,
 };
 #[cfg(feature = "std")]
 pub use scheme::{LeanXmssExpandedSecretKey, key_gen, sign};

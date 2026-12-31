@@ -1,7 +1,7 @@
 use ed25519_dalek::Signer as _;
 use serde::{Deserialize, Serialize};
 use tz_signer_core::crypto::admin_auth_v25::{
-    compute_admin_signing_digest_v5, compute_init_id_v5_for_request, init_v25_xmss_message,
+    compute_admin_signing_digest_v6, compute_init_id_v5_for_request, init_v25_xmss_message,
 };
 use tz_signer_wire::admin_auth_v25::{
     AdminActionV25, AdminCommandEnvelopeV25, AdminPolicyV25, AdminSignatureV25, InitRequestV25,
@@ -17,11 +17,11 @@ use crate::v25_harness::{default_v25_policy, hex_prefixed};
 /// Deterministic unique admin XMSS signature counts enforced at every QEMU acceptance phase.
 pub const EXPECTED_F4_PROBE_SIGS: usize = 4;
 pub const EXPECTED_BOARD_B_PREINIT_SIGS: usize = 2;
-pub const EXPECTED_BOOT1_SIGS: usize = 39;
-pub const EXPECTED_BOOT2_SIGS: usize = 71;
-pub const EXPECTED_BOOT3_REVOKED_SIGS: usize = 73;
-pub const EXPECTED_BOARD_C_REPLAY_SIGS: usize = 83;
-pub const EXPECTED_HANDOVER_SIGS: usize = 107;
+pub const EXPECTED_BOOT1_SIGS: usize = 37;
+pub const EXPECTED_BOOT2_SIGS: usize = 69;
+pub const EXPECTED_BOOT3_REVOKED_SIGS: usize = 71;
+pub const EXPECTED_BOARD_C_REPLAY_SIGS: usize = 81;
+pub const EXPECTED_HANDOVER_SIGS: usize = 105;
 pub const EXPECTED_REBOOT_SIGS: usize = EXPECTED_HANDOVER_SIGS;
 
 /// One recorded admin/init XMSS signature `(admin_xmss_pk, leaf, msg_digest)`.
@@ -257,7 +257,10 @@ pub fn make_hybrid_init_v25_req(
     req
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn make_hybrid_admin_env_v25(
+    dev_pk: &[u8; 32],
+    init_id: &[u8; 32],
     admins: &mut [HybridAdmin],
     quorum_indices: &[usize],
     nonce: u64,
@@ -265,7 +268,9 @@ pub fn make_hybrid_admin_env_v25(
     ledger: &mut AdminSigLedger,
 ) -> AdminCommandEnvelopeV25 {
     let raw_action = postcard::to_allocvec(action).expect("encode v25 admin action");
-    let digest = compute_admin_signing_digest_v5(
+    let digest = compute_admin_signing_digest_v6(
+        dev_pk,
+        init_id,
         &GVR,
         CHAIN_ID,
         NetworkClass::Mainnet,
@@ -292,7 +297,10 @@ pub fn make_hybrid_admin_env_v25(
 
 /// Negative admin leaf-replay envelope: `replay_signer` attaches a previously-issued XMSS sig
 /// (never double-signing a leaf!) while `fresh_signer` signs normally and records in `ledger`.
+#[allow(clippy::too_many_arguments)]
 pub fn make_replayed_xmss_admin_env_v25(
+    dev_pk: &[u8; 32],
+    init_id: &[u8; 32],
     admins: &mut [HybridAdmin],
     replay_signer: usize,
     reused_xmss_sig: LeanXmssV25Signature,
@@ -302,7 +310,9 @@ pub fn make_replayed_xmss_admin_env_v25(
     ledger: &mut AdminSigLedger,
 ) -> AdminCommandEnvelopeV25 {
     let raw_action = postcard::to_allocvec(action).expect("encode v25 admin action");
-    let digest = compute_admin_signing_digest_v5(
+    let digest = compute_admin_signing_digest_v6(
+        dev_pk,
+        init_id,
         &GVR,
         CHAIN_ID,
         NetworkClass::Mainnet,

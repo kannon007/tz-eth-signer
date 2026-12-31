@@ -17,9 +17,10 @@ use tz_signer_wire::{
 };
 #[cfg(feature = "experimental-suites")]
 use tz_signer_wire::{
-    CMD_ADMIN_V25, CMD_EIP8559_EXPORT_V25, CMD_EIP8559_IMPORT_V25, CMD_FINALIZE_BATCH_V25,
-    CMD_FINALIZE_TREE_V25, CMD_GENERATE_VALIDATOR_V25, CMD_GET_PUBKEYS_V25, CMD_INIT_V25,
-    CMD_SIGN_BATCH_V25, CMD_SIGN_V25, CMD_STATUS_V25,
+    CMD_ADMIN_V25, CMD_EIP8559_EXPORT_V25, CMD_EIP8559_IMPORT_V25, CMD_EXPORT_LEVEL10_ROOTS_V25,
+    CMD_FINALIZE_BATCH_V25, CMD_FINALIZE_TREE_V25, CMD_GENERATE_VALIDATOR_V25,
+    CMD_GET_FROZEN_BUNDLE_V25, CMD_GET_PUBKEYS_V25, CMD_INIT_V25, CMD_SIGN_BATCH_V25,
+    CMD_SIGN_V25, CMD_STATUS_V25,
 };
 use zeroize::Zeroizing;
 
@@ -107,6 +108,10 @@ impl UreqAdminTransport {
             CMD_EIP8559_EXPORT_V25 => ("POST", "/api/v1/tz/v25/eip8559/export"),
             #[cfg(feature = "experimental-suites")]
             CMD_EIP8559_IMPORT_V25 => ("POST", "/api/v1/tz/v25/eip8559/import"),
+            #[cfg(feature = "experimental-suites")]
+            CMD_EXPORT_LEVEL10_ROOTS_V25 => ("POST", "/api/v1/tz/v25/export-level10-roots"),
+            #[cfg(feature = "experimental-suites")]
+            CMD_GET_FROZEN_BUNDLE_V25 => ("GET", "/api/v1/tz/v25/eip8559/frozen-bundle"),
             other => return Err(TeeError(format!("unsupported HTTP proxy cmd 0x{other:04x}"))),
         };
         Ok((method, format!("{}{path}", self.base_url)))

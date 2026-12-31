@@ -248,8 +248,13 @@ mod v25_experimental {
                     leaf_index: 1_048_576,
                     duty: V25ConsensusDuty::BlockProposal {
                         fork_info: fk,
-                        block_slot: 321,
-                        block_root: [0xcc; 32],
+                        header: tz_signer_wire::BeaconBlockHeader {
+                            slot: 321,
+                            proposer_index: 2,
+                            parent_root: [0x11; 32],
+                            state_root: [0x22; 32],
+                            body_root: [0xcc; 32],
+                        },
                     },
                     upper_path: Some(vec![[0x55; 20]; V25_UPPER_PATH_LEN]),
                 },
@@ -272,8 +277,13 @@ mod v25_experimental {
                 leaf_index: 1,
                 duty: V25ConsensusDuty::BlockProposal {
                     fork_info: fk,
-                    block_slot: 1,
-                    block_root: [0xdd; 32],
+                    header: tz_signer_wire::BeaconBlockHeader {
+                        slot: 1,
+                        proposer_index: 0,
+                        parent_root: [0x11; 32],
+                        state_root: [0x22; 32],
+                        body_root: [0xdd; 32],
+                    },
                 },
                 upper_path: Some(vec![[0x77; 20]; bad_len]),
             };
@@ -310,6 +320,8 @@ mod v25_experimental {
             next_subchunk: 0,
             finalized: true,
             xmss_pk: Some(pk.clone()),
+            public_param: [0xab; 20],
+            level10_root: Some((4_194_303, [0xcd; 20])),
         };
         assert_eq!(
             decode_frame::<FinalizeTreeResponseV25>(&encode_frame(&f_resp).unwrap()).unwrap(),
@@ -331,6 +343,8 @@ mod v25_experimental {
             next_subchunk: 128,
             finalized: false,
             xmss_pk: None,
+            public_param: [0xab; 20],
+            level10_roots: vec![(10_240, [0xde; 20])],
             error: Some(TaError::CursorMismatch),
         };
         assert_eq!(

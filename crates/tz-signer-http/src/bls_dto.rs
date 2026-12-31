@@ -76,7 +76,7 @@ struct AggElDto { #[serde(alias = "aggregatorIndex", with = "eth_serde::u64_val"
 impl From<AggElDto> for AggregateAndProofElectra { fn from(d: AggElDto) -> Self { Self { aggregator_index: d.aggregator_index, aggregate: d.aggregate.into(), selection_proof: d.selection_proof } } }
 
 #[derive(Deserialize)]
-struct HeaderDto { #[serde(with = "eth_serde::u64_val")] slot: u64, #[serde(alias = "proposerIndex", with = "eth_serde::u64_val")] proposer_index: u64, #[serde(alias = "parentRoot", with = "eth_serde::hex_fixed")] parent_root: Root, #[serde(alias = "stateRoot", with = "eth_serde::hex_fixed")] state_root: Root, #[serde(alias = "bodyRoot", with = "eth_serde::hex_fixed")] body_root: Root }
+pub(crate) struct HeaderDto { #[serde(with = "eth_serde::u64_val")] slot: u64, #[serde(alias = "proposerIndex", with = "eth_serde::u64_val")] proposer_index: u64, #[serde(alias = "parentRoot", with = "eth_serde::hex_fixed")] parent_root: Root, #[serde(alias = "stateRoot", with = "eth_serde::hex_fixed")] state_root: Root, #[serde(alias = "bodyRoot", with = "eth_serde::hex_fixed")] body_root: Root }
 impl From<HeaderDto> for BeaconBlockHeader { fn from(d: HeaderDto) -> Self { Self { slot: d.slot, proposer_index: d.proposer_index, parent_root: d.parent_root, state_root: d.state_root, body_root: d.body_root } } }
 
 #[derive(Deserialize)]

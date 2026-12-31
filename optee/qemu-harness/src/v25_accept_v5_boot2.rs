@@ -2,8 +2,8 @@ use std::fs;
 
 use tz_signer_wire::admin_auth_v25::AdminActionV25;
 use tz_signer_wire::pq_v25::{
-    FinalizeBatchRequestV25, LeanXmssV25PublicKey, SignBatchItemResultV25, SignBatchItemV25,
-    SignBatchRequestV25,
+    ExportLevel10RootsRequestV25, FinalizeBatchRequestV25, LeanXmssV25PublicKey,
+    SignBatchItemResultV25, SignBatchItemV25, SignBatchRequestV25,
 };
 use tz_signer_wire::pq_v25_ext::{
     BootStateV25, Eip8559ExportRequestV25, Eip8559ImportRequestV25, Eip8559IntervalV25,
@@ -68,6 +68,15 @@ pub fn run_v5_boot2(state_path: &str) {
     assert_eq!(resumed.committed, 2);
     assert_eq!(resumed.next_subchunk, st.ceremony_subchunks + 2);
     assert!(!resumed.finalized && resumed.error.is_none());
+    let l10_re = tee
+        .export_level10_roots_v25(&ExportLevel10RootsRequestV25 {
+            slot_id: st.ceremony_slot,
+            start_subtree: 0,
+            count: 1,
+        })
+        .expect("post-reboot CMD_EXPORT_LEVEL10_ROOTS_V25");
+    assert_eq!(l10_re.public_param, st.ceremony_public_param);
+    assert_eq!(l10_re.roots, vec![st.ceremony_l10_root0]);
 
     // 3. Verify Slot 1 tombstone & Slot 0 pre-reboot replays/slashing stay rejected.
     assert_eq!(
@@ -111,18 +120,21 @@ pub fn run_v5_boot2(state_path: &str) {
     let pq_tel = pq_status.telemetry.expect("v25-dev-unlocked telemetry present");
     assert!(pq_tel.resident_heap_bytes > 0 && pq_tel.peak_heap_bytes >= pq_tel.resident_heap_bytes);
     assert!(pq_tel.peak_stack_bytes > 0 && pq_tel.peak_stack_bytes < 65_536);
-    assert_eq!(pq_tel.last_batch_rpmb_write_delta, 19);
+    assert_eq!(pq_tel.last_batch_est_rpmb_payload_frames, 19);
 
     // 5. Advancing native BLS block (slot 257) + telemetry snapshot!
     sign_and_verify_bls_block(&mut tee, bls_pk0, 257, 0x88);
     let bls_status = tee.status_v25().expect("post-BLS-sign telemetry status");
     let bls_tel = bls_status.telemetry.expect("telemetry after BLS");
     assert!(bls_tel.peak_stack_bytes > 0 && bls_tel.peak_stack_bytes < 65_536);
-    assert_eq!(bls_tel.last_batch_rpmb_write_delta, 19);
+    assert_eq!(bls_tel.last_batch_est_rpmb_payload_frames, 19);
 
     // 6. Live EIP-8559 import (unsorted/overlapping coalescing) + stopped-slot export gate.
+    let (dev_a, id_a) = (st.device_attest_pk, st.init_id);
     st.v25_nonce += 1;
     let imp_env = make_hybrid_admin_env_v25(
+        &dev_a,
+        &id_a,
         &mut st.admins,
         &quorum,
         st.v25_nonce,
@@ -149,6 +161,7 @@ pub fn run_v5_boot2(state_path: &str) {
             handover_attestation_sig: None,
             require_verified_tombstone: false,
             target_nonce: None,
+            board_slot_digests: None,
         }),
         &mut st.sig_ledger,
     );
@@ -159,6 +172,8 @@ pub fn run_v5_boot2(state_path: &str) {
 
     // Active Slot 0 non-frozen export MUST be rejected with PolicyViolation (0 RPMB writes).
     let active_exp_env = make_hybrid_admin_env_v25(
+        &dev_a,
+        &id_a,
         &mut st.admins,
         &quorum,
         st.v25_nonce + 1,
@@ -175,6 +190,8 @@ pub fn run_v5_boot2(state_path: &str) {
     // Disabled Builder Slot 1 non-frozen export succeeds with all 3 watermarks None!
     st.v25_nonce += 1;
     let b1_exp_env = make_hybrid_admin_env_v25(
+        &dev_a,
+        &id_a,
         &mut st.admins,
         &quorum,
         st.v25_nonce,
@@ -236,13 +253,13 @@ pub fn run_v5_boot2(state_path: &str) {
                 "resident_heap_bytes": pq_tel.resident_heap_bytes,
                 "peak_heap_bytes": pq_tel.peak_heap_bytes,
                 "peak_stack_bytes": pq_tel.peak_stack_bytes,
-                "last_batch_rpmb_write_delta": pq_tel.last_batch_rpmb_write_delta
+                "last_batch_est_rpmb_payload_frames": pq_tel.last_batch_est_rpmb_payload_frames
             },
             "telemetry_bls_hot_sign": {
                 "resident_heap_bytes": bls_tel.resident_heap_bytes,
                 "peak_heap_bytes": bls_tel.peak_heap_bytes,
                 "peak_stack_bytes": bls_tel.peak_stack_bytes,
-                "last_batch_rpmb_write_delta": bls_tel.last_batch_rpmb_write_delta
+                "last_batch_est_rpmb_payload_frames": bls_tel.last_batch_est_rpmb_payload_frames
             },
             "eip8559_import_merged_intervals": imp_resp.merged_interval_count,
             "slot4_handover_xmss_pk": hex_prefixed(slot4_pk.as_bytes()),
@@ -312,6 +329,8 @@ pub fn run_v5_boot3_revoked(state_path: &str) {
     assert_eq!(bls_err, TaError::StorageError);
 
     let admin_env = make_hybrid_admin_env_v25(
+        &st.device_attest_pk,
+        &st.init_id,
         &mut st.admins,
         &[0, 1],
         st.v25_nonce + 1,

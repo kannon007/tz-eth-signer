@@ -7,8 +7,8 @@ use tz_signer_wire::{PolicyConfig, Root, TaError};
 use crate::crypto::keccak_sponge::Keccak256;
 use crate::fork::ssz_root::{
     compute_domain, compute_fork_version, compute_signing_root, hash_tree_root_attestation_data,
-    hash_tree_root_voluntary_exit, DOMAIN_BEACON_ATTESTER, DOMAIN_BEACON_PROPOSER,
-    DOMAIN_VOLUNTARY_EXIT,
+    hash_tree_root_beacon_block_header, hash_tree_root_voluntary_exit, DOMAIN_BEACON_ATTESTER,
+    DOMAIN_BEACON_PROPOSER, DOMAIN_VOLUNTARY_EXIT,
 };
 
 pub const V25_DUTY_DOMAIN_PREFIX: &[u8] = b"TZ-V25-DUTY-V1";
@@ -40,6 +40,7 @@ pub fn compute_v25_duty_message(
 
 pub(crate) struct MappedV25Duty {
     pub(crate) message: [u8; 40],
+    pub(crate) source_epoch: Option<u64>,
     pub(crate) epoch: u64,
     pub(crate) slot: u64,
     pub(crate) is_sequential: bool,
@@ -81,34 +82,34 @@ pub(crate) fn map_v25_duty(
             );
             Ok(MappedV25Duty {
                 message,
+                source_epoch: Some(src),
                 epoch: tgt,
                 slot: attestation.slot,
                 is_sequential: false,
             })
         }
-        V25ConsensusDuty::BlockProposal {
-            fork_info,
-            block_slot,
-            block_root,
-        } => {
+        V25ConsensusDuty::BlockProposal { fork_info, header } => {
             if !bool::from(fork_info.genesis_validators_root.ct_eq(gvr)) {
                 return Err(TaError::PolicyViolation);
             }
-            let epoch = *block_slot / spe;
+            let epoch = header.slot / spe;
             let fv = compute_fork_version(&fork_info.fork, epoch);
             let domain = compute_domain(DOMAIN_BEACON_PROPOSER, fv, fork_info.genesis_validators_root);
-            let ssz_root = compute_signing_root(*block_root, domain);
+            let obj_root =
+                hash_tree_root_beacon_block_header(header).map_err(|_| TaError::InvalidFrame)?;
+            let ssz_root = compute_signing_root(obj_root, domain);
             let message = compute_v25_duty_message(
                 DUTY_TAG_BLOCK_PROPOSAL,
                 chain_id,
                 gvr,
                 &ssz_root,
-                *block_slot,
+                header.slot,
             );
             Ok(MappedV25Duty {
                 message,
+                source_epoch: None,
                 epoch,
-                slot: *block_slot,
+                slot: header.slot,
                 is_sequential: false,
             })
         }
@@ -134,6 +135,7 @@ pub(crate) fn map_v25_duty(
                 compute_v25_duty_message(DUTY_TAG_VOLUNTARY_EXIT, chain_id, gvr, &ssz_root, epoch);
             Ok(MappedV25Duty {
                 message,
+                source_epoch: None,
                 epoch,
                 slot: epoch.saturating_mul(spe),
                 is_sequential: true,

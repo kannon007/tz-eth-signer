@@ -19,6 +19,7 @@ use crate::v5_admin_ops::{
     execute_disable_validator_v5, execute_reset_dpa_lockout_v5, execute_rotate_policy_v5,
 };
 use crate::v5_handover::{execute_eip8559_export_v5, execute_eip8559_import_v5};
+use crate::v5_handover_freeze::execute_eip8559_freeze_board_v5;
 use crate::v5_pop::{execute_register_validator_v5, execute_sign_eip8483_pop_v5};
 use crate::v5_recovery::{execute_emergency_skip_ahead_v5, execute_import_validator_v5};
 use crate::v5_store::V5CleanSlateStore;
@@ -50,6 +51,8 @@ pub fn verify_and_decode_admin_v5(
     let (next_nonce, next_leaves) = verify_admin_envelope_v25(
         &vault.admin_policy.signers,
         vault.admin_policy.threshold,
+        &vault.device_attest_pk(),
+        &vault.init_id,
         &vault.genesis_validators_root,
         vault.chain_id,
         vault.network_class,
@@ -112,6 +115,10 @@ pub fn dispatch_admin_action_v5<S: SecureStorage, E: EntropySource>(
         }
         AdminActionV25::EmergencySkipAheadRecover(req) => {
             execute_emergency_skip_ahead_v5(store, storage, staged_vault, &req)
+        }
+        AdminActionV25::Eip8559FreezeBoard(req) => {
+            let resp = execute_eip8559_freeze_board_v5(store, storage, staged_vault, &req)?;
+            Ok(AdminResponseV25::Eip8559BoardFrozen(resp))
         }
     }
 }

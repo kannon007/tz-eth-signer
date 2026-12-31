@@ -19,7 +19,10 @@ use crate::pq_v25_ext::{
     Eip8559ExportResponseV25, Eip8559ImportRequestV25, Eip8559ImportResponseV25,
     PromoteProductionCeremonyV25, ResetDpaLockoutV25, RotatePolicyV25, SignEip8483PopV25,
 };
-use crate::pq_v25_handover::{EmergencySkipAheadRecoverV25, ImportValidatorV25};
+use crate::pq_v25_handover::{
+    Eip8559BoardFreezeRequestV25, Eip8559BoardFreezeResponseV25, EmergencySkipAheadRecoverV25,
+    ImportValidatorV25,
+};
 use crate::types::{Bytes32, Root, Version};
 use crate::TaError;
 
@@ -237,6 +240,7 @@ pub enum AdminActionV25 {
     Eip8559Import(Eip8559ImportRequestV25),
     ImportValidator(ImportValidatorV25),
     EmergencySkipAheadRecover(EmergencySkipAheadRecoverV25),
+    Eip8559FreezeBoard(Eip8559BoardFreezeRequestV25),
 }
 
 /// V5 governance responses mirroring `AdminActionV25`.
@@ -273,4 +277,5 @@ pub enum AdminResponseV25 {
         new_lease: EpochLease,
         manifest_gen: u64,
     },
+    Eip8559BoardFrozen(Eip8559BoardFreezeResponseV25),
 }

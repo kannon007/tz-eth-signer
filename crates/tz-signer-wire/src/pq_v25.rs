@@ -17,6 +17,7 @@ pub const V25_ROOT_LEN: usize = 20;
 pub const V25_SIGNATURE_LEN: usize = 2264;
 pub const V25_MESSAGE_LEN: usize = 40;
 pub const V25_MAX_FINALIZE_BATCH: u16 = 64;
+pub const V25_MAX_EXPORT_LEVEL10_ROOTS: usize = 16;
 pub const V25_UPPER_PATH_LEN: usize = 22;
 pub const EIP8483_VALIDATOR_PQ_DATA_LEN: usize = 80;
 pub const EIP8483_BUILDER_PQ_DATA_LEN: usize = 40;
@@ -253,6 +254,9 @@ pub struct FinalizeBatchResponseV25 {
     pub next_subchunk: u16,
     pub finalized: bool,
     pub xmss_pk: Option<LeanXmssV25PublicKey>,
+    pub public_param: [u8; V25_PUBLIC_PARAM_LEN],
+    #[serde(deserialize_with = "crate::bounded::deserialize_vec::<_, _, V25_MAX_EXPORT_LEVEL10_ROOTS>")]
+    pub level10_roots: Vec<(u32, [u8; V25_ROOT_LEN])>,
     pub error: Option<crate::TaError>,
 }
 
@@ -271,15 +275,53 @@ pub enum FinalizeTreeResponseV25 {
         next_subchunk: u16,
         finalized: bool,
         xmss_pk: Option<LeanXmssV25PublicKey>,
+        public_param: [u8; V25_PUBLIC_PARAM_LEN],
+        level10_root: Option<(u32, [u8; V25_ROOT_LEN])>,
     },
     TopFinalized {
         xmss_pk: LeanXmssV25PublicKey,
+        public_param: [u8; V25_PUBLIC_PARAM_LEN],
+        level10_root: Option<(u32, [u8; V25_ROOT_LEN])>,
     },
     BottomSigned {
         tree_idx: u16,
         bottom_root: [u8; 20],
         top_signature: LeanXmssV25Signature,
     },
+}
+
+/// Strictly read-only request for public height-10 (`2^10`-leaf) subtree roots (`CMD_EXPORT_LEVEL10_ROOTS_V25`).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ExportLevel10RootsRequestV25 {
+    pub slot_id: u8,
+    pub start_subtree: u32,
+    pub count: u16,
+}
+
+impl ExportLevel10RootsRequestV25 {
+    pub const fn validate_shape(&self) -> Result<(), crate::TaError> {
+        if (self.slot_id as usize) >= V5_MAX_VALIDATORS_WIRE
+            || self.count == 0
+            || (self.count as usize) > V25_MAX_EXPORT_LEVEL10_ROOTS
+        {
+            return Err(crate::TaError::PolicyViolation);
+        }
+        let max_subtrees = 1u64 << 22;
+        if (self.start_subtree as u64).saturating_add(self.count as u64) > max_subtrees {
+            return Err(crate::TaError::PolicyViolation);
+        }
+        Ok(())
+    }
+}
+
+/// Public height-10 subtree roots returned by `CMD_EXPORT_LEVEL10_ROOTS_V25` (zero secret material).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ExportLevel10RootsResponseV25 {
+    pub slot_id: u8,
+    pub public_param: [u8; V25_PUBLIC_PARAM_LEN],
+    pub start_subtree: u32,
+    #[serde(deserialize_with = "crate::bounded::deserialize_vec::<_, _, V25_MAX_EXPORT_LEVEL10_ROOTS>")]
+    pub roots: Vec<[u8; V25_ROOT_LEN]>,
 }
 
 /// Structured Ethereum consensus duty signed by the TA over v25 `leanXMSS`.
@@ -291,8 +333,7 @@ pub enum V25ConsensusDuty {
     },
     BlockProposal {
         fork_info: crate::ForkInfo,
-        block_slot: u64,
-        block_root: crate::Root,
+        header: crate::BeaconBlockHeader,
     },
     VoluntaryExit {
         fork_info: crate::ForkInfo,

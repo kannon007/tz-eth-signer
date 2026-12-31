@@ -221,7 +221,7 @@ fn stage_bls_item(
     let mut burst_mutated = false;
     if let Some((slot, _)) = slot_epoch {
         staged_burst.check(slot_id, slot, persisted_hi, lease_min_slot, spe, false, now_ms)?;
-        staged_burst.commit(slot_id, slot, persisted_hi, lease_min_slot, false, now_ms);
+        staged_burst.commit(slot_id, slot, persisted_hi, lease_min_slot, spe, false, now_ms);
         burst_mutated = true;
     }
     rec.bls = candidate_bls;
@@ -285,7 +285,7 @@ fn stage_xmss_item(
     rec.claim_xmss_leaf(mapped.region, mapped.leaf_index, &v.region_bounds)
         .map_err(|_| (TaError::LeafReuseViolation, false))?;
     rec.bls = candidate_bls;
-    staged_burst.commit(slot_id, mapped.slot, persisted_hi, lease_min_slot, is_seq, now_ms);
+    staged_burst.commit(slot_id, mapped.slot, persisted_hi, lease_min_slot, spe, is_seq, now_ms);
     Ok((mapped.leaf_index, mapped.signing_root, randomizer, digits))
 }
 
@@ -328,6 +328,6 @@ fn stage_vrf_item(
         return Err((TaError::InvalidWitness, true));
     }
     rec.vrf = candidate_vrf;
-    staged_burst.commit(slot_id, slot_num, persisted_hi, lease_min_slot, false, now_ms);
+    staged_burst.commit(slot_id, slot_num, persisted_hi, lease_min_slot, spe, false, now_ms);
     Ok(())
 }

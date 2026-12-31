@@ -151,6 +151,60 @@ pub fn production_chunk_root(key_seed: &SecretKey, chunk: u32) -> Option<[u8; 20
     level.first().copied()
 }
 
+/// Computes a single public height-10 (`2^10 = 1,024`-leaf) subtree root for `subtree_index`
+/// in `0..(1 << 22)` using the production key's global public parameter `P` (zero secret output).
+pub fn production_level10_root(key_seed: &SecretKey, subtree_index: u32) -> Option<[u8; 20]> {
+    const MAX_LEVEL10_SUBTREES: u32 = 1 << (LOG_LIFETIME - CACHED_LEVEL);
+    if subtree_index >= MAX_LEVEL10_SUBTREES {
+        return None;
+    }
+    let first = subtree_index << CACHED_LEVEL;
+    let pp = production_public_param(key_seed);
+    let lower = tree::subtree(&pp, key_seed, LOG_LIFETIME as u32, first);
+    Some(lower[CACHED_LEVEL][0])
+}
+
+/// `O(log N)` streaming binary Merkle frontier over 4096 consecutive nodes (`count` in `0..4096`)
+/// starting at `(base_level, global_base_index)`, optionally capturing the intermediate node
+/// computed at merge depth `capture_h` (e.g., `capture_h = 2` captures height-10 subtree roots
+/// every 4 height-8 micro-subchunks).
+///
+/// Returns `(chunk_root_at_h12, captured_node_at_capture_h)`.
+pub fn push_frontier_node_capture_level(
+    pp: &PublicParam,
+    frontier: &mut [Digest; 12],
+    base_level: usize,
+    global_base_index: u32,
+    count: u16,
+    leaf_node: Digest,
+    capture_h: usize,
+) -> (Option<Digest>, Option<Digest>) {
+    if count >= 4096 {
+        return (None, None);
+    }
+    let mut node = leaf_node;
+    let mut idx = global_base_index.wrapping_add(u32::from(count));
+    let mut level = base_level;
+    let mut h = 0usize;
+    let mut captured = (capture_h == 0).then_some(node);
+    while h < 12 && ((u32::from(count) >> h) & 1) == 1 {
+        let left = frontier[h];
+        idx >>= 1;
+        level += 1;
+        node = tree::node(pp, level, idx, &[left, node]);
+        h += 1;
+        if h == capture_h {
+            captured = Some(node);
+        }
+    }
+    if h == 12 {
+        (Some(node), captured)
+    } else {
+        frontier[h] = node;
+        (None, captured)
+    }
+}
+
 /// `O(log N)` streaming binary Merkle frontier over 4096 consecutive nodes (`count` in `0..4096`)
 /// starting at `(base_level, global_base_index)`.
 ///
@@ -164,26 +218,16 @@ pub fn push_frontier_node(
     count: u16,
     leaf_node: Digest,
 ) -> Option<Digest> {
-    if count >= 4096 {
-        return None;
-    }
-    let mut node = leaf_node;
-    let mut idx = global_base_index.wrapping_add(u32::from(count));
-    let mut level = base_level;
-    let mut h = 0usize;
-    while h < 12 && ((u32::from(count) >> h) & 1) == 1 {
-        let left = frontier[h];
-        idx >>= 1;
-        level += 1;
-        node = tree::node(pp, level, idx, &[left, node]);
-        h += 1;
-    }
-    if h == 12 {
-        Some(node)
-    } else {
-        frontier[h] = node;
-        None
-    }
+    push_frontier_node_capture_level(
+        pp,
+        frontier,
+        base_level,
+        global_base_index,
+        count,
+        leaf_node,
+        usize::MAX,
+    )
+    .0
 }
 
 /// Folds a level-[`CACHED_LEVEL`] node up to level 32 through its 22-node `upper_path`.

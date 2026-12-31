@@ -4,7 +4,7 @@
 
 use ed25519_dalek::{Signer as _, SigningKey};
 use tz_signer_core::crypto::admin_auth_v25::{
-    compute_admin_signing_digest_v5, compute_init_id_v5_for_request,
+    compute_admin_signing_digest_v6, compute_init_id_v5_for_request,
 };
 use tz_signer_core::SignerEngine;
 use tz_signer_tests::{DeterministicTestRng, FileBackedStorage, TestMonotonicClock};
@@ -25,10 +25,17 @@ const GVR: Root = [0x22; 32];
 const FORK_VER: Version = [0x01, 0, 0, 0];
 const CHAIN_ID: u64 = 1;
 
-fn sign_admin(admin: &SigningKey, nonce: u64, action: &AdminActionV25) -> Vec<u8> {
+fn sign_admin(
+    dev_pk: &[u8; 32],
+    init_id: &[u8; 32],
+    admin: &SigningKey,
+    nonce: u64,
+    action: &AdminActionV25,
+) -> Vec<u8> {
     let raw_action = postcard::to_allocvec(action).unwrap();
-    let dig =
-        compute_admin_signing_digest_v5(&GVR, CHAIN_ID, NetworkClass::Mainnet, nonce, &raw_action);
+    let dig = compute_admin_signing_digest_v6(
+        dev_pk, init_id, &GVR, CHAIN_ID, NetworkClass::Mainnet, nonce, &raw_action,
+    );
     encode_frame(&AdminCommandEnvelopeV25 {
         nonce,
         raw_action,
@@ -92,10 +99,14 @@ fn file_backed_v5_bootstrap_sign_cold_reboot_and_freeze_tombstone() {
         ed25519_sig: admin.sign(&init_id).to_bytes(),
         xmss_sig: None,
     });
-    assert_eq!(eng.handle_init_v25(&init).unwrap().boot_state, BootStateV25::P5Sealed);
+    let init_resp = eng.handle_init_v25(&init).unwrap();
+    assert_eq!(init_resp.boot_state, BootStateV25::P5Sealed);
+    let dev_pk = init_resp.device_attest_pk.unwrap();
 
     let AdminResponseV25::ValidatorGenerated(info) = eng
         .handle_admin_v25(&sign_admin(
+            &dev_pk,
+            &init_id,
             &admin,
             1,
             &AdminActionV25::GenerateValidator(GenerateValidatorRequestV25 {
@@ -115,6 +126,8 @@ fn file_backed_v5_bootstrap_sign_cold_reboot_and_freeze_tombstone() {
     pq_bytes.extend_from_slice(&[0x55; 40]);
     let AdminResponseV25::Eip8483PopSigned { signature, .. } = eng
         .handle_admin_v25(&sign_admin(
+            &dev_pk,
+            &init_id,
             &admin,
             2,
             &AdminActionV25::SignEip8483Pop(SignEip8483PopV25 {
@@ -135,6 +148,8 @@ fn file_backed_v5_bootstrap_sign_cold_reboot_and_freeze_tombstone() {
         panic!()
     };
     eng.handle_admin_v25(&sign_admin(
+        &dev_pk,
+        &init_id,
         &admin,
         3,
         &AdminActionV25::RegisterValidator {
@@ -165,8 +180,13 @@ fn file_backed_v5_bootstrap_sign_cold_reboot_and_freeze_tombstone() {
                     },
                     genesis_validators_root: GVR,
                 },
-                block_slot: 4,
-                block_root: [0xAA; 32],
+                header: BeaconBlockHeader {
+                    slot: 4,
+                    proposer_index: 0,
+                    parent_root: [0x11; 32],
+                    state_root: [0x22; 32],
+                    body_root: [0xAA; 32],
+                },
             },
             upper_path: None,
         })
@@ -176,6 +196,8 @@ fn file_backed_v5_bootstrap_sign_cold_reboot_and_freeze_tombstone() {
     let target_pk = SigningKey::from_bytes(&[0xBC; 32]).verifying_key().to_bytes();
     let frozen = eng
         .handle_eip8559_export_v25(&sign_admin(
+            &dev_pk,
+            &init_id,
             &admin,
             4,
             &AdminActionV25::Eip8559Export(Eip8559ExportRequestV25 {

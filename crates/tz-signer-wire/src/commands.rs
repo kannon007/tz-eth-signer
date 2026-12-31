@@ -51,10 +51,15 @@ pub const CMD_SIGN_V25: u32 = 0x0011;
 pub const CMD_EIP8559_EXPORT_V25: u32 = 0x0012;
 #[cfg(feature = "experimental-suites")]
 pub const CMD_EIP8559_IMPORT_V25: u32 = 0x0013;
+#[cfg(feature = "experimental-suites")]
+pub const CMD_EXPORT_LEVEL10_ROOTS_V25: u32 = 0x0014;
+#[cfg(feature = "experimental-suites")]
+pub const CMD_GET_FROZEN_BUNDLE_V25: u32 = 0x0015;
 
 // Domain separation prefixes
 pub const ADMIN_DOMAIN_PREFIX: &[u8] = b"TZ-SIGNER-ADMIN-V4";
 pub const ADMIN_DOMAIN_PREFIX_V5: &[u8] = b"TZ-SIGNER-ADMIN-V5";
+pub const ADMIN_DOMAIN_PREFIX_V6: &[u8] = b"TZ-SIGNER-ADMIN-V6";
 pub const INIT_V25_DOMAIN_PREFIX: &[u8] = b"TZ-INIT-V25";
 pub const INIT_ID_V5_DOMAIN_PREFIX: &[u8] = b"TZ-INIT-ID-V5";
 pub const DIRECTORY_V5_DOMAIN_PREFIX: &[u8] = b"TZ-DIRECTORY-V5";

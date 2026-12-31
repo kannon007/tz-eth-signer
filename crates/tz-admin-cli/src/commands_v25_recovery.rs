@@ -52,9 +52,14 @@ pub(crate) fn run_v25_import_validator(
     let import_x25519_pk = st_v25
         .import_x25519_pk
         .ok_or_else(|| "V5 TA did not report import_x25519_pk".to_string())?;
+    let device_attest_pk = st_v25
+        .device_attest_pk
+        .filter(|pk| *pk != [0u8; 32])
+        .ok_or_else(|| "V5 TA did not report non-zero device_attest_pk".to_string())?;
     let init_id = st_v25
         .init_id
-        .ok_or_else(|| "V5 TA did not report init_id".to_string())?;
+        .filter(|id| *id != [0u8; 32])
+        .ok_or_else(|| "V5 TA did not report non-zero init_id".to_string())?;
 
     let xmss_seed = read_secret_hex32_file(&args.xmss_seed_file, "xmss-seed")?;
     let bls_sk = args
@@ -130,11 +135,14 @@ pub(crate) fn run_v25_import_validator(
         .map(|s| load_signer_spec(s))
         .collect::<Result<Vec<_>, _>>()?;
     let frame = sign_v25_admin_action(
+        &device_attest_pk,
+        &init_id,
         &compat.genesis_validators_root,
         compat.chain_id,
         compat.network_class,
         nonce,
         &st_v25.admin_xmss_last_leaves,
+        args.auth.confirm_xmss_leaf_jump,
         &AdminActionV25::ImportValidator(req),
         &signers,
     )?;
@@ -169,7 +177,9 @@ pub(crate) fn run_v25_emergency_recover(
 ) -> Result<Value, String> {
     if !args.confirm_dead_board_no_tombstone {
         return Err(
-            "refusing emergency skip-ahead recovery without --confirm-dead-board-no-tombstone"
+            "refusing emergency skip-ahead recovery without --confirm-dead-board-no-tombstone \
+             (NOTE: for Mode::Orbit slots, --skip-range MUST start at 0 and strictly cover every \
+             leaf ever signed by the destroyed board plus minimum epoch/target bounds)"
                 .into(),
         );
     }

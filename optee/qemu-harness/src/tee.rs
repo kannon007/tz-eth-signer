@@ -266,6 +266,21 @@ impl TeeClient {
     ) -> Result<pq_v25::FinalizeBatchResponseV25, TaError> {
         self.call(CMD_FINALIZE_BATCH_V25, req, 4096)
     }
+
+    #[cfg(feature = "experimental-suites")]
+    pub fn export_level10_roots_v25(
+        &mut self,
+        req: &pq_v25::ExportLevel10RootsRequestV25,
+    ) -> Result<pq_v25::ExportLevel10RootsResponseV25, TaError> {
+        self.call(CMD_EXPORT_LEVEL10_ROOTS_V25, req, 4096)
+    }
+
+    #[cfg(feature = "experimental-suites")]
+    pub fn get_frozen_bundle_v25(
+        &mut self,
+    ) -> Result<pq_v25_handover::Eip8559BoardFreezeResponseV25, TaError> {
+        self.call_empty(CMD_GET_FROZEN_BUNDLE_V25, 32 * 1024)
+    }
 }
 
 /// Real AArch64 randomizer grinder over default-available `#![no_std]` Keccak-256 sponge.

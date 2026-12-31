@@ -3,7 +3,7 @@ use std::time::Instant;
 
 use ed25519_dalek::{Signer as _, SigningKey};
 use tz_signer_core::crypto::admin_auth_v25::{
-    compute_admin_signing_digest_v5, compute_init_id_v5_for_request,
+    compute_admin_signing_digest_v6, compute_init_id_v5_for_request,
 };
 use tz_signer_wire::admin_auth_v25::{
     AdminActionV25, AdminCommandEnvelopeV25, AdminKeyV25, AdminPolicyV25, AdminResponseV25,
@@ -18,7 +18,7 @@ use tz_signer_wire::*;
 use crate::tee::{TeeClient, CHAIN_ID, FORK_VER, GVR};
 use crate::GENESIS_TIME;
 
-pub const ALL_V25_CMDS: [u32; 11] = [
+pub const ALL_V25_CMDS: [u32; 13] = [
     CMD_INIT_V25,
     CMD_ADMIN_V25,
     CMD_GET_PUBKEYS_V25,
@@ -30,6 +30,8 @@ pub const ALL_V25_CMDS: [u32; 11] = [
     CMD_SIGN_V25,
     CMD_EIP8559_EXPORT_V25,
     CMD_EIP8559_IMPORT_V25,
+    CMD_EXPORT_LEVEL10_ROOTS_V25,
+    CMD_GET_FROZEN_BUNDLE_V25,
 ];
 
 pub fn hex_prefixed(bytes: &[u8]) -> String {
@@ -127,6 +129,8 @@ fn ensure_production_ceremony(tee: &mut TeeClient, slot: ValidatorSlotId) {
         Err(e) => panic!("CMD_INIT_V25 before ceremony failed: {e:?}"),
     }
     let st = tee.status_v25().expect("status_v25");
+    let dev_pk = st.device_attest_pk.expect("device_attest_pk");
+    let st_init_id = st.init_id.expect("init_id");
     let nonce = st.v25_admin_nonce + 1;
     let action = AdminActionV25::GenerateValidator(GenerateValidatorRequestV25 {
         slot_id: slot.0 as u8,
@@ -136,8 +140,9 @@ fn ensure_production_ceremony(tee: &mut TeeClient, slot: ValidatorSlotId) {
         erc8517_account: None,
     });
     let raw_action = postcard::to_allocvec(&action).unwrap();
-    let digest =
-        compute_admin_signing_digest_v5(&GVR, CHAIN_ID, NetworkClass::Mainnet, nonce, &raw_action);
+    let digest = compute_admin_signing_digest_v6(
+        &dev_pk, &st_init_id, &GVR, CHAIN_ID, NetworkClass::Mainnet, nonce, &raw_action,
+    );
     let env = AdminCommandEnvelopeV25 {
         nonce,
         raw_action,
@@ -158,7 +163,7 @@ fn unpack_finalize_resp(resp: &FinalizeTreeResponseV25) -> (bool, Option<String>
         FinalizeTreeResponseV25::ChunkCommitted {
             finalized, xmss_pk, ..
         } => (*finalized, xmss_pk.as_ref().map(|k| hex_prefixed(k.as_bytes()))),
-        FinalizeTreeResponseV25::TopFinalized { xmss_pk } => {
+        FinalizeTreeResponseV25::TopFinalized { xmss_pk, .. } => {
             (true, Some(hex_prefixed(xmss_pk.as_bytes())))
         }
         FinalizeTreeResponseV25::BottomSigned { .. } => (false, None),

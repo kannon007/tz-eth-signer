@@ -1,20 +1,17 @@
-//! Hybrid `Ed25519 + leanXMSS v0.25` M-of-N admin signer for V5 governance (`TZ-SIGNER-ADMIN-V5`)
+//! Hybrid `Ed25519 + leanXMSS v0.25` M-of-N admin signer for V5 governance (`TZ-SIGNER-ADMIN-V6`)
 //! and clean-slate `CMD_INIT_V25` self-signatures (`TZ-INIT-ID-V5`).
 //!
 //! Enforces crash-safe, lock-protected monotonic XMSS leaf journaling using
-//! `<key_dir>/.xmss-journal.lock` (atomic `create_new` + OS file lock) and atomic
-//! `<key_dir>/.xmss-journal.json` persistence BEFORE producing any XMSS signature.
+//! `<key_dir>/.xmss-journal.lock` and atomic `<key_dir>/.xmss-journal.json` persistence
+//! BEFORE producing any XMSS signature.
 
-use std::collections::{BTreeMap, HashSet};
-use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use ed25519_dalek::{Signer as _, SigningKey};
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tz_signer_core::crypto::admin_auth_v25::{
-    compute_admin_signing_digest_v5, compute_init_id_v5_for_request, init_v25_xmss_message,
+    compute_admin_signing_digest_v6, compute_init_id_v5_for_request, init_v25_xmss_message,
 };
 use tz_signer_core::crypto::xmss_v25;
 use tz_signer_http::api_types::encode_hex_0x;
@@ -28,91 +25,16 @@ use zeroize::Zeroizing;
 
 use crate::ceremony::{parse_hex_fixed, random_bytes_32, AdminKeyFile, LoadedAdminSigner};
 use crate::client::write_private_file_atomic;
+pub use crate::v25_admin_journal::{
+    v25_journal_lock_path, v25_journal_path, V25XmssJournalEntry, V25XmssJournalFile,
+    MAX_AUTO_SYNC_GAP,
+};
+use crate::v25_admin_journal::reserve_v25_admin_leaf;
 
-/// Default pruned tree log-lifetime (`2^8 = 256` admin signatures) when omitted in `AdminKeyFile`.
-pub const DEFAULT_V25_ADMIN_LOG_LIFETIME: u8 = 8;
+/// Default pruned tree log-lifetime (`2^10 = 1,024` admin signatures) when omitted in `AdminKeyFile`.
+pub const DEFAULT_V25_ADMIN_LOG_LIFETIME: u8 = 10;
 /// Maximum supported pruned admin XMSS log-lifetime (`2^16` leaves).
 pub const MAX_V25_ADMIN_LOG_LIFETIME: u8 = 16;
-
-const V25_JOURNAL_VERSION: u32 = 5;
-
-/// Per-key entry persisted inside `<key_dir>/.xmss-journal.json`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct V25XmssJournalEntry {
-    pub xmss_pk_hex: String,
-    pub log_lifetime: u8,
-    pub gvr_hex: String,
-    pub chain_id: u64,
-    pub last_used_leaf: Option<u32>,
-    pub used_leaves: BTreeMap<u32, String>,
-}
-
-/// Multi-key journal file stored at `<key_dir>/.xmss-journal.json`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct V25XmssJournalFile {
-    pub version: u32,
-    pub entries: BTreeMap<String, V25XmssJournalEntry>,
-}
-
-pub fn v25_journal_lock_path(key_dir: &Path) -> PathBuf {
-    key_dir.join(".xmss-journal.lock")
-}
-
-pub fn v25_journal_path(key_dir: &Path) -> PathBuf {
-    key_dir.join(".xmss-journal.json")
-}
-
-/// RAII lock guard owning `<key_dir>/.xmss-journal.lock`; closes handle before unlinking.
-struct JournalLockGuard {
-    lock_path: PathBuf,
-    file: Option<File>,
-}
-
-impl Drop for JournalLockGuard {
-    fn drop(&mut self) {
-        drop(self.file.take());
-        let _ = fs::remove_file(&self.lock_path);
-    }
-}
-
-fn acquire_v25_journal_lock(key_dir: &Path) -> Result<JournalLockGuard, String> {
-    fs::create_dir_all(key_dir)
-        .map_err(|e| format!("mkdir '{}': {e}", key_dir.display()))?;
-    let lock_path = v25_journal_lock_path(key_dir);
-    let mut opts = OpenOptions::new();
-    opts.read(true).write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let mut file = match opts.open(&lock_path) {
-        Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            return Err(format!(
-                "v25 XMSS journal lock conflict: '{}' already exists (concurrent invocation or stale lock)",
-                lock_path.display()
-            ));
-        }
-        Err(e) => {
-            return Err(format!(
-                "create v25 XMSS journal lock '{}': {e}",
-                lock_path.display()
-            ));
-        }
-    };
-    let mut guard = JournalLockGuard { lock_path: lock_path.clone(), file: None };
-    file.try_lock().map_err(|e| {
-        format!(
-            "v25 XMSS journal OS lock conflict '{}': {e}",
-            lock_path.display()
-        )
-    })?;
-    let _ = writeln!(file, "pid={}", std::process::id());
-    let _ = file.sync_all();
-    guard.file = Some(file);
-    Ok(guard)
-}
 
 /// Derives a v0.25 `leanXMSS` public key and `Zeroizing` pruned tree cache from a 32-byte seed.
 pub fn derive_v25_admin_xmss(
@@ -227,105 +149,12 @@ fn signer_key_dir(signer: &LoadedAdminSigner) -> Result<PathBuf, String> {
         .to_path_buf())
 }
 
-fn reserve_v25_admin_leaf(
-    key_dir: &Path,
-    xmss_pk_hex: &str,
-    log_lifetime: u8,
-    gvr: &Root,
-    chain_id: u64,
-    ta_last_leaf: Option<u32>,
-    message: &[u8; 40],
-) -> Result<u32, String> {
-    let _lock = acquire_v25_journal_lock(key_dir)?;
-    let journal_path = v25_journal_path(key_dir);
-    let gvr_hex = hex::encode(gvr);
-
-    let mut journal = match fs::read_to_string(&journal_path) {
-        Ok(raw) => {
-            let parsed: V25XmssJournalFile = serde_json::from_str(&raw).map_err(|e| {
-                format!("corrupt v25 XMSS journal '{}': {e}", journal_path.display())
-            })?;
-            if parsed.version != V25_JOURNAL_VERSION {
-                return Err(format!(
-                    "unsupported v25 XMSS journal version {} in '{}'",
-                    parsed.version,
-                    journal_path.display()
-                ));
-            }
-            parsed
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => V25XmssJournalFile {
-            version: V25_JOURNAL_VERSION,
-            entries: BTreeMap::new(),
-        },
-        Err(e) => {
-            return Err(format!("read v25 XMSS journal '{}': {e}", journal_path.display()));
-        }
-    };
-
-    let entry = journal
-        .entries
-        .entry(xmss_pk_hex.to_string())
-        .or_insert_with(|| V25XmssJournalEntry {
-            xmss_pk_hex: xmss_pk_hex.to_string(),
-            log_lifetime,
-            gvr_hex: gvr_hex.clone(),
-            chain_id,
-            last_used_leaf: None,
-            used_leaves: BTreeMap::new(),
-        });
-
-    if entry.xmss_pk_hex != xmss_pk_hex || entry.log_lifetime != log_lifetime {
-        return Err(format!(
-            "v25 XMSS journal entry mismatch in '{}' for key {xmss_pk_hex}",
-            journal_path.display()
-        ));
-    }
-    if entry.gvr_hex != gvr_hex || entry.chain_id != chain_id {
-        return Err(format!(
-            "refusing to reuse v25 PQ admin key across different (gvr, chain_id) in '{}'",
-            journal_path.display()
-        ));
-    }
-    if let Some(&max_recorded) = entry.used_leaves.keys().next_back() {
-        if entry.last_used_leaf.is_none_or(|last| last < max_recorded) {
-            return Err("corrupt v25 XMSS journal: last_used_leaf < max recorded leaf".into());
-        }
-    }
-
-    let local_next = match entry.last_used_leaf {
-        Some(l) => l.checked_add(1).ok_or("v25 admin XMSS leaf space exhausted")?,
-        None => 0,
-    };
-    let ta_next = match ta_last_leaf {
-        Some(l) => l.checked_add(1).ok_or("v25 admin XMSS leaf space exhausted")?,
-        None => 0,
-    };
-    let leaf = local_next.max(ta_next);
-    let max_leaves = 1u64 << log_lifetime;
-    if u64::from(leaf) >= max_leaves {
-        return Err(format!(
-            "v25 admin XMSS leaf {leaf} exhausted tree capacity (2^{log_lifetime} = {max_leaves})"
-        ));
-    }
-    if entry.used_leaves.contains_key(&leaf) {
-        return Err(format!("refusing to reuse v25 admin XMSS leaf {leaf}"));
-    }
-
-    entry.used_leaves.insert(leaf, hex::encode(message));
-    entry.last_used_leaf = Some(leaf);
-
-    let serialized =
-        serde_json::to_string_pretty(&journal).map_err(|e| format!("serialize journal: {e}"))?;
-    write_private_file_atomic(&journal_path, serialized.as_bytes())?;
-    Ok(leaf)
-}
-
 fn sign_xmss_v25_for_signer(
     signer: &LoadedAdminSigner,
     gvr: &Root,
     chain_id: u64,
     ta_last_leaf: Option<u32>,
+    confirm_xmss_leaf_jump: Option<u32>,
     message: &[u8; 40],
 ) -> Result<Option<LeanXmssV25Signature>, String> {
     let Some(ref xseed) = signer.xmss_seed else {
@@ -342,6 +171,7 @@ fn sign_xmss_v25_for_signer(
         gvr,
         chain_id,
         ta_last_leaf,
+        confirm_xmss_leaf_jump,
         message,
     )?;
     let sig = xmss_v25::sign_from_seed_cache(xseed, &pk, cache.as_slice(), message, leaf)
@@ -356,6 +186,7 @@ fn sign_xmss_v25_for_signer(
 pub fn sign_v25_init_request(
     req: &mut InitRequestV25,
     ta_admin_xmss_last_leaves: &[Option<u32>],
+    confirm_xmss_leaf_jump: Option<u32>,
     signers: &[LoadedAdminSigner],
 ) -> Result<[u8; 32], String> {
     validate_v25_signers(signers)?;
@@ -376,6 +207,7 @@ pub fn sign_v25_init_request(
             &req.genesis_validators_root,
             req.chain_id,
             ta_last,
+            confirm_xmss_leaf_jump,
             &xmss_msg,
         )?;
         signatures.push(AdminSignatureV25 {
@@ -389,21 +221,39 @@ pub fn sign_v25_init_request(
     Ok(init_id)
 }
 
-/// Builds a canonical M-of-N `TZ-SIGNER-ADMIN-V5`-signed `AdminCommandEnvelopeV25` wire frame
-/// supporting hybrid `Ed25519 + leanXMSS v0.25` admin keys with atomic persistent journaling.
+/// Builds a canonical M-of-N hardware-bound `TZ-SIGNER-ADMIN-V6`-signed `AdminCommandEnvelopeV25`
+/// wire frame supporting hybrid `Ed25519 + leanXMSS v0.25` admin keys with atomic persistent journaling.
+#[allow(clippy::too_many_arguments)]
 pub fn sign_v25_admin_action(
+    device_attest_pk: &[u8; 32],
+    init_id: &[u8; 32],
     gvr: &Root,
     chain_id: u64,
     network_class: NetworkClass,
     nonce: u64,
     ta_admin_xmss_last_leaves: &[Option<u32>],
+    confirm_xmss_leaf_jump: Option<u32>,
     action: &AdminActionV25,
     signers: &[LoadedAdminSigner],
 ) -> Result<Vec<u8>, String> {
+    if *device_attest_pk == [0u8; 32] || *init_id == [0u8; 32] {
+        return Err(
+            "refusing to sign TZ-SIGNER-ADMIN-V6 command: TA device_attest_pk or init_id is all-zero"
+                .into(),
+        );
+    }
     validate_v25_signers(signers)?;
     let raw_action =
         postcard::to_allocvec(action).map_err(|e| format!("encode v25 action: {e}"))?;
-    let digest = compute_admin_signing_digest_v5(gvr, chain_id, network_class, nonce, &raw_action);
+    let digest = compute_admin_signing_digest_v6(
+        device_attest_pk,
+        init_id,
+        gvr,
+        chain_id,
+        network_class,
+        nonce,
+        &raw_action,
+    );
     let mut xmss_msg = [0u8; 40];
     xmss_msg[..32].copy_from_slice(&digest);
     xmss_msg[32..].copy_from_slice(&nonce.to_be_bytes());
@@ -416,7 +266,14 @@ pub fn sign_v25_admin_action(
             .get(usize::from(s.signer_index))
             .copied()
             .flatten();
-        let xmss_sig = sign_xmss_v25_for_signer(s, gvr, chain_id, ta_last, &xmss_msg)?;
+        let xmss_sig = sign_xmss_v25_for_signer(
+            s,
+            gvr,
+            chain_id,
+            ta_last,
+            confirm_xmss_leaf_jump,
+            &xmss_msg,
+        )?;
         signatures.push(AdminSignatureV25 {
             signer_index: s.signer_index,
             ed25519_sig,

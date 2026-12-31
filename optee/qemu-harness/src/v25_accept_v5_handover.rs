@@ -85,7 +85,7 @@ pub fn run_board_a_handover_slot_and_freeze(
 
     st.v25_nonce += 1;
     let imp_env = make_import_validator_env(
-        &mut st.admins, quorum, st.v25_nonce, &import_x25519_pk_a, &init_id_a,
+        &device_attest_pk_a, &init_id_a, &mut st.admins, quorum, st.v25_nonce, &import_x25519_pk_a, &init_id_a,
         BOARD_A_HANDOVER_SLOT, None, BOARD_A_HANDOVER_SEED, [0x3A; 32], &mut st.sig_ledger,
     );
     let AdminResponseV25::ValidatorGenerated(info4) =
@@ -97,10 +97,10 @@ pub fn run_board_a_handover_slot_and_freeze(
 
     st.v25_nonce += 1;
     let unlock_a = make_hybrid_admin_env_v25(
-        &mut st.admins, quorum, st.v25_nonce,
+        &device_attest_pk_a, &init_id_a, &mut st.admins, quorum, st.v25_nonce,
         &AdminActionV25::EmergencySkipAheadRecover(EmergencySkipAheadRecoverV25 {
             slot_id: BOARD_A_HANDOVER_SLOT, recovery_id: [0xA4; 32],
-            skip_closed_intervals: vec![Eip8559IntervalV25 { first: 0, last: 0 }],
+            skip_closed_intervals: vec![Eip8559IntervalV25 { first: 0, last: 2 }],
             new_lease: EpochLease { min_epoch: 0, max_epoch: 20 },
             min_block_slot: Some(99), min_source_epoch: Some(0), min_target_epoch: Some(1),
         }),
@@ -108,16 +108,16 @@ pub fn run_board_a_handover_slot_and_freeze(
     );
     assert!(matches!(
         tee.admin_v25(&unlock_a).expect("Board A unlock Slot 4"),
-        AdminResponseV25::EmergencyRecovered { slot_id: 4, skipped_leaf_count: 1, .. }
+        AdminResponseV25::EmergencyRecovered { slot_id: 4, skipped_leaf_count: 3, .. }
     ));
     record_accepted_leaves(&mut st.last_accepted_leaves, &st.admins, quorum);
 
-    sign_and_verify_blk(tee, &xmss_pk4, BOARD_A_HANDOVER_SLOT, 1, 100, 0x41);
-    sign_and_verify_blk(tee, &xmss_pk4, BOARD_A_HANDOVER_SLOT, 2, 101, 0x42);
+    sign_and_verify_blk(tee, &xmss_pk4, BOARD_A_HANDOVER_SLOT, 3, 100, 0x41);
+    sign_and_verify_blk(tee, &xmss_pk4, BOARD_A_HANDOVER_SLOT, 4, 101, 0x42);
 
     // P1-2: Multi-active-slot --freeze-for-handover MUST fail with PolicyViolation and stay P5Sealed!
     let multi_freeze_env = make_hybrid_admin_env_v25(
-        &mut st.admins, quorum, st.v25_nonce + 1,
+        &device_attest_pk_a, &init_id_a, &mut st.admins, quorum, st.v25_nonce + 1,
         &AdminActionV25::Eip8559Export(Eip8559ExportRequestV25 {
             slot_id: BOARD_A_HANDOVER_SLOT,
             freeze_for_handover: true,
@@ -132,7 +132,7 @@ pub fn run_board_a_handover_slot_and_freeze(
     // Disable Slot 0 -> verify stopped Slot 0 non-frozen export succeeds with watermarks & intervals.
     st.v25_nonce += 1;
     let dis0 = make_hybrid_admin_env_v25(
-        &mut st.admins, quorum, st.v25_nonce,
+        &device_attest_pk_a, &init_id_a, &mut st.admins, quorum, st.v25_nonce,
         &AdminActionV25::DisableValidator(DisableValidatorV25 { slot_id: 0 }),
         &mut st.sig_ledger,
     );
@@ -141,7 +141,7 @@ pub fn run_board_a_handover_slot_and_freeze(
 
     st.v25_nonce += 1;
     let exp0_env = make_hybrid_admin_env_v25(
-        &mut st.admins, quorum, st.v25_nonce,
+        &device_attest_pk_a, &init_id_a, &mut st.admins, quorum, st.v25_nonce,
         &AdminActionV25::Eip8559Export(Eip8559ExportRequestV25 {
             slot_id: 0,
             freeze_for_handover: false,
@@ -159,7 +159,7 @@ pub fn run_board_a_handover_slot_and_freeze(
     // Disable Slot 2 so Slot 4 is the SOLE remaining active slot.
     st.v25_nonce += 1;
     let dis2 = make_hybrid_admin_env_v25(
-        &mut st.admins, quorum, st.v25_nonce,
+        &device_attest_pk_a, &init_id_a, &mut st.admins, quorum, st.v25_nonce,
         &AdminActionV25::DisableValidator(DisableValidatorV25 { slot_id: 2 }),
         &mut st.sig_ledger,
     );
@@ -168,11 +168,7 @@ pub fn run_board_a_handover_slot_and_freeze(
 
     // Run target-board-binding negative export checks on sole-active Slot 4 (0 RPMB writes).
     assert_board_a_export_target_negatives(
-        tee,
-        st,
-        quorum,
-        device_attest_pk_a,
-        preinit_b.device_attest_pk_b,
+        tee, st, quorum, device_attest_pk_a, init_id_a, preinit_b.device_attest_pk_b,
     );
 
     // Sole active Slot 4 --freeze-for-handover targeting Board B succeeds -> permanent F3!
@@ -181,7 +177,7 @@ pub fn run_board_a_handover_slot_and_freeze(
             .expect("compute target-bound transfer_id for Board B");
     st.v25_nonce += 1;
     let freeze_env = make_hybrid_admin_env_v25(
-        &mut st.admins, quorum, st.v25_nonce,
+        &device_attest_pk_a, &init_id_a, &mut st.admins, quorum, st.v25_nonce,
         &AdminActionV25::Eip8559Export(Eip8559ExportRequestV25 {
             slot_id: BOARD_A_HANDOVER_SLOT,
             freeze_for_handover: true,
@@ -280,9 +276,10 @@ pub fn run_v5_boot4_handover(state_path: &str) {
     let quorum = [0usize, 1usize];
 
     // 1. Slot 0: Import pinned to device_attest_pk_A -> HandoverLocked -> 7 negative checks -> unlock.
+    let init_id_b = preinit_b.init_id_b;
     let mut nonce = 1u64;
     let imp0 = make_import_validator_env(
-        &mut admins, &quorum, nonce, &import_x25519_pk_b, &BOARD_B_PQ_PSK,
+        &device_attest_pk_b, &init_id_b, &mut admins, &quorum, nonce, &import_x25519_pk_b, &BOARD_B_PQ_PSK,
         0, Some(bundle.device_attest_pk_a), bundle.xmss_seed, [0x3B; 32], &mut sig_ledger,
     );
     let AdminResponseV25::ValidatorGenerated(info0) =
@@ -290,35 +287,30 @@ pub fn run_v5_boot4_handover(state_path: &str) {
     else { panic!("expected ValidatorGenerated for Board B Slot 0") };
     assert_eq!(info0.xmss_pk.as_ref(), Some(&slot0_pk));
     assert_eq!(slot_handover_state(&mut tee, 0), SlotHandoverStateV25::HandoverLocked);
-    assert_eq!(tee.sign_single_v25(&sign_blk_req(0, 3, 102, 0x10)), Err(TaError::ValidatorHandoverLocked));
+    assert_eq!(tee.sign_single_v25(&sign_blk_req(0, 5, 102, 0x10)), Err(TaError::ValidatorHandoverLocked));
 
     assert_board_b_import_negatives(
-        &mut tee,
-        &mut admins,
-        &quorum,
-        nonce,
-        &bundle.frozen_export,
-        &mut sig_ledger,
+        &mut tee, &device_attest_pk_b, &init_id_b, &mut admins, &quorum, nonce, &bundle.frozen_export, &mut sig_ledger,
     );
 
     nonce += 1;
     let valid_tomb = export_to_import_req(&bundle.frozen_export, 0, true);
     let ok_tomb_env = make_hybrid_admin_env_v25(
-        &mut admins, &quorum, nonce, &AdminActionV25::Eip8559Import(valid_tomb), &mut sig_ledger,
+        &device_attest_pk_b, &init_id_b, &mut admins, &quorum, nonce, &AdminActionV25::Eip8559Import(valid_tomb), &mut sig_ledger,
     );
     let tomb_resp = tee.eip8559_import_v25(&ok_tomb_env).expect("Board B tombstone unlock");
     assert!(tomb_resp.unlocked_handover_lock && tomb_resp.verified_tombstone);
     assert_eq!(slot_handover_state(&mut tee, 0), SlotHandoverStateV25::UnlockedByTombstone);
 
-    for old_leaf in [1u32, 2u32] {
+    for old_leaf in [3u32, 4u32] {
         assert_eq!(tee.sign_single_v25(&sign_blk_req(0, old_leaf, 102, 0x11)), Err(TaError::LeafReuseViolation));
     }
-    sign_and_verify_blk(&mut tee, &slot0_pk, 0, 3, 102, 0x12);
+    sign_and_verify_blk(&mut tee, &slot0_pk, 0, 5, 102, 0x12);
 
     // 2. Slot 1: Import -> HandoverLocked -> reject empty skip -> valid [0, 7] -> leaf 7/8 check.
     nonce += 1;
     let imp1 = make_import_validator_env(
-        &mut admins, &quorum, nonce, &import_x25519_pk_b, &BOARD_B_PQ_PSK,
+        &device_attest_pk_b, &init_id_b, &mut admins, &quorum, nonce, &import_x25519_pk_b, &BOARD_B_PQ_PSK,
         1, Some(bundle.device_attest_pk_a), BOARD_B_SKIP_SLOT_SEED, [0x3C; 32], &mut sig_ledger,
     );
     let AdminResponseV25::ValidatorGenerated(info1) =
@@ -329,7 +321,7 @@ pub fn run_v5_boot4_handover(state_path: &str) {
 
     let skip_lease = EpochLease { min_epoch: 4, max_epoch: 500 };
     let empty_skip = make_hybrid_admin_env_v25(
-        &mut admins, &quorum, nonce + 1,
+        &device_attest_pk_b, &init_id_b, &mut admins, &quorum, nonce + 1,
         &AdminActionV25::EmergencySkipAheadRecover(EmergencySkipAheadRecoverV25 {
             slot_id: 1, recovery_id: [0xE0; 32], skip_closed_intervals: vec![],
             new_lease: skip_lease, min_block_slot: Some(127), min_source_epoch: Some(2), min_target_epoch: Some(3),
@@ -341,7 +333,7 @@ pub fn run_v5_boot4_handover(state_path: &str) {
 
     nonce += 1;
     let valid_skip = make_hybrid_admin_env_v25(
-        &mut admins, &quorum, nonce,
+        &device_attest_pk_b, &init_id_b, &mut admins, &quorum, nonce,
         &AdminActionV25::EmergencySkipAheadRecover(EmergencySkipAheadRecoverV25 {
             slot_id: 1, recovery_id: [0xE1; 32],
             skip_closed_intervals: vec![Eip8559IntervalV25 { first: 0, last: 7 }],
@@ -415,10 +407,10 @@ pub fn run_v5_boot4_handover_reboot(state_path: &str) {
     assert_eq!(slot_handover_state(&mut tee, 0), SlotHandoverStateV25::UnlockedByTombstone);
     assert_eq!(slot_handover_state(&mut tee, 1), SlotHandoverStateV25::UnlockedByEmergencySkip);
 
-    for old_leaf in [2u32, 3u32] {
+    for old_leaf in [4u32, 5u32] {
         assert_eq!(tee.sign_single_v25(&sign_blk_req(0, old_leaf, 129, 0x30)), Err(TaError::LeafReuseViolation));
     }
-    sign_and_verify_blk(&mut tee, &slot0_pk, 0, 4, 129, 0x31);
+    sign_and_verify_blk(&mut tee, &slot0_pk, 0, 6, 129, 0x31);
 
     for old_leaf in [7u32, 8u32] {
         assert_eq!(tee.sign_single_v25(&sign_blk_req(1, old_leaf, 130, 0x32)), Err(TaError::LeafReuseViolation));

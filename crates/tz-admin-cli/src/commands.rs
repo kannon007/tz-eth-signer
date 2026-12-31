@@ -226,7 +226,9 @@ pub fn execute(cmd: Command, override_transport: Option<&dyn TeeTransport>) -> R
         | Command::V25ExportEip8559(_)
         | Command::V25ImportEip8559(_)
         | Command::V25ImportValidator(_)
-        | Command::V25EmergencyRecover(_)) => execute_v25(cmd, override_transport),
+        | Command::V25EmergencyRecover(_)
+        | Command::V25FinalizeTree(_)
+        | Command::V25BuildWitness(_)) => execute_v25(cmd, override_transport),
     }
 }
 

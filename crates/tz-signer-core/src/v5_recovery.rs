@@ -180,10 +180,20 @@ pub fn execute_import_validator_v5<S: SecureStorage>(
     }))
 }
 
+/// Validates minimum closed-prefix / region coverage for `EmergencySkipAheadRecoverV25`.
+///
+/// Operational precondition for `Mode::Orbit`: because Orbit mode allocates leaves sequentially
+/// without an epoch-to-leaf mapping, operators recovering a permanently destroyed board MUST
+/// supply a `[0, prefix_end)` skip range strictly covering every leaf ever signed by the old
+/// board (enforcing at minimum `prefix_end > cur_next` plus the epoch/target lower bounds below).
+#[allow(clippy::too_many_arguments)]
 fn validate_skip_coverage(
     mode: Mode,
+    role: Erc8517Role,
     log_lifetime: u8,
+    cur_next: u64,
     min_epoch: u64,
+    min_target_epoch: Option<u64>,
     spe: u64,
     skip_closed: &Closed,
 ) -> Result<(), TaError> {
@@ -192,6 +202,31 @@ fn validate_skip_coverage(
     };
     if prefix_end < 1 {
         return Err(TaError::PolicyViolation);
+    }
+    if mode == Mode::Orbit {
+        if prefix_end <= cur_next {
+            return Err(TaError::PolicyViolation);
+        }
+        let req_end = match (role, log_lifetime) {
+            (Erc8517Role::Validator, 32) if min_epoch >= 1 => 1u64
+                .checked_add(min_epoch.checked_mul(spe).ok_or(TaError::PolicyViolation)?)
+                .ok_or(TaError::PolicyViolation)?,
+            (Erc8517Role::Validator, 32) => match min_target_epoch {
+                Some(t) => 1u64.checked_add(t).and_then(|x| x.checked_add(1)).ok_or(TaError::PolicyViolation)?,
+                None => 1,
+            },
+            (Erc8517Role::Validator, _) => 1u64
+                .checked_add(min_epoch.max(min_target_epoch.map_or(0, |t| t.saturating_add(1))))
+                .ok_or(TaError::PolicyViolation)?,
+            (Erc8517Role::Builder, _) if min_epoch >= 1 => 1u64
+                .checked_add(min_epoch)
+                .ok_or(TaError::PolicyViolation)?
+                .max(2),
+            (Erc8517Role::Builder, _) => 1,
+        };
+        if prefix_end < req_end {
+            return Err(TaError::PolicyViolation);
+        }
     }
     if mode == Mode::Fixed && log_lifetime == 32 && min_epoch >= 1 {
         let att_end = ATT.checked_add(min_epoch).ok_or(TaError::PolicyViolation)?;
@@ -319,8 +354,11 @@ pub fn execute_emergency_skip_ahead_v5<S: SecureStorage>(
     }
     validate_skip_coverage(
         mode,
+        entry.role,
         vslot.log_lifetime,
+        cur_state.next,
         req.new_lease.min_epoch,
+        req.min_target_epoch,
         spe,
         &skip_closed,
     )?;

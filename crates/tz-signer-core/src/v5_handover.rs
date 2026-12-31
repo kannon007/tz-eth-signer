@@ -21,6 +21,9 @@ use zeroize::Zeroizing;
 use crate::crypto::admin_auth::{validate_ed25519_pk, verify_ed25519_strict};
 use crate::ledger::storage::SecureStorage;
 use crate::v5_commit::advance_cursors_past_closed;
+use crate::v5_handover_freeze::{
+    compute_v3_board_import_digest, validate_target_device_pk_strict,
+};
 use crate::v5_store::V5CleanSlateStore;
 use crate::v5_types::{sha256_bytes, HandoverAuditRecord, SlotHandoverState, VaultV5};
 
@@ -73,12 +76,7 @@ pub fn execute_eip8559_export_v5<S: SecureStorage>(
         if bool::from(target_nonce.ct_eq(&[0u8; 32])) {
             return Err(TaError::PolicyViolation);
         }
-        validate_ed25519_pk(&target_device_pk).map_err(|_| TaError::PolicyViolation)?;
-        let non_canon = (target_device_pk[31] & 0x7F) == 0x7F
-            && target_device_pk[1..31] == [0xFF; 30] && target_device_pk[0] >= 0xED;
-        if non_canon || bool::from(target_device_pk.ct_eq(&source_device_pk)) {
-            return Err(TaError::PolicyViolation);
-        }
+        validate_target_device_pk_strict(&target_device_pk, &source_device_pk)?;
         let transfer_id = compute_target_bound_transfer_id(&target_device_pk, &target_nonce)
             .map_err(|_| TaError::PolicyViolation)?;
         Some((target_device_pk, target_nonce, transfer_id))
@@ -266,21 +264,28 @@ fn verify_frozen_tombstone_proof(
         return Err(TaError::PolicyViolation);
     }
 
-    let digest = compute_handover_attestation_digest(&HandoverAttestationInput {
-        frozen: true,
-        source_init_id,
-        source_anchor_gen,
-        source_manifest_hash,
-        source_device_pk,
-        transfer_id: req.transfer_id,
-        genesis_validators_root: req.genesis_validators_root,
-        xmss_pk: req_pk,
-        closed: imported_closed,
-        highest_block_slot: req.highest_block_slot,
-        highest_vote,
-        revocation_receipt: receipt,
-    })
-    .map_err(|_| TaError::PolicyViolation)?;
+    let digest = if let Some(ref slot_digests) = req.board_slot_digests {
+        compute_v3_board_import_digest(
+            req,
+            source_init_id,
+            source_anchor_gen,
+            source_manifest_hash,
+            source_device_pk,
+            req_pk,
+            imported_closed,
+            highest_vote,
+            receipt,
+            slot_digests,
+        )?
+    } else {
+        compute_handover_attestation_digest(&HandoverAttestationInput {
+            frozen: true, source_init_id, source_anchor_gen, source_manifest_hash, source_device_pk,
+            transfer_id: req.transfer_id, genesis_validators_root: req.genesis_validators_root,
+            xmss_pk: req_pk, closed: imported_closed, highest_block_slot: req.highest_block_slot,
+            highest_vote, revocation_receipt: receipt,
+        })
+        .map_err(|_| TaError::PolicyViolation)?
+    };
 
     verify_ed25519_strict(&source_device_pk, &digest, &att_sig)
         .map_err(|_| TaError::InvalidSignature)?;
@@ -364,7 +369,8 @@ pub fn execute_eip8559_import_v5<S: SecureStorage>(
             || req.source_device_pk.is_some()
             || req.source_revocation_receipt.is_some()
             || req.handover_attestation_sig.is_some()
-            || req.target_nonce.is_some())
+            || req.target_nonce.is_some()
+            || req.board_slot_digests.is_some())
     {
         return Err(TaError::PolicyViolation);
     }

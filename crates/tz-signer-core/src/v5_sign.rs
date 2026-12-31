@@ -13,7 +13,9 @@ use tz_v5::policy::{Duty, Mode, State};
 use tz_v5::swm_table::SwmTableV5;
 
 use crate::crypto::xmss_v25;
-use crate::fork::pq_consensus::{check_epoch_lease, IntraBootBurstGuard};
+use crate::fork::pq_consensus::{
+    check_attestation_epoch_lease, check_epoch_lease, IntraBootBurstGuard,
+};
 use crate::ledger::storage::SecureStorage;
 use crate::v25_duty::map_v25_duty;
 use crate::v5_commit::advance_cursors_past_closed;
@@ -22,6 +24,11 @@ use crate::v5_store::V5CleanSlateStore;
 use crate::v5_types::{ColdV5, SDirV5, VaultV5};
 
 pub use crate::v5_bls::execute_bls_batch_on_v5;
+
+/// Hard per-batch ceiling on DPA witness-failure strikes across a single `CMD_SIGN_BATCH_V25`
+/// call so one adversarial batch cannot instantly exhaust the 3-strike lockout fuse or burn
+/// unbounded WOTS subtree compute.
+pub const MAX_DPA_STRIKES_PER_BATCH: u8 = 1;
 
 enum PlannedPqV5 {
     Sign {
@@ -52,7 +59,7 @@ fn duty_to_tz_v5(duty: &V25ConsensusDuty) -> Duty {
         V25ConsensusDuty::Attestation { attestation, .. } => {
             Duty::Vote(attestation.source.epoch, attestation.target.epoch)
         }
-        V25ConsensusDuty::BlockProposal { block_slot, .. } => Duty::Block(*block_slot),
+        V25ConsensusDuty::BlockProposal { header, .. } => Duty::Block(header.slot),
         V25ConsensusDuty::VoluntaryExit { .. } => Duty::Exit,
     }
 }
@@ -128,31 +135,15 @@ fn stage_pq_v5_item(
     upper_path: Option<&[[u8; 20]]>,
     now_ms: u64,
 ) -> Result<PlannedPqV5, (TaError, bool)> {
-    let entry = sdir.entry(slot_id).ok_or((TaError::UnknownValidator, false))?;
-    if entry.tombstoned {
-        return Err((TaError::ValidatorDisabled, false));
-    }
-    let cold_slot = staged_cold
-        .slot_mut(slot_id)
-        .ok_or((TaError::UnknownValidator, false))?;
-    if cold_slot.tombstoned {
-        return Err((TaError::ValidatorDisabled, false));
-    }
-    if cold_slot.is_dpa_locked() {
-        return Err((TaError::ValidatorLockedDpa, false));
-    }
-    if cold_slot.is_handover_locked() {
-        return Err((TaError::ValidatorHandoverLocked, false));
-    }
-    if !entry.registered {
-        return Err((TaError::UnknownValidator, false));
-    }
-    if !entry.xmss_finalized {
-        return Err((TaError::ValidatorPendingRoot, false));
-    }
-    if entry.role == Erc8517Role::Builder
-        && !matches!(duty, V25ConsensusDuty::VoluntaryExit { .. })
-    {
+    let Some(entry) = sdir.entry(slot_id) else { return Err((TaError::UnknownValidator, false)); };
+    if entry.tombstoned { return Err((TaError::ValidatorDisabled, false)); }
+    let Some(cold_slot) = staged_cold.slot_mut(slot_id) else { return Err((TaError::UnknownValidator, false)); };
+    if cold_slot.tombstoned { return Err((TaError::ValidatorDisabled, false)); }
+    if cold_slot.is_dpa_locked() { return Err((TaError::ValidatorLockedDpa, false)); }
+    if cold_slot.is_handover_locked() { return Err((TaError::ValidatorHandoverLocked, false)); }
+    if !entry.registered { return Err((TaError::UnknownValidator, false)); }
+    if !entry.xmss_finalized { return Err((TaError::ValidatorPendingRoot, false)); }
+    if entry.role == Erc8517Role::Builder && !matches!(duty, V25ConsensusDuty::VoluntaryExit { .. }) {
         return Err((TaError::PolicyViolation, false));
     }
     let vslot = vault.slot(slot_id).ok_or((TaError::UnknownValidator, false))?;
@@ -171,7 +162,12 @@ fn stage_pq_v5_item(
         duty,
     )
     .map_err(|e| (e, false))?;
-    check_epoch_lease(&vault.epoch_lease, mapped.epoch).map_err(|e| (e, false))?;
+    if let Some(src) = mapped.source_epoch {
+        check_attestation_epoch_lease(&vault.epoch_lease, src, mapped.epoch)
+            .map_err(|e| (e, false))?;
+    } else {
+        check_epoch_lease(&vault.epoch_lease, mapped.epoch).map_err(|e| (e, false))?;
+    }
 
     let (mode, cur_state) = staged_swm
         .slot(slot_id)
@@ -216,30 +212,14 @@ fn stage_pq_v5_item(
         Some(full)
     } else {
         if upper_path.is_some() {
-            cold_slot.dpa_strikes = cold_slot.dpa_strikes.saturating_add(1);
-            return Err((TaError::InvalidWitness, true));
+            return Err((TaError::InvalidWitness, false));
         }
         None
     };
 
-    staged_swm
-        .set_slot(slot_id, mode, next_state)
-        .ok_or((TaError::StorageError, false))?;
-    staged_burst.commit(
-        vsid,
-        mapped.slot,
-        persisted_hi,
-        lease_min_slot,
-        mapped.is_sequential,
-        now_ms,
-    );
-    Ok(PlannedPqV5::Sign {
-        slot_id,
-        pk,
-        leaf_index,
-        message: mapped.message,
-        auth_path,
-    })
+    staged_swm.set_slot(slot_id, mode, next_state).ok_or((TaError::StorageError, false))?;
+    staged_burst.commit(vsid, mapped.slot, persisted_hi, lease_min_slot, spe, mapped.is_sequential, now_ms);
+    Ok(PlannedPqV5::Sign { slot_id, pk, leaf_index, message: mapped.message, auth_path })
 }
 
 fn emit_pq_signature<S: SecureStorage>(
@@ -358,6 +338,8 @@ pub fn execute_sign_batch_v25<S: SecureStorage>(
     let mut staged_burst = store.burst.clone();
     let mut swm_dirty = false;
     let mut cold_dirty = false;
+    let mut batch_dpa_strikes = 0u8;
+    let mut struck_slots_mask = 0u64;
     let mut plan = Vec::with_capacity(req.items.len());
 
     for item in &req.items {
@@ -365,6 +347,14 @@ pub fn execute_sign_batch_v25<S: SecureStorage>(
             plan.push(PlannedPqV5::Rejected(TaError::UnknownValidator));
             continue;
         };
+        let slot_bit = 1u64.checked_shl(u32::from(slot_id)).unwrap_or(0);
+        let is_b32_slot = vault.slot(slot_id).is_some_and(|vs| vs.log_lifetime == 32);
+        if (struck_slots_mask & slot_bit) != 0
+            || (batch_dpa_strikes >= MAX_DPA_STRIKES_PER_BATCH && is_b32_slot)
+        {
+            plan.push(PlannedPqV5::Rejected(TaError::InvalidWitness));
+            continue;
+        }
         match stage_pq_v5_item(
             vault,
             sdir,
@@ -383,7 +373,11 @@ pub fn execute_sign_batch_v25<S: SecureStorage>(
                 plan.push(p);
             }
             Err((e, strike)) => {
-                cold_dirty |= strike;
+                if strike {
+                    cold_dirty = true;
+                    batch_dpa_strikes = batch_dpa_strikes.saturating_add(1);
+                    struck_slots_mask |= slot_bit;
+                }
                 plan.push(PlannedPqV5::Rejected(e));
             }
         }

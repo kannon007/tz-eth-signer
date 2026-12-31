@@ -57,11 +57,23 @@ fn tzw5_codec_integrity_and_eviction_on_corruption() {
     let cache1 = V25WitnessCache::new(tmp.path()).unwrap();
     let path = cache1.store(file).unwrap();
     assert!(path.exists());
+    // Canonical two-level sharded layout: <pk_hex>/<b0>/<b1>/<subtree:07>.tzw5
+    let rel = path.strip_prefix(tmp.path()).unwrap();
+    assert_eq!(rel.components().count(), 4);
 
     let cache2 = V25WitnessCache::new(tmp.path()).unwrap();
     let loaded = cache2.load_verified_upper_path(&pk, leaf_index).unwrap();
     assert_eq!(loaded.as_slice(), &upper_path);
     assert_eq!(cache2.disk_cold_loads.load(Ordering::Relaxed), 1);
+
+    // Read-only legacy flat fallback works when sharded file is absent.
+    fs::remove_file(&path).unwrap();
+    let legacy_path = cache2.legacy_flat_file_path(&pk.try_to_array().unwrap(), leaf_index);
+    fs::write(&legacy_path, &encoded).unwrap();
+    let cache_leg = V25WitnessCache::new(tmp.path()).unwrap();
+    assert_eq!(cache_leg.load_verified_upper_path(&pk, leaf_index).unwrap().as_slice(), &upper_path);
+    cache_leg.evict(&pk.try_to_array().unwrap(), leaf_index);
+    assert!(!legacy_path.exists());
 
     fs::write(&path, &bad_merkle).unwrap();
     let cache3 = V25WitnessCache::new(tmp.path()).unwrap();
@@ -124,7 +136,7 @@ mod b32_http_e2e {
         let mut cer =
             V25ProductionCeremony::new(slot_id, V5Mode::Orbit, Erc8517Role::Validator, None, seed);
         for s in 0..4u16 {
-            assert!(cer.apply_subchunk(0, s).unwrap().is_none());
+            assert!(cer.apply_subchunk(0, s).unwrap().0.is_none());
         }
         let level10_root = cer.subchunk_frontier[2];
         cer.final_root = Some([0u8; 20]);
@@ -153,10 +165,10 @@ mod b32_http_e2e {
             TestMonotonicClock::new(100_000),
         )
         .unwrap();
-        let (_, init_req) = make_v5_init_request(&admin);
-        eng.handle_init_v25(&init_req).unwrap();
+        let (init_id, init_req) = make_v5_init_request(&admin);
+        let dev_pk = eng.handle_init_v25(&init_req).unwrap().device_attest_pk.unwrap();
 
-        let gen_f = sign_v5_admin(&admin, 1, &AdminActionV25::GenerateValidator(
+        let gen_f = sign_v5_admin(&dev_pk, &init_id, &admin, 1, &AdminActionV25::GenerateValidator(
             GenerateValidatorRequestV25 {
                 slot_id: 0, log_lifetime: 32, mode: V5Mode::Orbit,
                 role: Erc8517Role::Validator, erc8517_account: None,
@@ -185,6 +197,8 @@ mod b32_http_e2e {
         .unwrap();
 
         let prom_f = sign_v5_admin(
+            &dev_pk,
+            &init_id,
             &admin,
             2,
             &AdminActionV25::PromoteProductionCeremony(PromoteProductionCeremonyV25 { slot_id: 0 }),
@@ -193,7 +207,7 @@ mod b32_http_e2e {
         else { panic!("expected ValidatorGenerated") };
         let pk = vinfo.xmss_pk.clone().unwrap();
 
-        let pop_f = sign_v5_admin(&admin, 3, &AdminActionV25::SignEip8483Pop(SignEip8483PopV25 {
+        let pop_f = sign_v5_admin(&dev_pk, &init_id, &admin, 3, &AdminActionV25::SignEip8483Pop(SignEip8483PopV25 {
             slot_id: 0,
             role: Erc8517Role::Validator,
             pq_data: make_v5_pq_data(Erc8517Role::Validator, &pk),
@@ -208,7 +222,7 @@ mod b32_http_e2e {
         let AdminResponseV25::Eip8483PopSigned { signature: pop_sig, .. } =
             eng.handle_admin_v25(&pop_f).unwrap()
         else { panic!("expected Eip8483PopSigned") };
-        let reg_f = sign_v5_admin(&admin, 4, &AdminActionV25::RegisterValidator {
+        let reg_f = sign_v5_admin(&dev_pk, &init_id, &admin, 4, &AdminActionV25::RegisterValidator {
             validator: vinfo,
             proof_of_possession: pop_sig,
         });
@@ -249,9 +263,15 @@ mod b32_http_e2e {
         let sign_url = format!("/api/v1/v25/sign/{}", encode_hex_0x(pk.as_bytes()));
 
         // 1. Valid b=32 signing using .tzw5 local witness cache (leaf 1).
+        let mk_hdr = |slot: &str, body_b: u8| json!({
+            "slot": slot, "proposer_index": "0",
+            "parent_root": encode_hex_0x(&[0x11; 32]),
+            "state_root": encode_hex_0x(&[0x22; 32]),
+            "body_root": encode_hex_0x(&[body_b; 32]),
+        });
         let req1 = serde_json::to_vec(&json!({
             "type": "BLOCK_PROPOSAL", "fork_info": fork_info_json(),
-            "block_slot": "10", "block_root": encode_hex_0x(&[0x55; 32]), "leaf_index": 1
+            "block_header": mk_hdr("10", 0x55), "leaf_index": 1
         })).unwrap();
         let (st, body) = mtls_request_h1(
             addr, Arc::clone(&h1_tls), Method::POST, &sign_url, req1, "application/json",
@@ -287,7 +307,7 @@ mod b32_http_e2e {
 
         let req2 = serde_json::to_vec(&json!({
             "type": "BLOCK_PROPOSAL", "fork_info": fork_info_json(),
-            "block_slot": "11", "block_root": encode_hex_0x(&[0x66; 32]), "leaf_index": 2
+            "block_header": mk_hdr("11", 0x66), "leaf_index": 2
         })).unwrap();
 
         for (label, bad_bytes) in corruptions {
