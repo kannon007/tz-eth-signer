@@ -28,7 +28,7 @@
   - `bin/tz-qemu-harness`（`791,376` B）: SHA-256 `fc7b334c637702d8e1fb1a789d61ecfb9c136574658cb005b60a511fd284ee25`（`HARNESS_FEATURES=""` 默认 BLS-only，双次构建 100% 逐字节一致）
   - `bin/tz-signer-http`（`5,190,032` B）: SHA-256 `593dc6c076fae93e702a8bc1808fb667ebe77208565da5d1162a47cf018e3948`（双次构建 100% 逐字节一致）
   - `bin/tz-admin-cli`（`3,610,720` B）: SHA-256 `3c0306c947854f964a905f73e6f255f221da19e6b56923c710d91191b3f32f57`（双次 `:ro` 隔离构建 `212s` / `188s`，`0` 网络拉取，100% 逐字节一致）
-  - 以上 `0` 命中证明明确限定于 V5 实验符号/字符串模式 `tz-v5|tz_v5|lean_xmss_v25|keccak256_v25|DeviceAttest|device_attest|TZ-EIP8559-TARGET-V5`：完整默认构建日志及全部 4 产物经 `strings` 与 `aarch64-linux-gnu-readelf -aW`（容器与宿主双侧）核查对该模式均为严格 **0 命中**。所有隔离构建均在独立临时目录执行并在采集完整校验和后彻底删除，不触碰任何已有部署环境或持久化 RPMB 状态。
+  - 以上 `0` 命中证明明确限定于 V5 实验符号/字符串模式 `tz-v5|tz_v5|lean_xmss_v25|keccak256_v25|DeviceAttest|device_attest|TZ-EIP8559-TARGET-V5|EIP-8559-TARGET-BIND-V1`：完整默认构建日志及全部 4 产物经 `strings` 与 `aarch64-linux-gnu-readelf -aW`（容器与宿主双侧）核查对该模式均为严格 **0 命中**。所有隔离构建均在独立临时目录执行并在采集完整校验和后彻底删除，不触碰任何已有部署环境或持久化 RPMB 状态。
 
 ---
 
