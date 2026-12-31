@@ -326,4 +326,66 @@ mod unlocked_tests {
         assert!(reopen_corrupt.v5_store().revoked_device_attest_sk.is_none());
         assert_eq!(reopen_corrupt.handle_get_frozen_bundle_v25(), Err(TaError::StorageError));
     }
+
+    #[test]
+    fn p2_4_admin_xmss_leaf_watermark_isolated_without_double_signing() {
+        use ed25519_dalek::Signer;
+        use tz_signer_core::crypto::admin_auth_v25::{
+            compute_admin_signing_digest_v6, verify_admin_signatures_v25,
+        };
+        use tz_signer_core::crypto::xmss_v25;
+        use tz_signer_core::crypto::CryptoError;
+        use tz_signer_wire::admin_auth_v25::{AdminKeyV25, AdminSignatureV25};
+        use tz_signer_wire::NetworkClass;
+
+        let admin = SigningKey::from_bytes(&[0x65; 32]);
+        let seed = [0x39; 32];
+        let (pk_raw, cache) = lean_xmss_v25::generate_from_seed_log_lifetime(&seed, 4).unwrap();
+        let pk = tz_signer_wire::pq_v25::LeanXmssV25PublicKey::from_bytes(pk_raw.to_bytes());
+        let signers = [AdminKeyV25 {
+            ed25519_pk: admin.verifying_key().to_bytes(),
+            xmss: Some(pk.clone()),
+        }];
+        let (dev_pk, init_id, gvr, nonce) = ([0x11; 32], [0x22; 32], [0x4b; 32], 2u64);
+        let raw_action = b"isolated-watermark-check";
+        let digest = compute_admin_signing_digest_v6(
+            &dev_pk, &init_id, &gvr, CHAIN_ID, NetworkClass::Mainnet, nonce, raw_action,
+        );
+        let mut msg = [0u8; 40];
+        msg[..32].copy_from_slice(&digest);
+        msg[32..].copy_from_slice(&nonce.to_be_bytes());
+        // Single XMSS signature ever produced on leaf 2 (zero double-signing on any leaf!).
+        let sig_leaf2 = xmss_v25::sign_from_seed_cache(&seed, &pk, &cache, &msg, 2).unwrap();
+        let sigs = [AdminSignatureV25 {
+            signer_index: 0,
+            ed25519_sig: admin.sign(&digest).to_bytes(),
+            xmss_sig: Some(sig_leaf2),
+        }];
+
+        // Positive control: with watermark Some(1), the EXACT envelope verifies 100% valid!
+        let (n_ok, leaves_ok) = verify_admin_signatures_v25(
+            &signers, 1, &dev_pk, &init_id, &gvr, CHAIN_ID, NetworkClass::Mainnet,
+            1, &[Some(1)], nonce, raw_action, &sigs,
+        ).unwrap();
+        assert_eq!((n_ok, leaves_ok), (2, vec![Some(2)]));
+
+        // Falsifiable watermark isolation: EXACT same valid envelope & message rejected ONLY
+        // because last_xmss_leaves is >= 2 (equal leaf 2 and higher leaf 3).
+        assert_eq!(
+            verify_admin_signatures_v25(
+                &signers, 1, &dev_pk, &init_id, &gvr, CHAIN_ID, NetworkClass::Mainnet,
+                1, &[Some(2)], nonce, raw_action, &sigs,
+            ),
+            Err(CryptoError::UnauthorizedAdmin),
+            "leaf == prev_watermark must fail watermark guard even when XMSS signature is valid"
+        );
+        assert_eq!(
+            verify_admin_signatures_v25(
+                &signers, 1, &dev_pk, &init_id, &gvr, CHAIN_ID, NetworkClass::Mainnet,
+                1, &[Some(3)], nonce, raw_action, &sigs,
+            ),
+            Err(CryptoError::UnauthorizedAdmin),
+            "leaf < prev_watermark must fail watermark guard even when XMSS signature is valid"
+        );
+    }
 }

@@ -6,7 +6,7 @@
 
 ## G1 构建隔离与默认生产零泄露（PASS）
 
-- **工具链与门禁**：Rust `1.96.0` + `RUSTFLAGS="-D warnings"`；可重复验证入口为 `scripts/v5_audit.ps1`、`scripts/v5_gate.ps1`（覆盖 3 档特性 `--workspace --all-targets --locked`）、`formal/check.sh`（SHA-256 锁定 `tla2tools.jar v1.7.4`，实测 `V5SingleBoard` `81` 独立状态、`V5Handover` `402` 独立状态、`4/4` 注入故障 `exit 12`）及 GitHub Actions 5 任务工作流 `.github/workflows/v5-ci.yml`（Windows `pwsh` 直接执行 `v5_audit.ps1` + `v5_gate.ps1`，Linux 执行全量 G1/测试/supervisor/dry-run、自包含便携零密钥零路径扫描与 `linux-formal-tlc`）。
+- **工具链与门禁**：Rust `1.96.0` + `RUSTFLAGS="-D warnings"`；可重复验证入口为 `scripts/v5_audit.ps1`、`scripts/v5_gate.ps1`（覆盖 3 档特性 `--workspace --all-targets --locked`）、`formal/check.sh`（SHA-256 锁定 `tla2tools.jar v1.7.4`，实测 **8/8** TLC 全绿：`V5SingleBoard` `209` 独立状态、`V5Handover` `11,970` 独立状态、`6/6` 注入故障 `exit 12`）及 GitHub Actions 5 任务工作流 `.github/workflows/v5-ci.yml`（Windows `pwsh` 直接执行 `v5_audit.ps1` + `v5_gate.ps1`，Linux 执行全量 G1/测试/supervisor/dry-run、自包含便携零密钥零路径扫描与 `linux-formal-tlc`）。
 - **8 棵依赖树 G1 实证**（`scripts/v5_audit.ps1` 逐树断言，临时日志写入 `$env:TEMP` 不污染工作区）：
   - 默认 workspace crate（`tz-signer-core`、`tz-signer-wire`、`tz-signer-http`、`tz-admin-cli`）：`0` `tz-v5`、`0` `lean_xmss_v25`、`0` `keccak256_v25`、`0` `test-utils`。
   - 默认 `tz-signer-ta`（`TA_FEATURES=""`）：`0` `tz-v5`、`0` `lean_xmss_v25`、`0` `keccak256_v25`、`0` `tokio/serde_json/axum/rayon/test-utils/std`。
@@ -48,8 +48,8 @@
 
 在 QEMU ARMv8 运行真实 OP-TEE OS `4.11.0` S-EL0 TA 调用（`/dev/tee0`、`CFG_RPMB_FS=y`、`CFG_REE_FS=n`、**基于文件模拟 RPMB `RPMB_EMU=1`，见 `optee/Dockerfile:71, 106` — 明确区别于物理硅片 / 物理硬件 eMMC RPMB**）直接由仓内执行隔离 Phase 1a..3e + Board B 预初始化 + Board C 三连重放 + 双向 F4 全量验收（`verify_v5_p0_qemu.sh --isolated-rpmb <isolated-rpmb-file>`，耗时 `550s` / `9m10s`，退出码 `0`，零临时源码副本拷贝、零 TA/core 后门；物理硅片 eMMC RPMB 仍属宿主/QEMU CI 范围之外）：
 
-- **Phase 1a（V5 默认 BLS-only TA `TA_FEATURES=""`，`627,536 B` ELF）**：11/11 `CMD_*_V25` 全部返回 `InvalidFrame`，默认 BLS 签名健康（独立旧 V4 模拟 RPMB 盘 `write_counter = 56`）。
-- **Phase 2a（实验锁定 TA `experimental-suites`）**：11/11 `CMD_*_V25` + 4 个旧 PQ 入口全部返回 `InvalidScheme`，默认 BLS 签名健康。
+- **Phase 1a（V5 默认 BLS-only TA `TA_FEATURES=""`）**：15/15 `CMD_*_V25`（`0x0009..=0x0017`）全部返回 `InvalidFrame`，默认 BLS 签名健康（独立旧 V4 模拟 RPMB 盘 `write_counter = 56`）。
+- **Phase 2a（实验锁定 TA `experimental-suites`）**：15/15 `CMD_*_V25`（`0x0009..=0x0017`）+ 4 个旧 PQ 入口全部返回 `InvalidScheme`，默认 BLS 签名健康。
 - **Phase 3a（F4 双向互斥，dev-unlocked TA 对 Phase 1a 旧 V4 盘 `write_counter = 56 -> 57`）**：立即硬停 `MixedLegacyV4`，所有 init/admin/pubkeys/sign 均返回 `StorageError`；P2-2 致命管理员 XMSS 账本断言 `v5-f4-refuse-v4-disk`：**`4/4`**。
 - **Phase 3b-pre（替代板 Board B 预初始化 `v5-board-b-preinit`，独立空盘 `write_counter = 0 -> 84`）**：在冻结 Board A 前先行完成 Board B 独立管理员集初始化，记录硬件 `device_attest_pk_b`（`0x7729149e...3159`）；账本断言 `2/2`。
 - **Phase 3b（纯净 V5 `B0` Boot 1，独立 Board A V5 盘起始 `write_counter = 0`）**：拒 V4 `CMD_INIT`（`InvalidScheme`）；分步 `BootSeal S1..S5`（`P1 -> P2 -> P3SwmPending -> P4BootSealBPending -> P5Sealed`）2-of-3 混合 PQ 治理（`b=6` 每消息唯一单调管理员 XMSS 叶号、`v25_admin_nonce=13`、`admin_xmss_last_leaves=[17, 18, null]`，叶号重放返回 `UnauthorizedAdmin`；P2-2 致命账本断言 `v5-boot1`：**`39/39`**）；`b=17..31` 返回 `CapacityExceeded`；`ERC-8517` 路径冲突返回 `PolicyViolation`；4 槽并存（Slot 0 `b=6` `Mode::Orbit` + 80 B PoP `pop_leaf=3` + 原生 BLS+PQ 共存 + 拒 `u32::MAX`；Slot 1 `b=4` Builder + 40 B PoP + Builder 职责隔离拒签 `BlockProposal`/`Attestation` 返回 `PolicyViolation` 零烧叶并签发验真 `VoluntaryExit` + `RotatePolicyV25` + **实测 3 次 DPA 锁死 `dpa_strikes==3` / 第 4 次合法请求拒返 `ValidatorLockedDpa` -> M-of-N `ResetDpaLockout` -> 第 5 次合法 XMSS 签发验真 `"live_3strike_dpa_lockout_and_reset_recovery_verified": true`** + `DisableValidator` 墓碑；Slot 2 `b=4` `Mode::Fixed` + `VoluntaryExit`；Slot 3 `b=32` 流式仪式 subchunks `0..2` + 提前 promote 被拒）。
@@ -70,7 +70,7 @@
 ## G6 发布门控与安全卫生
 
 - **G6 保持关闭**：在目标以太坊共识网络冻结分叉表、EIP-8483 合约字节码、`leanXMSS` 参数套件及物理硬件实机/耐久复核前，`tz_v5::production_pq_enabled()` 保持 `false`，默认生产 TA 保持 `TA_FEATURES=""`（纯 BLS）。
-- **代码卫生与零明文凭据**：全部 `229` 个非 vendored `.rs` 文件 `<= 450` 行（最大 `448` 行），`src/` 零 `allow(dead_code)`，全仓零 `#[ignore]`，`crates/tz-admin-cli/src/` 零 `eprint`/`eprintln`，宿主全量测试 Windows `265` 通过 / `0` 失败（Unix/Linux 3 档特性 `268` 通过，含 `#[cfg(unix)]` P2-2 测试及 `v25_rc4_handover_cli.rs` Unix 符号链接/FIFO 守卫），`crates/tz-admin-cli/src/cli.rs` 零明文密钥 CLI 参数（全部替换为 `Zeroizing` `0600` `--*-file`/`--*-stdin`），`crates/tz-admin-cli/src/**` 零 `unwrap_or(1)` 退避，`codec.rs`/`bounded.rs` 全有界防 OOM 反序列化，提交范围 `git diff --check`（含 P2-1 `5/5` 临时仓回归测试，覆盖无 `-BaseRefOverride` 实跑 honoring `GITHUB_BASE_REF`）退出码 `0`，`18` 篇仓库文档 `61` 条站内链接 `0` 断链；仓库自包含的便携式 CI 零密钥/零个人路径扫描器（`.github/workflows/v5-ci.yml`）在全部 `319` 个已跟踪文件上报告 **`0` 未豁免命中**（`4/4` 哈希锚定 ERC-2335 豁免全部校验通过）；外部正则密钥扫描器（`external regex secret scanner`）在 `4d4047d..HEAD` 变更文件中报告 **`0` 命中**，全仓扫描仅对下表 4 处公开 ERC-2335 基线条目产生已知误报并已正式登记豁免。详细逐项报告见 [`audit/v5_validation_report.md`](../audit/v5_validation_report.md) 与 [`audit/v5_gap_report.md`](../audit/v5_gap_report.md)。
+- **代码卫生与零明文凭据**：全部 `256` 个非 vendored `.rs` 文件 `<= 450` 行（最大 `449` 行），`src/` 零 `allow(dead_code)`，全仓零 `#[ignore]`，`crates/tz-admin-cli/src/` 零 `eprint`/`eprintln`，`crates/tz-admin-cli/src/cli.rs` 零明文密钥 CLI 参数（全部替换为 `Zeroizing` `0600` `--*-file`/`--*-stdin`，含 `v25-import-validator --vrf-seed-file`），`crates/tz-admin-cli/src/**` 零 `unwrap_or(1)` 退避，`codec.rs`/`bounded.rs` 全有界防 OOM 反序列化，提交范围 `git diff --check`（含 P2-1 `5/5` 临时仓回归测试）退出码 `0`，`18` 篇仓库文档 `0` 断链；便携式 CI 零密钥/零个人路径扫描器（`.github/workflows/v5-ci.yml`）报告 **`0` 未豁免命中**（`4/4` 哈希锚定 ERC-2335 豁免全部校验通过）；外部正则密钥扫描器在变更文件中报告 **`0` 命中**。详细逐项报告见 [`audit/v5_validation_report.md`](../audit/v5_validation_report.md) 与 [`audit/v5_gap_report.md`](../audit/v5_gap_report.md)。
 
 ### 外部正则密钥扫描器误报正式豁免表（External Regex Secret Scanner False-Positive Waiver Table）
 

@@ -113,21 +113,27 @@ fn predict_auto_leaf(
         V5Mode::Orbit => u32::try_from(slot_info.next_leaf)
             .map_err(|_| json_err(StatusCode::FORBIDDEN, "XMSS leaves exhausted".into())),
         V5Mode::Fixed => {
-            use tz_signer_core::offline_v5::policy::{Duty, ATT, BID, SLOT};
-            let predicted = match tz_signer_core::v25_duty::duty_to_tz_v5(duty) {
-                Duty::Block(slot) => SLOT + slot * 8,
-                Duty::Aggregate(slot) => SLOT + slot * 8 + 1,
-                Duty::Ptc(slot) => SLOT + slot * 8 + 2,
-                Duty::Preference(slot) => SLOT + slot * 8 + 3,
-                Duty::Envelope(slot) => SLOT + slot * 8 + 4,
-                Duty::Vote(_, target_epoch) => ATT + target_epoch,
-                Duty::Bid => BID,
-                Duty::Exit | Duty::PreRegister => slot_info.next_leaf,
-            };
-            u32::try_from(predicted)
-                .map_err(|_| json_err(StatusCode::FORBIDDEN, "XMSS leaf index out of range".into()))
+            let duty_v5 = tz_signer_core::v25_duty::duty_to_tz_v5(duty);
+            predict_fixed_leaf(&duty_v5, slot_info.next_leaf)
+                .ok_or_else(|| json_err(StatusCode::BAD_REQUEST, "XMSS leaf coordinate overflow".into()))
         }
     }
+}
+
+fn predict_fixed_leaf(duty: &tz_signer_core::offline_v5::policy::Duty, next_leaf: u64) -> Option<u32> {
+    use tz_signer_core::offline_v5::policy::{Duty, ATT, BID, SLOT};
+    let slot_base = |slot: u64, off: u64| slot.checked_mul(8)?.checked_add(SLOT)?.checked_add(off);
+    let predicted = match *duty {
+        Duty::Block(slot) => slot_base(slot, 0)?,
+        Duty::Aggregate(slot) => slot_base(slot, 1)?,
+        Duty::Ptc(slot) => slot_base(slot, 2)?,
+        Duty::Preference(slot) => slot_base(slot, 3)?,
+        Duty::Envelope(slot) => slot_base(slot, 4)?,
+        Duty::Vote(_, target_epoch) => ATT.checked_add(target_epoch)?,
+        Duty::Bid => BID,
+        Duty::Exit | Duty::PreRegister => next_leaf,
+    };
+    u32::try_from(predicted).ok()
 }
 
 async fn execute_vrf_reveal(
@@ -384,4 +390,58 @@ pub(crate) async fn handle_eth2_sign_v25(
         }
     }
     ta_err_response(TaError::CursorMismatch)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tz_signer_core::offline_v5::policy::{Duty, ATT, SLOT};
+    use tz_signer_wire::pq_v25::{Erc8517Role, V25ConsensusDuty};
+    use tz_signer_wire::pq_v25_ext::{BootStateV25, ValidatorSlotSummaryV25};
+    use tz_signer_wire::pq_v25_handover::SlotHandoverStateV25;
+    use tz_signer_wire::types::{AttestationData, BeaconBlockHeader, Checkpoint, ForkInfo};
+    use tz_signer_wire::Fork;
+
+    #[test]
+    fn p2_2_fixed_leaf_predictor_checked_overflow_returns_400() {
+        let huge = 1u64 << 61; // slot * 8 overflows u64
+        for d in [
+            Duty::Block(huge), Duty::Aggregate(huge), Duty::Ptc(huge), Duty::Preference(huge),
+            Duty::Envelope(huge), Duty::Vote(0, u64::MAX), Duty::Vote(0, u64::MAX - ATT + 1),
+        ] {
+            assert_eq!(predict_fixed_leaf(&d, 0), None, "must reject overflow for {d:?}");
+        }
+        assert_eq!(predict_fixed_leaf(&Duty::Block(10), 0), Some((SLOT + 80) as u32));
+
+        let pk = [0xAB; 40];
+        let st = StatusResponseV25 {
+            boot_state: BootStateV25::P5Sealed, storage_fault: None, init_id: Some([0x22; 32]),
+            manifest_gen: 1, v25_admin_nonce: 1, admin_xmss_last_leaves: vec![],
+            active_slot_count: 1, active_ceremony: None, telemetry: None,
+            device_attest_pk: Some([0x33; 32]), import_x25519_pk: None, has_import_pq_psk: false,
+            slots: vec![ValidatorSlotSummaryV25 {
+                slot_id: 0, mode: V5Mode::Fixed, role: Erc8517Role::Validator,
+                erc8517_account: None, xmss_pk: Some(LeanXmssV25PublicKey::from_bytes(pk)),
+                vrf_root: None, finalized: true, tombstoned: false, dpa_strikes: 0, next_leaf: 0,
+                handover_state: SlotHandoverStateV25::NativeFresh, expected_source_device_pk: None,
+            }],
+        };
+        let fi = ForkInfo {
+            fork: Fork { previous_version: [0; 4], current_version: [1; 4], epoch: 0 },
+            genesis_validators_root: [0x11; 32],
+        };
+        let blk = V25ConsensusDuty::BlockProposal {
+            header: BeaconBlockHeader { slot: huge, proposer_index: 0, parent_root: [0; 32], state_root: [0; 32], body_root: [0; 32] },
+            fork_info: fi.clone(),
+        };
+        let att = V25ConsensusDuty::Attestation {
+            attestation: AttestationData {
+                slot: 0, index: 0, beacon_block_root: [0; 32],
+                source: Checkpoint { epoch: 0, root: [0; 32] }, target: Checkpoint { epoch: u64::MAX, root: [0; 32] },
+            },
+            fork_info: fi,
+        };
+        assert_eq!(predict_auto_leaf(&st, &pk, &blk).unwrap_err().status(), StatusCode::BAD_REQUEST);
+        assert_eq!(predict_auto_leaf(&st, &pk, &att).unwrap_err().status(), StatusCode::BAD_REQUEST);
+    }
 }

@@ -78,12 +78,14 @@ Measured on live QEMU ARMv8 OP-TEE `4.11.0` (`12 MiB` S-EL0 TA heap, `256 KiB` S
 
 ## 4. Live Isolated QEMU ARMv8 OP-TEE Verification (`verify_v5_p0_qemu.sh`, Phase 1a..3e + Board B Pre-Init + Board C `v2`-Only & 3-Shot Replay + Bidirectional F4, `550s` / `9m10s`)
 
+> [!NOTE]
+> **`v0.6.0-dev` (M1 + M2) Addendum**: Sections 1–4 below preserve the `v0.5.0-rc.4` (`532690e`) baseline report. The active `v0.6.0-dev` M1 (`5246ae8`) + M2 (`feat/v0.6-m2-eip8483-lip46-vrf-cl` PR #17) codebase supersedes it with `V5_DATA_VERSION = 8`, `V25_CEREMONY_VERSION = 7`, **15** `CMD_*_V25` commands (`0x0009..=0x0017`), `TZ-SIGNER-ADMIN-V6`, 12/29 `EIP-8483` dual domains + `leanVRF` + Lido `LIP-46`, Izar 6 consensus duties (`compute_signing_root || [0u8; 8]`), native `ethereum/EIPs#13059` (`attest_schema_version = "1"`, `optee-rpmb-v5`) unified single/multi-slot freeze + F3 `0`-write `CMD_GET_FROZEN_BUNDLE_V25` re-export, **8/8** TLC formal checks (`V5SingleBoard` `209` states + `V5Handover` `11,970` states + 6 planted faults), `256` non-vendored `.rs` files (`max = 449` lines), and live QEMU ARMv8 OP-TEE `4.11.0` Phase `1a..3g` acceptance (including strict Phase `3f` `delta == 0` re-export assertions, `verify_eip8559_ext.py` + pinned `leafcheck 0.6.0`, and Phase `3g` M2 live interop).
+
 ### Phase 1a — V5 Default BLS-Only TA (`TA_FEATURES=""`)
-- **Deterministic TA ELF**: `627,536 B`, `ta_shdr_digest` `61a44b0d28893e653afc920ba8e4a936bc686796c0b3f1a02e2536a975f244ea`, `ta_elf_sha256` `eebba0ce380a8108d1b26ae05bbd3f962c5ec3da273332b0813ceb3c02807b85`
-- **Result**: All `11 / 11` `CMD_*_V25` (`0x0009..=0x0013`) returned `InvalidFrame`; default BLS-only signing healthy (`write_counter=56`).
+- **Result**: All `15 / 15` `CMD_*_V25` (`0x0009..=0x0017`) returned `InvalidFrame`; default BLS-only signing healthy (`write_counter=56`).
 
 ### Phase 2a — Experimental Locked TA (`TA_FEATURES="experimental-suites"`, `production_pq_enabled() == false`)
-- **Result**: All `11 / 11` `CMD_*_V25` + `4` legacy PQ entrypoints returned `InvalidScheme`; default BLS-only signing healthy.
+- **Result**: All `15 / 15` `CMD_*_V25` (`0x0009..=0x0017`) + `4` legacy PQ entrypoints returned `InvalidScheme`; default BLS-only signing healthy.
 
 ### Phase 3a — Forward F4 Mutual Exclusion (`dev-unlocked` TA vs Phase 1a V4 RPMB)
 - **Result**: Against Phase 1a legacy V4 RPMB disk (`write_counter = 56 -> 57` on F4 probe), V5 triggered F4 hard stop (`MixedLegacyV4`); all init, admin, pubkeys, and sign commands refused with `StorageError`; P2-2 fatal admin-XMSS ledger assertion `v5-f4-refuse-v4-disk`: **`4/4`**.

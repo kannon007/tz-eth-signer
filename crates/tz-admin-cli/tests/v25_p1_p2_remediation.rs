@@ -372,3 +372,73 @@ fn p2_1_all_slots_precheck_zero_smc_on_last_slot_mismatch_and_p2_2_reexport_reco
     ]).unwrap();
     assert_eq!(resumed["imported_count"], 2);
 }
+
+#[test]
+fn p2_5_mid_persist_second_dir_failure_partial_commit_and_ta_recovery() {
+    use tz_admin_cli::v25_admin_journal::{
+        reserve_v25_admin_leaves_with_writer, ConfirmLeafJumps, PendingSignerLeaf,
+        V25XmssJournalFile,
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dir0 = tmp.path().join("a_admin0");
+    let dir1 = tmp.path().join("b_admin1");
+    fs::create_dir_all(&dir0).unwrap();
+    fs::create_dir_all(&dir1).unwrap();
+    let gvr = [0x4bu8; 32];
+    let msg1 = [0x11u8; 40];
+    let pk0 = hex::encode([0xA0u8; 40]);
+    let pk1 = hex::encode([0xB1u8; 40]);
+
+    fn make_reqs<'a>(
+        dir0: &Path, dir1: &Path, pk0: &str, pk1: &str,
+        ta0: Option<u32>, ta1: Option<u32>, msg: &'a [u8; 40],
+    ) -> [PendingSignerLeaf<'a>; 2] {
+        [
+            PendingSignerLeaf {
+                signer_index: 0, key_dir: dir0.to_path_buf(), xmss_pk_hex: pk0.to_owned(),
+                log_lifetime: 6, ta_last_leaf: ta0, message: msg,
+            },
+            PendingSignerLeaf {
+                signer_index: 1, key_dir: dir1.to_path_buf(), xmss_pk_hex: pk1.to_owned(),
+                log_lifetime: 6, ta_last_leaf: ta1, message: msg,
+            },
+        ]
+    }
+
+    // Fail persistence on the 2nd directory after the 1st directory has already been atomically written.
+    let mut writes = 0usize;
+    let err = reserve_v25_admin_leaves_with_writer(
+        &make_reqs(&dir0, &dir1, &pk0, &pk1, None, None, &msg1), &gvr, 1, &ConfirmLeafJumps::default(),
+        |path, bytes| {
+            writes += 1;
+            if writes == 2 {
+                return Err("simulated EIO on 2nd journal dir".into());
+            }
+            write_private_file_atomic(path, bytes)
+        },
+    ).unwrap_err();
+    assert!(err.contains("simulated EIO"), "unexpected err: {err}");
+
+    // Partial fail-safe state: dir0 conservatively burned leaf 0 (zero signatures emitted!),
+    // while dir1 was never written on disk.
+    let j0: V25XmssJournalFile = serde_json::from_str(&fs::read_to_string(v25_journal_path(&dir0)).unwrap()).unwrap();
+    assert_eq!(j0.entries[&pk0].last_used_leaf, Some(0));
+    assert!(!v25_journal_path(&dir1).exists());
+
+    // Recovery 1 (I/O restored, TA still reports ta_last_leaf = None for both):
+    // signer 0 takes fresh leaf 1 (never reuses burned leaf 0), signer 1 takes leaf 0!
+    let msg2 = [0x22u8; 40];
+    let res1 = reserve_v25_admin_leaves_with_writer(
+        &make_reqs(&dir0, &dir1, &pk0, &pk1, None, None, &msg2), &gvr, 1, &ConfirmLeafJumps::default(), write_private_file_atomic,
+    ).unwrap();
+    assert_eq!((res1[&0], res1[&1]), (1, 0));
+
+    // Recovery 2 (live TA reports ta_last_leaf = Some(3) for both within MAX_AUTO_SYNC_GAP):
+    // both signers reconcile cleanly via ta_next = 4 with zero leaf reuse!
+    let msg3 = [0x33u8; 40];
+    let res2 = reserve_v25_admin_leaves_with_writer(
+        &make_reqs(&dir0, &dir1, &pk0, &pk1, Some(3), Some(3), &msg3), &gvr, 1, &ConfirmLeafJumps::default(), write_private_file_atomic,
+    ).unwrap();
+    assert_eq!((res2[&0], res2[&1]), (4, 4));
+}

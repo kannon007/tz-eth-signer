@@ -90,7 +90,7 @@ impl ConfirmLeafJumps {
 }
 
 /// Per-signer pre-reservation descriptor validated atomically across all PQ signers.
-pub(crate) struct PendingSignerLeaf<'a> {
+pub struct PendingSignerLeaf<'a> {
     pub signer_index: u8,
     pub key_dir: PathBuf,
     pub xmss_pk_hex: String,
@@ -205,15 +205,35 @@ fn load_v25_journal(journal_path: &Path) -> Result<V25XmssJournalFile, String> {
     }
 }
 
-/// Atomically locks all distinct PQ signer key directories in fixed sorted path order,
-/// pre-checks EVERY signer's journal invariants, leaf-jump gap, and per-signer confirmation
-/// BEFORE mutating any `.xmss-journal.json` on disk, and only commits journals once ALL signers pass.
+/// Locks all distinct PQ signer key directories in fixed sorted path order, runs atomic
+/// all-or-nothing pre-checks across EVERY signer BEFORE mutating any `.xmss-journal.json` on disk,
+/// and then performs fail-safe per-directory atomic file persistence before any signature is produced.
+///
+/// Cross-directory persistence is fail-safe rather than multi-directory ACID: if persisting a later
+/// directory fails after an earlier directory committed, zero signatures are returned and the earlier
+/// directory conservatively advances by at most 1 unused leaf while live TA `ta_next` reconciles
+/// cleanly on retry without ever reusing an XMSS leaf.
 pub(crate) fn reserve_v25_admin_leaves_atomic(
     requests: &[PendingSignerLeaf<'_>],
     gvr: &Root,
     chain_id: u64,
     confirms: &ConfirmLeafJumps,
 ) -> Result<BTreeMap<u8, u32>, String> {
+    reserve_v25_admin_leaves_with_writer(requests, gvr, chain_id, confirms, write_private_file_atomic)
+}
+
+/// Core implementation of [`reserve_v25_admin_leaves_atomic`] with injectable per-directory writer
+/// for deterministic mid-commit I/O failure testing.
+pub fn reserve_v25_admin_leaves_with_writer<F>(
+    requests: &[PendingSignerLeaf<'_>],
+    gvr: &Root,
+    chain_id: u64,
+    confirms: &ConfirmLeafJumps,
+    mut write_journal: F,
+) -> Result<BTreeMap<u8, u32>, String>
+where
+    F: FnMut(&Path, &[u8]) -> Result<(), String>,
+{
     if requests.is_empty() {
         return Ok(BTreeMap::new());
     }
@@ -328,11 +348,12 @@ pub(crate) fn reserve_v25_admin_leaves_atomic(
         }
     }
 
-    // 3. All signers passed pre-check -> commit all modified journals atomically.
+    // 3. All signers passed atomic pre-check -> persist each distinct directory fail-safely
+    // (atomic temp-file + fsync + rename per directory; zero signatures emitted if any write fails).
     for (dir, journal) in &journals {
         let serialized = serde_json::to_string_pretty(journal)
             .map_err(|e| format!("serialize journal: {e}"))?;
-        write_private_file_atomic(&v25_journal_path(dir), serialized.as_bytes())?;
+        write_journal(&v25_journal_path(dir), serialized.as_bytes())?;
     }
     for (pk_hex, remaining, max_leaves, leaf) in warnings {
         let _ = writeln!(

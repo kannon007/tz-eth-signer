@@ -374,6 +374,7 @@ async fn remote_api_all_6_izar_duties_vrf_role_matrix_accept_and_b32_auto_witnes
     let (st_vrf, _, vrf_body) = http_req(addr, "POST", &val_path, "application/json", Some(&vrf_req.to_string())).await;
     assert_eq!(st_vrf, 200, "VRF failed: {vrf_body}");
     let vj: Value = serde_json::from_str(&vrf_body).unwrap();
+    assert!(vj.get("signature").is_none(), "VRF JSON response must not duplicate proof into signature");
     let proof: [u8; 1320] = hex::decode(vj["proof"].as_str().unwrap().trim_start_matches("0x")).unwrap().try_into().unwrap();
     let out: [u8; 40] = hex::decode(vj["output"].as_str().unwrap().trim_start_matches("0x")).unwrap().try_into().unwrap();
     assert_eq!(lean_vrf::vrf_verify(&val_vrf_root, 5, &proof), Some(out));

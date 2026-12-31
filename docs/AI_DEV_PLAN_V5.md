@@ -1,6 +1,6 @@
 # Clean-Slate V5 执行与验收里程碑记录
 
-本文件追踪 Clean-Slate V5（基线 `4d4047d` 之上 Commits 1–10、`v0.5.0-rc.2` Round 1–7 加固提交 `fad1791`、`v0.5.0-rc.3` 目标板硬件绑定交接 PR #13 `d8a8967` 及 `v0.5.0-rc.4` Schema v2 / `--target-status-file` / TLA+ 形式化 CI 提交）的实现与 G1–G6 验收状态。
+本文件追踪 Clean-Slate V5（基线 `4d4047d` 之上 Commits 1–10、`v0.5.0-rc.2`..`v0.5.0-rc.4` 以及 `v0.6.0-dev` M1+M2 里程碑）的实现与 G1–G6 验收状态。
 
 ## 1. Commits 1–10 交付清单
 
@@ -23,9 +23,11 @@
   - **Wave 1 (`d849c9f`)**：在 `tz-v5` 新增 `HANDOVER_TARGET_TRANSFER_ID_DOMAIN = b"TZ-EIP8559-TARGET-V5"` 与 `compute_target_bound_transfer_id(target_device_pk, target_nonce)`（`#[cfg(feature = "experimental-suites")]`，默认构建零泄露），在 `tz-signer-wire` 升级导出/导入线协议（导出携带 `target_device_pk` + `target_nonce`，导入刻意仅带 `target_nonce` 省略 `target_device_pk`），在 `tz-signer-core` 执行 TA 内 RFC 8032 规范 `y < p` + 非小阶 `validate_ed25519_pk`、非自绑定与 `local_device_pk` 目标绑定校验（`32 B` SHA-256 摘要（`TZ-EIP8559-HANDOVER-V5`，`attest_schema_version = 2`）+ `64 B` Ed25519 签名 + `48 B` `AnchorV5` 墓碑，`V5_DATA_VERSION = 6`、`TaError 0..=23` 保持不变），并新增 `v5_target_board_binding.rs` 单元/核心测试。
   - **Wave 2 (`ba3b1f4`)**：在 `tz-admin-cli` 以 `--target-device-pk` + 可选 `--target-nonce` 替换 `v25-export-eip8559 --transfer-id`，落地发送 SMC 前置校验与 EIP-8559 Draft v6 JSON `tz_handover` `target_device_pk`/`target_nonce` 字段，更新 Hoodi `frozen_handover_v6.json` 及独立 Python 3 验真脚本（`leafcheck.py` 4 组 `0/0/0/1`），新增 `v25_target_board_binding_cli.rs`。
   - **Wave 3A (`7473ba89`) & PR #13 (`d8a8967`)**：版本升至 `0.5.0-rc.3`（`lean_xmss_v25`/`keccak256_v25` 维持 `0.1.0`），在 `optee/qemu-harness` 与 `verify_v5_p0_qemu.sh` 落地 Board B 预初始化（`v5-board-b-preinit`）、第三块 Board C 三连硬件重放拒收（`v5-board-c-replay`）与无擦除续跑 Board B（`resume_phase_rpmb`）验收，实测 QEMU ARMv8 OP-TEE `4.11.0` 全流程通过。
-- [x] **`v0.5.0-rc.4` Schema v2、`--target-status-file` 守卫与 TLA+/TLC 形式化 CI（Wave 1 `532690e` + Wave 2 验收与文档同步）**：
-  - **Wave 1 (`532690e`)**：升版 `HANDOVER_ATTEST_SCHEMA_VERSION = 2`（`crates/tz-v5/src/handover.rs`），在 `tz-admin-cli` 严格拒收 `v1`/非 `v2` 并新增 `--target-status-file <path>` 预检门控（常规非符号链接文件 `<= 256 KiB`、`O_NOFOLLOW|O_NONBLOCK`、`boot_state == "P5Sealed"`、必选 `storage_fault == null`、规范 Ed25519 公钥、可选 `init_id`［省略或 `null` 允许，非 `null` 时须为合法非全零 32 字节 hex］、双通道校验，本地预检零 SMC/零管理叶消耗、自绑定保护仅 1 次只读 `CMD_STATUS_V25` 后即中止且零导出 SMC/零管理叶/零写入），新增 [`formal/`](../formal/README.md) TLA+/TLC 模型（`V5SingleBoard.tla`、`V5Handover.tla`、4 组注入故障 `formal/faults/`、SHA-256 锁定 `formal/check.sh`）及 `linux-formal-tlc` CI 任务（5/5 CI），在 QEMU `v25_accept_v5_board_c.rs` 新增 `assert_frozen_attestation_v2_only`，并将各 crate 版本升至 `0.5.0-rc.4`（`lean_xmss_v25`/`keccak256_v25` 维持 `0.1.0`）。
-  - **Wave 2（隔离 QEMU、双次 `:ro` 4 产物构建与 5/5 CI）**：实测 `formal/check.sh` 6/6 通过（`V5SingleBoard` `81` 独立状态 / `183` 生成状态、`V5Handover` `402` 独立状态 / `1,508` 生成状态、`4/4` 注入故障 `exit 12`）；实测 QEMU ARMv8 OP-TEE `4.11.0` 全阶段通过（`550s` / `9m10s`，`exit 0`，`"schema_v2_attestation_verified_and_v1_rejected": true`，三板 `AdminSigLedger` `107/107`，4 块隔离模拟 RPMB 盘）；双次 `:ro` 隔离 4 产物构建 100% 逐字节确定性复现（`212s` / `188s`，`diff_bytes_outside_sig=0`，`TOTAL_LEAKAGE_HITS=0`，`REQUIRE_PROD_TA_SIGN_KEY=1` 3 负例 `exit 2`）；`229` 个非 vendored `.rs` 文件（最大 `448` 行）、`319` 个已跟踪文件、`18` 篇文档（`61` 链接、`0` 断链）、Windows `265` / Unix `268` 项测试全绿。
+- [x] **`v0.5.0-rc.4` Schema v2、`--target-status-file` 守卫与 TLA+/TLC 形式化 CI（Wave 1 `532690e` + Wave 2）**：历史基线版本（随后已由下方 `v0.6.0-dev` M1+M2 全面升级并合入/推进）。
+- [x] **`v0.6.0-dev` M1（`5246ae8`）+ M2（`feat/v0.6-m2-eip8483-lip46-vrf-cl` PR #17）**：
+  - **存储与命令面升级**：`V5_DATA_VERSION = 8`、`V25_CEREMONY_VERSION = 7`，扩展至全部 **15** 条 `CMD_*_V25`（`0x0009..=0x0017`，新增 `CMD_GET_FROZEN_BUNDLE_V25`、`CMD_EXPORT_LEVEL10_ROOTS_V25`、`CMD_REVEAL_VRF_V25`、`CMD_EXPORT_VRF_LEVEL10_ROOTS_V25`）；硬件绑定治理域 `TZ-SIGNER-ADMIN-V6` + 退役管理员 XMSS 水位；离线 `.tzr5` / `.tzw5` / `.tzvr5` 见证流水线（`v25-finalize-tree` + `v25-build-witness`，共 `16` 条 `v25-*` 子命令）。
+  - **M2 三大模块落地**：(1) 12/29 `EIP-8483` 双域（`VALIDATOR_POP_DOMAIN`/`BUILDER_POP_DOMAIN`）+ `leanVRF`（`eth-xmss-vrf v0.7.0` `40 B` `vrf_root` + `1,320 B` `VRFProof`）+ SLIP-0010 `ERC-8517` + Lido `LIP-46`（31/31 `calls.json` + 9/9 `files.json` + `leafcheck 0.6.0`）；(2) `consensus-specs v1.7.5` (Izar) 全部 6 大共识职责 + `VoluntaryExit`（`40 B = compute_signing_root || [0;8]`，废除 `TZ-V25-DUTY-V1`）+ 严格 Validator/Builder 权限矩阵 + 标准 Remote Signing API（`GET /api/v1/eth2/publicKeys?scheme=bls|leanxmss`、`POST /api/v1/eth2/sign/{identifier}` + `PQ_VRF_PROOF` + `b=32` 自动解析，3 独立上游参考实现逐字节验真）；(3) 原生 `ethereum/EIPs#13059`（`attest_schema_version = "1"`、`profile = "optee-rpmb-v5"`、`EIP-8559-TARGET-BIND-V1` 91 B / `EIP-8559-HANDOVER-V1`，单/多槽统一冻结 + `F3` 零写重导，`verify_eip8559_ext.py` 19 向量 + `leafcheck 0.6.0` 双重验真）。
+  - **形式化、卫生与实测**：`formal/check.sh` 升级为 **8/8** TLC 全绿（`V5SingleBoard` `209` 状态、`V5Handover` `11,970` 状态、6 组植入故障反例 `exit 12`）；全仓 `256` 个非 vendored `.rs` 文件均 `<= 450` 行（最大 `449` 行）；Live QEMU ARMv8 OP-TEE `4.11.0` Phase `1a..3g` + 双向 F4 全绿（含 Phase `3f` 挂载后/首重导前/每次重导 `delta == 0` 硬断言与 Phase `3g` M2 互操作）。
 
 ## 2. G1–G6 门禁状态
 
@@ -34,8 +36,8 @@
 | **G1 构建隔离** | **PASS** | `scripts/v5_audit.ps1` 校验全部 8 棵依赖树；双次独立 `:ro` 无外部 `leanVM` 默认生产 4 产物 AArch64 交叉编译逐字节一致（`TA_FEATURES=""`，`212s` / `188s`，`0` 网络拉取，TA `ta_shdr_digest` `61a44b0d28893e653afc920ba8e4a936bc686796c0b3f1a02e2536a975f244ea`，TA stripped ELF `627,536 B` `eebba0ce380a8108d1b26ae05bbd3f962c5ec3da273332b0813ceb3c02807b85`，`ta_nosig_sha256` `74bfc22063305c2cee5bbf4c5dd3bad46be7ae2288eabe2da188dfcb2ff24926`，`tz-qemu-harness` `791,376 B` `fc7b334c637702d8e1fb1a789d61ecfb9c136574658cb005b60a511fd284ee25`，`tz-signer-http` `5,190,032 B` `593dc6c076fae93e702a8bc1808fb667ebe77208565da5d1162a47cf018e3948`，`tz-admin-cli` `3,610,720 B` `3c0306c947854f964a905f73e6f255f221da19e6b56923c710d91191b3f32f57`）；默认产品/TA/harness 对 V5 实验符号正则 `tz-v5\|tz_v5\|lean_xmss_v25\|keccak256_v25\|DeviceAttest\|device_attest\|TZ-EIP8559-TARGET-V5` 零依赖、零构建日志命中、零 `strings`/`readelf -aW` 命中；`REQUIRE_PROD_TA_SIGN_KEY=1` 3 类负例均 `exit 2`。 |
 | **G2 密码互验与遥测** | **PASS** | `bindings-v0.26.0` 5 组向量 SHA-256 锁定校验；QEMU ARMv8 OP-TEE `4.11.0`（文件模拟 RPMB `RPMB_EMU=1`）S-EL0 实测 `resident_heap=11,160 B`、`peak_heap=101,017 B`、`peak_stack=45,024 B`（`< 64 KiB` 目标，`20,512 B` 余量）、`rpmb_delta=19 frames`。 |
 | **G3 职责与治理** | **PASS** | 48 槽 `Fixed`/`Orbit`、BLS+PQ 共存共享水位、Builder 职责隔离、`ERC-8517`、`EIP-8483`、2-of-3 混合 PQ 治理（三板互不相交独立管理员密钥与 P2-2 致命跨阶段管理员 XMSS 账本断言 `4/2/39/71/73/83/107/107`）、P2-3 双层 mTLS、QEMU Phase 3b 3-strike DPA 锁死/重置恢复全量通过。 |
-| **G4 存储与断电** | **PASS** | 在 QEMU ARMv8 OP-TEE `4.11.0` 文件模拟 RPMB（`RPMB_EMU=1`，`optee/Dockerfile:71, 106`，区别于物理硬件 eMMC RPMB）实证双向 F4 互斥（Phase 3a/1b/2b）、分步 `BootSeal S1..S5`、`V5_DATA_VERSION = 6`、四块独立隔离盘冷重启与无擦除续跑（Phase 3a 旧 V4 盘 `56 -> 57`；Board A V5 盘 `0 -> 517 -> 738 -> 739`；Board C V5 盘 `0 -> 145`；Board B 替代 V5 盘 `0 -> 84 -> 275 -> 316`）与 `b=32` 流式续跑；`formal/V5SingleBoard.tla` 穷举 `81` 独立状态验证全部 5 项安全不变量。 |
-| **G5 交接与撤权** | **PASS** | QEMU Phase 3b-pre/3c/3d/3d-c/3e 现场验通 Board B 预初始化 -> Board A 单活槽目标绑定 `--freeze-for-handover --target-device-pk <pk_B>` 永久 `F3(RevokedTombstone)` -> Board C `v2`-only 验签（`"schema_v2_attestation_verified_and_v1_rejected": true`）与三连硬件重放拒收（`PolicyViolation`/`PolicyViolation`/`InvalidSignature`，`manifest_gen 2 -> 2`）-> 无擦除续跑 Board B `UnlockedByTombstone` & `UnlockedByEmergencySkip` 跨冷重启；`formal/V5Handover.tla` 穷举 `402` 独立状态 + 4 组注入故障反例 `exit 12`；`test-vectors/eip8559/` 3 组向量经独立 Python 3 验真脚本与 `leafcheck.py` 交叉校验；`b=32` 尾部及 `u32::MAX` 路径按无后门边界在同源零 Mock 套件实证。 |
+| **G4 存储与断电** | **PASS** | 在 QEMU ARMv8 OP-TEE `4.11.0` 文件模拟 RPMB（`RPMB_EMU=1`，`optee/Dockerfile:71, 106`，区别于物理硬件 eMMC RPMB）实证双向 F4 互斥（Phase 3a/1b/2b）、分步 `BootSeal S1..S5`、`V5_DATA_VERSION = 8`、`V25_CEREMONY_VERSION = 7`、多块独立隔离盘冷重启、F3 零写重导与无擦除续跑；`formal/V5SingleBoard.tla` 穷举 `209` 独立状态验证全部安全不变量。 |
+| **G5 交接与撤权** | **PASS** | QEMU Phase 3b-pre..3g 现场验通单/多槽统一整板冻结 -> 冷重启 `F3` 零写 `CMD_GET_FROZEN_BUNDLE_V25` 重导（`delta == 0`）-> `verify_eip8559_ext.py`（严格 3 pin）+ `leafcheck 0.6.0` 双重验真 -> Board C 四连硬件重放拒收 -> 无擦除续跑 Board B `UnlockedByTombstone` & `UnlockedByEmergencySkip` 跨冷重启 -> Phase 3g 12/29 `EIP-8483` + `LIP-46` + Izar 6 共识职责 + `CMD_REVEAL_VRF_V25`；`formal/V5Handover.tla` 穷举 `11,970` 独立状态 + 6 组注入故障反例 `exit 12`（8/8 TLC）。 |
 | **G6 生产启用** | **CLOSED** | `tz_v5::production_pq_enabled() == false`，默认 `TA_FEATURES=""`，保持纯 BLS 生产发布直至目标网络规范冻结与硬件耐久复核完成。 |
 
 ## 3. 可重复验证入口
@@ -49,7 +51,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/v5_gate.ps1
 ```
 
 ```bash
-# 3. Formal TLA+ / TLC 验证（2 正向模型 + 4 注入故障反例）
+# 3. Formal TLA+ / TLC 验证（2 正向模型 + 6 注入故障反例 = 8/8）
 TLA2TOOLS_CACHE_DIR=~/.cache/tz-v5-formal bash ./formal/check.sh
 
 # 4. Ceremony supervisor 壳层测试 (11/11)

@@ -208,18 +208,15 @@ pub struct V25VrfRevealResponseDto {
     pub slot: String,
     pub output: String,
     pub proof: String,
-    pub signature: String,
 }
 
 impl From<RevealVrfResponseV25> for V25VrfRevealResponseDto {
     fn from(r: RevealVrfResponseV25) -> Self {
-        let proof_hex = encode_hex_0x(r.proof.as_bytes());
         Self {
             slot_id: r.slot_id,
             slot: r.slot.to_string(),
             output: encode_hex_0x(&r.output),
-            proof: proof_hex.clone(),
-            signature: proof_hex,
+            proof: encode_hex_0x(r.proof.as_bytes()),
         }
     }
 }

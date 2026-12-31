@@ -4,7 +4,7 @@
 //! - `>= 3` active slots (Orbit Validator, Orbit Builder, Fixed Validator) frozen atomically
 //! - Phase A crash before Phase B (`V5_OBJ_ANCHOR` write failure): stays `P5Sealed`,
 //!   `CMD_GET_FROZEN_BUNDLE_V25` refused (`PolicyViolation`)
-//! - Successful `Eip8559FreezeBoard` (`attest_schema_version = 3`) -> permanent `F3(RevokedTombstone)`
+//! - Successful `Eip8559FreezeBoard` (`attest_schema_version = 1`, `#13059`) -> permanent `F3(RevokedTombstone)`
 //! - Cold reboot in `F3`: `vault`/`sdir` dropped (zero validator seeds in RAM),
 //!   `CMD_GET_FROZEN_BUNDLE_V25` returns byte-for-byte identical bundle with **0 RPMB writes**
 //! - Board C 3-shot multi-slot replay + cross-board admin replay all rejected (0 RPMB writes)
@@ -186,13 +186,51 @@ fn multislot_atomic_freeze_phase_a_crash_f3_reexport_board_c_replay_and_board_b_
             && eng_phb_w.v5_store().revoked_device_attest_sk.is_none(),
         "Phase B write failure must scrub all RAM secrets"
     );
-    let reopen_phb_w = SignerEngine::open(
+    let mut reopen_phb_w = SignerEngine::open(
         eng_phb_w.storage().clone(), DeterministicTestRng::new([0x16; 32]), TestMonotonicClock::new(0),
     ).unwrap();
     let st_phb_w = reopen_phb_w.handle_status_v25().unwrap();
     assert_eq!(st_phb_w.boot_state, BootStateV25::P5Sealed);
     assert_eq!(st_phb_w.v25_admin_nonce, nonce_a + 1, "admin nonce must have been committed before Phase B");
+    let w_phb_w = reopen_phb_w.storage().raw_write_counter;
     assert_eq!(reopen_phb_w.handle_get_frozen_bundle_v25(), Err(TaError::PolicyViolation));
+    assert_eq!(reopen_phb_w.storage().raw_write_counter, w_phb_w, "refused re-export must perform 0 RPMB writes");
+    // P2-4b: issuing a real CMD_EIP8559_IMPORT_V25 on reopened P5Sealed board (using unsigned/unrevoked
+    // receipt from aborted Phase B) must also be rejected with 0 RPMB writes!
+    let dummy_import_req = Eip8559ImportRequestV25 {
+        format_version: 6,
+        slot_id: 0,
+        genesis_validators_root: GVR,
+        xmss_pk: seeds[0].3.clone(),
+        closed_intervals: vec![tz_signer_wire::pq_v25_ext::Eip8559IntervalV25 { first: 0, last: 0 }],
+        highest_block_slot: None,
+        highest_source_epoch: None,
+        highest_target_epoch: None,
+        source_revocation_receipt: Some([0u8; 48]),
+        transfer_id: [0u8; 32],
+        frozen: true,
+        source_init_id: Some(ctx_a.1),
+        source_anchor_gen: Some(0),
+        source_manifest_hash: Some([0u8; 32]),
+        source_device_pk: Some(ctx_a.0),
+        handover_attestation_sig: Some([0u8; 64]),
+        require_verified_tombstone: true,
+        target_nonce: Some(target_nonce),
+        signed_blocks: Vec::new(),
+        signed_attestations: Vec::new(),
+    };
+    let dummy_import_frame = make_v5_admin_frame(
+        ctx_a, &admin, nonce_a + 2, &AdminActionV25::Eip8559Import(dummy_import_req),
+    );
+    assert!(
+        reopen_phb_w.handle_eip8559_import_v25(&dummy_import_frame).is_err(),
+        "real CMD_EIP8559_IMPORT_V25 on reopened P5Sealed board with unverified receipt must fail"
+    );
+    assert_eq!(
+        reopen_phb_w.storage().raw_write_counter,
+        w_phb_w,
+        "rejected CMD_EIP8559_IMPORT_V25 must perform 0 RPMB writes"
+    );
 
     // Fault 3 (P1-5 + P1-1): 2nd REVOKED AnchorV5 READBACK failure AFTER Phase B writes REVOKED
     // Anchor! Must return StorageError (no sig returned), scrub RAM immediately, and cold reopen

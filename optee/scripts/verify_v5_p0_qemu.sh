@@ -21,6 +21,7 @@ LEANVM_DIR="${LEANVM_DIR:-}"
 WORK_ROOT="${WORK_ROOT:-${TMPDIR:-/tmp}/tz-v5-accept}"
 HARNESS_GUEST="/mnt/host/bin/tz-qemu-harness"
 STATE_GUEST="/mnt/host/v5-p0-accept-state.json"
+LEAFCHECK_PINNED_SHA256="f26c7e63d77a3cc040c36c5eb7c4de06c74d5c6395f9027757102ebd31da3a61"
 
 DRY_RUN=0
 ISOLATED_RPMB=""
@@ -70,6 +71,11 @@ parse_args() {
 }
 
 check_guardrails() {
+  local head_sha tree_sha
+  head_sha="$(git -C "${REPO_ROOT}" rev-parse HEAD 2>/dev/null || echo unknown)"
+  tree_sha="$(git -C "${REPO_ROOT}" rev-parse 'HEAD^{tree}' 2>/dev/null || echo unknown)"
+  log "Source revision: commit=${head_sha} tree=${tree_sha}"
+
   if [[ -n "${RESET_RPMB:-}" && "${RESET_RPMB}" != "0" ]]; then
     die "Refusing to run with RESET_RPMB=${RESET_RPMB}; use an isolated --isolated-rpmb scratch file instead"
   fi
@@ -105,6 +111,26 @@ check_guardrails() {
       fi
     done
   fi
+  if [[ "${DRY_RUN}" == "0" ]]; then
+    verify_pinned_leafcheck
+  else
+    log "[DRY-RUN] 3f-verify enforces LEAFCHECK_PATH (pinned leafcheck 0.6.0 sha256=${LEAFCHECK_PINNED_SHA256}) when DRY_RUN=0"
+  fi
+}
+
+verify_pinned_leafcheck() {
+  if [[ -z "${LEAFCHECK_PATH:-}" || ! -f "${LEAFCHECK_PATH}" ]]; then
+    die "LEAFCHECK_PATH must point to pinned leafcheck 0.6.0 (sha256=${LEAFCHECK_PINNED_SHA256}) when DRY_RUN=0; refusing to silently skip 3f-verify"
+  fi
+  python3 -B - "${LEAFCHECK_PATH}" "${LEAFCHECK_PINNED_SHA256}" <<'PY'
+import hashlib, pathlib, sys
+p, want = pathlib.Path(sys.argv[1]), sys.argv[2]
+got = hashlib.sha256(p.read_bytes()).hexdigest()
+if got != want:
+    print(f"[v5-qemu-accept] ERROR: leafcheck SHA-256 mismatch for {p}: got={got} want={want}", file=sys.stderr)
+    sys.exit(1)
+print(f"[v5-qemu-accept] Verified pinned leafcheck 0.6.0 sha256={got}")
+PY
 }
 
 cleanup() {
@@ -386,8 +412,8 @@ cmd = [
 ]
 subprocess.run(cmd, check=True)
 PY
-    if [[ -n "${LEAFCHECK_PATH:-}" && -f "${LEAFCHECK_PATH}" ]]; then
-      python3 -B - "${LEAFCHECK_PATH}" "${exported_copy}" <<'PY'
+    verify_pinned_leafcheck
+    python3 -B - "${LEAFCHECK_PATH}" "${exported_copy}" <<'PY'
 import json, subprocess, sys
 r = subprocess.run([sys.executable, sys.argv[1], "--json", sys.argv[2]], capture_output=True, text=True, check=False)
 assert r.returncode == 0, f"leafcheck failed: {r.stdout} {r.stderr}"
@@ -395,7 +421,6 @@ j = json.loads(r.stdout)
 assert j["findings"] == [] and j["not_read"] == [], f"leafcheck findings: {j}"
 print(f"[v5-qemu-accept] leafcheck 0.6.0 PASS on live QEMU #13059 export: keys={j['counts'].get('leanxmss_keys_in_histories')} findings=0 not_read=0")
 PY
-    fi
   fi
 
   log "  [3g] M2 Live QEMU Interop: 12/29 EIP-8483 PoP + LIP-46 + 6 Izar duties + CMD_REVEAL_VRF_V25 + b=32 VRF L10 parity"
