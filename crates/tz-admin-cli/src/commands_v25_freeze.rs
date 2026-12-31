@@ -1,34 +1,37 @@
 //! Whole-board multi-slot atomic freeze (`v25-export-eip8559 --freeze-for-handover` without
 //! `--slot-id` or with `--all-active-slots`), read-only F3 idempotent re-export
-//! (`--reexport-frozen --out <path>`), and multi-slot import (`v25-import-eip8559 --all-slots`).
+//! (`--reexport-frozen --out <path>`), and multi-slot import (`v25-import-eip8559 --all-slots`),
+//! emitting native `ethereum/EIPs#13059` (`attest_schema_version = "1"`, `profile = "optee-rpmb-v5"`).
 
 use std::io;
 use std::path::Path;
 
 use serde_json::{json, Value};
-use tz_signer_core::offline_v5::handover::{compute_target_bound_transfer_id, EIP8559_VERSION};
-use tz_signer_core::offline_v5::handover_board::HANDOVER_ATTEST_SCHEMA_VERSION_V3;
+use tz_signer_core::offline_v5::handover::{
+    compute_target_bound_transfer_id, ATTEST_SCHEMA_VERSION_V1, EIP8559_VERSION,
+};
 use tz_signer_http::api_types::encode_hex_0x;
 use tz_signer_http::transport::{decode_ta_result, invoke_ta_empty, TeeTransport};
 use tz_signer_wire::pq_v25::{AdminActionV25, AdminResponseV25, Erc8517Role, V25_PUBLIC_KEY_LEN};
 use tz_signer_wire::pq_v25_handover::{
-    Eip8559BoardFreezeRequestV25, Eip8559BoardFreezeResponseV25,
+    Eip8559BoardFreezeRequestV25, Eip8559BoardFreezeResponseV25, SlotHandoverStateV25,
 };
 use tz_signer_wire::{CMD_ADMIN_V25, CMD_GET_FROZEN_BUNDLE_V25};
 
 use crate::cli::AdminAuthArgs;
 use crate::cli_v25::{V25ExportEip8559Args, V25ImportEip8559Args};
 use crate::client::{probe_private_file_writable, write_private_file_atomic};
-use crate::commands_v25::{build_v25_admin_frame, fetch_v25_status, format_v5_mode};
+use crate::commands_v25::{build_v25_admin_frame, fetch_v25_status};
 use crate::commands_v25_eip8559::import_single_resolved_slot;
+use crate::eip8559_ext_codec::build_optee_handover_attestation;
 use crate::eip8559_v6_json::{
     persist_eip8559_export_output, resolve_eip8559_target, Eip8559DataItemJson, Eip8559DocumentV6,
     Eip8559LeafRangeJson, Eip8559MetadataV6, Eip8559SignedAttestationJson, Eip8559SignedBlockJson,
-    ParsedEip8559DocumentV6, TzHandoverExtensionJson,
+    ParsedEip8559DocumentV6,
 };
 
-/// Converts a whole-board `Eip8559BoardFreezeResponseV25` (`attest_schema_version = 3`) into a
-/// canonical EIP-8559 Draft v6 JSON document (`data[]` sorted ascending by `pubkey`).
+/// Converts a whole-board `Eip8559BoardFreezeResponseV25` into a native `#13059` EIP-8559 v6
+/// JSON document (`data[]` sorted ascending by `pubkey`, per-slot `H_handover[i]` signature).
 pub fn build_eip8559_v6_board_document(
     resp: &Eip8559BoardFreezeResponseV25,
 ) -> Result<Eip8559DocumentV6, String> {
@@ -64,29 +67,25 @@ pub fn build_eip8559_v6_board_document(
                 s.slot_id
             ));
         }
-        let tz_handover = TzHandoverExtensionJson {
-            attest_schema_version: HANDOVER_ATTEST_SCHEMA_VERSION_V3,
-            slot_id: s.slot_id,
-            mode: format_v5_mode(s.mode).into(),
-            frozen: true,
-            source_init_id: encode_hex_0x(&resp.source_init_id),
-            source_device_pk: encode_hex_0x(&resp.source_device_pk),
-            source_anchor_gen: Some(resp.source_anchor_gen.to_string()),
-            source_manifest_hash: Some(encode_hex_0x(&resp.source_manifest_hash)),
-            target_device_pk: Some(encode_hex_0x(&resp.target_device_pk)),
-            target_nonce: Some(encode_hex_0x(&resp.target_nonce)),
-            transfer_id: Some(encode_hex_0x(&resp.transfer_id)),
-            revocation_receipt: Some(encode_hex_0x(&resp.revocation_receipt)),
-            handover_attestation_sig: Some(encode_hex_0x(&resp.handover_attestation_sig)),
-            board_slots_hash: Some(encode_hex_0x(&resp.board_slots_hash)),
-            slot_digest: Some(encode_hex_0x(&s.slot_digest)),
-        };
+        let att = build_optee_handover_attestation(
+            &resp.source_device_pk,
+            &resp.target_device_pk,
+            &resp.target_nonce,
+            &resp.transfer_id,
+            &resp.revocation_receipt,
+            &resp.source_init_id,
+            resp.source_anchor_gen,
+            &resp.source_manifest_hash,
+            &s.handover_digest,
+            &s.handover_attestation_sig,
+        );
         data.push(Eip8559DataItemJson {
             pubkey: encode_hex_0x(s.xmss_pk.as_bytes()),
             used_leaf_ranges,
             signed_blocks,
             signed_attestations,
-            tz_handover: Some(tz_handover),
+            source_frozen: Some(true),
+            handover_attestation: Some(att),
         });
     }
     Ok(Eip8559DocumentV6 {
@@ -143,7 +142,7 @@ pub(crate) fn run_v25_reexport_frozen(
     Ok(json!({
         "reexported": true,
         "interchange_format_version": doc.metadata.interchange_format_version,
-        "attest_schema_version": resp.attest_schema_version,
+        "attest_schema_version": resp.attest_schema_version.to_string(),
         "genesis_validators_root": doc.metadata.genesis_validators_root,
         "slot_count": resp.slots.len(),
         "frozen": true,
@@ -154,9 +153,7 @@ pub(crate) fn run_v25_reexport_frozen(
         "target_device_pk": encode_hex_0x(&resp.target_device_pk),
         "target_nonce": encode_hex_0x(&resp.target_nonce),
         "transfer_id": encode_hex_0x(&resp.transfer_id),
-        "board_slots_hash": encode_hex_0x(&resp.board_slots_hash),
         "revocation_receipt": encode_hex_0x(&resp.revocation_receipt),
-        "handover_attestation_sig": encode_hex_0x(&resp.handover_attestation_sig),
         "out_file": out_path.display().to_string(),
     }))
 }
@@ -224,7 +221,7 @@ pub(crate) fn run_v25_export_board_freeze(
 
     Ok(json!({
         "interchange_format_version": doc.metadata.interchange_format_version,
-        "attest_schema_version": HANDOVER_ATTEST_SCHEMA_VERSION_V3,
+        "attest_schema_version": ATTEST_SCHEMA_VERSION_V1.to_string(),
         "genesis_validators_root": doc.metadata.genesis_validators_root,
         "slot_count": resp.slots.len(),
         "frozen": true,
@@ -235,9 +232,7 @@ pub(crate) fn run_v25_export_board_freeze(
         "target_device_pk": encode_hex_0x(&resp.target_device_pk),
         "target_nonce": encode_hex_0x(&resp.target_nonce),
         "transfer_id": encode_hex_0x(&resp.transfer_id),
-        "board_slots_hash": encode_hex_0x(&resp.board_slots_hash),
         "revocation_receipt": encode_hex_0x(&resp.revocation_receipt),
-        "handover_attestation_sig": encode_hex_0x(&resp.handover_attestation_sig),
         "out_file": out_path.display().to_string(),
         "v25_admin_nonce": nonce,
     }))
@@ -283,6 +278,21 @@ pub(crate) fn run_v25_import_all_slots(
             next_nonce_override = Some(n.checked_add(1).ok_or("admin nonce overflow")?);
         }
         results.push(res);
+    }
+
+    if args.expect_all_locked_unlocked {
+        let post = fetch_v25_status(tr)?;
+        let still_locked: Vec<u8> = post
+            .slots
+            .iter()
+            .filter(|s| s.handover_state == SlotHandoverStateV25::HandoverLocked)
+            .map(|s| s.slot_id)
+            .collect();
+        if !still_locked.is_empty() {
+            return Err(format!(
+                "--expect-all-locked-unlocked failed: slots {still_locked:?} remain HandoverLocked"
+            ));
+        }
     }
 
     Ok(json!({

@@ -11,6 +11,7 @@ experimental-suites = [
     "dep:tz-v5",
     "tz-v5/experimental-suites",
     "tz-signer-wire/experimental-suites",
+    "dep:keccak256_v25",
     "dep:lean_xmss_v25",
 ]
 v25-dev-unlocked = ["experimental-suites"]
@@ -32,6 +33,7 @@ postcard = { workspace = true }
 serde = { workspace = true }
 zeroize = { workspace = true }
 subtle = { workspace = true }
+keccak256_v25 = { package = "keccak256_v25", path = "../keccak256_v25", optional = true, default-features = false }
 lean_xmss_v25 = { package = "lean_xmss_v25", path = "../lean_xmss_v25", optional = true, default-features = false }
 
 [dev-dependencies]

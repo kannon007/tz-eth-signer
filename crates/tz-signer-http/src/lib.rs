@@ -17,7 +17,13 @@ pub mod transport;
 #[cfg(feature = "experimental-suites")]
 pub mod v25_dto;
 #[cfg(feature = "experimental-suites")]
+pub mod v25_remote_api;
+#[cfg(feature = "experimental-suites")]
+pub mod v25_remote_dto;
+#[cfg(feature = "experimental-suites")]
 pub mod v25_routes;
+#[cfg(feature = "experimental-suites")]
+pub mod v25_vrf_witness;
 #[cfg(feature = "experimental-suites")]
 pub mod v25_witness;
 mod witness_file;

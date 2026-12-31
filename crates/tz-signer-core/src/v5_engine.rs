@@ -21,11 +21,17 @@ use tz_signer_wire::pq_v25_ext::{
 #[cfg(feature = "v25-dev-unlocked")]
 use tz_signer_wire::pq_v25_handover::Eip8559BoardFreezeResponseV25;
 #[cfg(feature = "v25-dev-unlocked")]
+use tz_signer_wire::pq_v25_vrf::{
+    ExportVrfLevel10RootsRequestV25, ExportVrfLevel10RootsResponseV25, RevealVrfRequestV25,
+    RevealVrfResponseV25,
+};
+#[cfg(feature = "v25-dev-unlocked")]
 use tz_signer_wire::{
     decode_frame, LeafRegionBounds, StatusResponse, CMD_ADMIN_V25, CMD_EIP8559_EXPORT_V25,
-    CMD_EIP8559_IMPORT_V25, CMD_EXPORT_LEVEL10_ROOTS_V25, CMD_FINALIZE_BATCH_V25,
-    CMD_FINALIZE_TREE_V25, CMD_GENERATE_VALIDATOR_V25, CMD_GET_FROZEN_BUNDLE_V25,
-    CMD_GET_PUBKEYS_V25, CMD_INIT_V25, CMD_SIGN_BATCH_V25, CMD_SIGN_V25, CMD_STATUS_V25,
+    CMD_EIP8559_IMPORT_V25, CMD_EXPORT_LEVEL10_ROOTS_V25, CMD_EXPORT_VRF_LEVEL10_ROOTS_V25,
+    CMD_FINALIZE_BATCH_V25, CMD_FINALIZE_TREE_V25, CMD_GENERATE_VALIDATOR_V25,
+    CMD_GET_FROZEN_BUNDLE_V25, CMD_GET_PUBKEYS_V25, CMD_INIT_V25, CMD_REVEAL_VRF_V25,
+    CMD_SIGN_BATCH_V25, CMD_SIGN_V25, CMD_STATUS_V25,
 };
 use tz_signer_wire::TaError;
 
@@ -53,6 +59,8 @@ use crate::v5_slots::{
 };
 #[cfg(feature = "v25-dev-unlocked")]
 use crate::v5_store::V5CleanSlateStore;
+#[cfg(feature = "v25-dev-unlocked")]
+use crate::v5_vrf::{execute_export_vrf_level10_roots_v5, execute_reveal_vrf_v5};
 
 impl<S: SecureStorage, E: EntropySource, C: MonotonicClock> SignerEngine<S, E, C> {
     pub fn is_v25_enabled(&self) -> bool {
@@ -148,6 +156,16 @@ impl<S: SecureStorage, E: EntropySource, C: MonotonicClock> SignerEngine<S, E, C
                     .and_then(|r| self.handle_export_level10_roots_v25(&r)),
             ),
             CMD_GET_FROZEN_BUNDLE_V25 => Self::wrap_res(self.handle_get_frozen_bundle_v25()),
+            CMD_REVEAL_VRF_V25 => Self::wrap_res(
+                decode_frame::<RevealVrfRequestV25>(input_frame)
+                    .map_err(|_| TaError::InvalidFrame)
+                    .and_then(|r| self.handle_reveal_vrf_v25(&r)),
+            ),
+            CMD_EXPORT_VRF_LEVEL10_ROOTS_V25 => Self::wrap_res(
+                decode_frame::<ExportVrfLevel10RootsRequestV25>(input_frame)
+                    .map_err(|_| TaError::InvalidFrame)
+                    .and_then(|r| self.handle_export_vrf_level10_roots_v25(&r)),
+            ),
             _ => Self::wrap_res::<()>(Err(TaError::InvalidFrame)),
         }
     }
@@ -270,5 +288,22 @@ impl<S: SecureStorage, E: EntropySource, C: MonotonicClock> SignerEngine<S, E, C
     #[cfg(feature = "v25-dev-unlocked")]
     pub fn handle_get_frozen_bundle_v25(&self) -> Result<Eip8559BoardFreezeResponseV25, TaError> {
         execute_get_frozen_bundle_v5(self.v5_store())
+    }
+
+    #[cfg(feature = "v25-dev-unlocked")]
+    pub fn handle_reveal_vrf_v25(
+        &self,
+        req: &RevealVrfRequestV25,
+    ) -> Result<RevealVrfResponseV25, TaError> {
+        let now_ms = self.clock.now_ms();
+        execute_reveal_vrf_v5(self.v5_store(), &self.storage, req, now_ms)
+    }
+
+    #[cfg(feature = "v25-dev-unlocked")]
+    pub fn handle_export_vrf_level10_roots_v25(
+        &self,
+        req: &ExportVrfLevel10RootsRequestV25,
+    ) -> Result<ExportVrfLevel10RootsResponseV25, TaError> {
+        execute_export_vrf_level10_roots_v5(self.v5_store(), req)
     }
 }

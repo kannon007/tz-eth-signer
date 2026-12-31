@@ -682,6 +682,7 @@ dependencies = [
  "ed25519-dalek",
  "hkdf",
  "keccak",
+ "keccak256_v25",
  "lean_xmss_v25",
  "postcard",
  "serde",

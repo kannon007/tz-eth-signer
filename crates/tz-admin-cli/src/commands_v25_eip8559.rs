@@ -7,7 +7,7 @@ use std::io;
 
 use serde_json::{json, Value};
 use tz_signer_core::offline_v5::handover::{
-    compute_target_bound_transfer_id, HANDOVER_ATTEST_SCHEMA_VERSION,
+    compute_target_bound_transfer_id, ATTEST_SCHEMA_VERSION_V1,
 };
 use tz_signer_http::api_types::encode_hex_0x;
 use tz_signer_http::transport::{decode_ta_result, TeeTransport};
@@ -34,6 +34,7 @@ use crate::commands_v25_query::parse_target_status_file;
 use crate::eip8559_v6_json::{
     build_eip8559_v6_document_for_role, parse_eip8559_v6_json, persist_eip8559_export_output,
     resolve_eip8559_target, ParsedEip8559DocumentV6, ResolvedEip8559Target,
+    ERR_UNVERIFIABLE_UNFROZEN_WITH_PIN,
 };
 use crate::eip8559_v6_parse::validate_canonical_ed25519_pk;
 
@@ -218,7 +219,7 @@ pub(crate) fn run_v25_export_eip8559(
 
     Ok(json!({
         "interchange_format_version": doc.metadata.interchange_format_version,
-        "attest_schema_version": HANDOVER_ATTEST_SCHEMA_VERSION,
+        "attest_schema_version": ATTEST_SCHEMA_VERSION_V1.to_string(),
         "genesis_validators_root": doc.metadata.genesis_validators_root,
         "slot_id": resp.slot_id,
         "pubkey": encode_hex_0x(resp.xmss_pk.as_bytes()),
@@ -231,6 +232,7 @@ pub(crate) fn run_v25_export_eip8559(
         "target_device_pk": resp.target_device_pk.map(|p| encode_hex_0x(&p)),
         "target_nonce": resp.target_nonce.map(|n| encode_hex_0x(&n)),
         "transfer_id": resp.transfer_id.map(|t| encode_hex_0x(&t)),
+        "handover_digest": resp.handover_digest.map(|d| encode_hex_0x(&d)),
         "revocation_receipt": resp.revocation_receipt.map(|r| encode_hex_0x(&r)),
         "handover_attestation_sig": resp.handover_attestation_sig.map(|s| encode_hex_0x(&s)),
         "out_file": args.out.as_ref().map(|p| p.display().to_string()),
@@ -260,7 +262,22 @@ pub(crate) fn run_v25_import_eip8559(
         }
     }
     let resolved = resolve_eip8559_target(&parsed, args.slot_id, &known_slots)?;
-    import_single_resolved_slot(tr, args, &parsed, resolved, args.auth.nonce)
+    let out = import_single_resolved_slot(tr, args, &parsed, resolved, args.auth.nonce)?;
+    if args.expect_all_locked_unlocked {
+        let post = fetch_v25_status(tr)?;
+        let still_locked: Vec<u8> = post
+            .slots
+            .iter()
+            .filter(|s| s.handover_state == SlotHandoverStateV25::HandoverLocked)
+            .map(|s| s.slot_id)
+            .collect();
+        if !still_locked.is_empty() {
+            return Err(format!(
+                "--expect-all-locked-unlocked failed: slots {still_locked:?} remain HandoverLocked"
+            ));
+        }
+    }
+    Ok(out)
 }
 
 pub(crate) fn import_single_resolved_slot(
@@ -276,7 +293,7 @@ pub(crate) fn import_single_resolved_slot(
         .iter()
         .find(|s| s.slot_id == resolved.slot_id)
         .ok_or_else(|| format!("unknown validator slot_id {} on target TA", resolved.slot_id))?;
-    let frozen = resolved.tz_handover.as_ref().is_some_and(|h| h.frozen);
+    let frozen = resolved.source_frozen;
 
     if target_slot.role == Erc8517Role::Builder
         && (resolved.highest_block_slot.is_some()
@@ -303,17 +320,22 @@ pub(crate) fn import_single_resolved_slot(
     }
     if let Some(ref exp_hex) = args.expected_source_device_pk {
         let exp_pk = parse_hex_fixed::<32>(exp_hex, "expected-source-device-pk")?;
+        if !frozen {
+            return Err(format!(
+                "{ERR_UNVERIFIABLE_UNFROZEN_WITH_PIN}: --expected-source-device-pk cannot be satisfied by an unfrozen EIP-8559 file"
+            ));
+        }
         let actual_pk = resolved
-            .tz_handover
+            .handover_attestation
             .as_ref()
             .map(|h| h.source_device_pk)
             .ok_or_else(|| {
-                "file has no tz_handover.source_device_pk matching --expected-source-device-pk"
+                "file has no handover_attestation.source_device_id matching --expected-source-device-pk"
                     .to_string()
             })?;
         if actual_pk != exp_pk {
             return Err(format!(
-                "source_device_pk mismatch: file has {}, expected {}",
+                "source_device_id mismatch: file has {}, expected {}",
                 encode_hex_0x(&actual_pk),
                 encode_hex_0x(&exp_pk)
             ));
@@ -327,26 +349,15 @@ pub(crate) fn import_single_resolved_slot(
             );
         }
         if !args.allow_unfrozen_merge {
-            return Err(
-                "refusing to import unfrozen EIP-8559 file without --allow-unfrozen-merge (frozen tombstone required for handover)"
-                    .into(),
-            );
+            return Err("refusing to import unfrozen EIP-8559 file without --allow-unfrozen-merge (frozen tombstone required for handover)".into());
         }
     }
 
-    let (
-        source_init_id,
-        source_anchor_gen,
-        source_manifest_hash,
-        source_device_pk,
-        source_revocation_receipt,
-        handover_attestation_sig,
-        file_transfer_id,
-        target_nonce,
-    ) = if frozen {
-        let h = resolved.tz_handover.as_ref().unwrap();
+    let (source_init_id, source_anchor_gen, source_manifest_hash, source_device_pk,
+         source_revocation_receipt, handover_attestation_sig, file_transfer_id, target_nonce) = if frozen {
+        let h = resolved.handover_attestation.as_ref().unwrap();
         let file_target_pk = h.target_device_pk.ok_or_else(|| {
-            "frozen EIP-8559 file missing required tz_handover.target_device_pk".to_string()
+            "frozen EIP-8559 file missing required handover_attestation.target_binding.target_device_pk".to_string()
         })?;
         let local_device_pk = pre_status.device_attest_pk.ok_or_else(|| {
             "target TA did not report device_attest_pk in CMD_STATUS_V25".to_string()
@@ -354,19 +365,13 @@ pub(crate) fn import_single_resolved_slot(
         if file_target_pk != local_device_pk {
             return Err(format!(
                 "target_device_pk mismatch: frozen bundle targets {}, but this board's device_attest_pk is {}",
-                encode_hex_0x(&file_target_pk),
-                encode_hex_0x(&local_device_pk)
+                encode_hex_0x(&file_target_pk), encode_hex_0x(&local_device_pk)
             ));
         }
         (
-            Some(h.source_init_id),
-            h.source_anchor_gen,
-            h.source_manifest_hash,
-            Some(h.source_device_pk),
-            h.revocation_receipt,
-            h.handover_attestation_sig,
-            h.transfer_id,
-            h.target_nonce,
+            Some(h.source_init_id), Some(h.source_anchor_gen), Some(h.source_manifest_hash),
+            Some(h.source_device_pk), Some(h.revocation_receipt), Some(h.signature),
+            h.transfer_id, h.target_nonce,
         )
     } else {
         (None, None, None, None, None, None, None, None)
@@ -374,16 +379,12 @@ pub(crate) fn import_single_resolved_slot(
 
     let transfer_id = if frozen {
         let expected_tid = file_transfer_id.ok_or_else(|| {
-            "frozen EIP-8559 file missing required tz_handover.transfer_id".to_string()
+            "frozen EIP-8559 file missing required handover_attestation.target_binding.transfer_id".to_string()
         })?;
         if let Some(s) = args.transfer_id.as_deref() {
             let cli_tid = parse_hex_fixed::<32>(s, "transfer-id")?;
             if cli_tid != expected_tid {
-                return Err(format!(
-                    "--transfer-id {} does not match frozen file tz_handover.transfer_id {}",
-                    encode_hex_0x(&cli_tid),
-                    encode_hex_0x(&expected_tid)
-                ));
+                return Err(format!("--transfer-id {} does not match frozen file transfer_id {}", encode_hex_0x(&cli_tid), encode_hex_0x(&expected_tid)));
             }
         }
         expected_tid
@@ -395,49 +396,34 @@ pub(crate) fn import_single_resolved_slot(
     };
 
     let req = Eip8559ImportRequestV25 {
-        format_version: 6,
-        slot_id: resolved.slot_id,
+        format_version: 6, slot_id: resolved.slot_id,
         genesis_validators_root: resolved.genesis_validators_root,
         xmss_pk: LeanXmssV25PublicKey::from_bytes(resolved.pubkey),
         closed_intervals: resolved.intervals,
         highest_block_slot: resolved.highest_block_slot,
         highest_source_epoch: resolved.highest_source_epoch,
         highest_target_epoch: resolved.highest_target_epoch,
-        source_revocation_receipt,
-        transfer_id,
-        frozen,
-        source_init_id,
-        source_anchor_gen,
-        source_manifest_hash,
-        source_device_pk,
-        handover_attestation_sig,
-        require_verified_tombstone: args.require_tombstone,
-        target_nonce,
-        board_slot_digests: resolved.board_slot_digests,
+        source_revocation_receipt, transfer_id, frozen,
+        source_init_id, source_anchor_gen, source_manifest_hash,
+        source_device_pk, handover_attestation_sig,
+        require_verified_tombstone: args.require_tombstone, target_nonce,
+        signed_blocks: resolved.signed_blocks, signed_attestations: resolved.signed_attestations,
     };
-
     let auth = AdminAuthArgs {
         signers: args.auth.signers.clone(),
         nonce: nonce_override,
         confirm_xmss_leaf_jump: args.auth.confirm_xmss_leaf_jump,
     };
-    let action = AdminActionV25::Eip8559Import(req);
-    let (frame, _, _, nonce) = build_v25_admin_frame(tr, &auth, &action)?;
-    let raw = tr
-        .invoke(CMD_EIP8559_IMPORT_V25, &frame)
-        .map_err(|e| e.to_string())?;
+    let (frame, _, _, nonce) = build_v25_admin_frame(tr, &auth, &AdminActionV25::Eip8559Import(req))?;
+    let raw = tr.invoke(CMD_EIP8559_IMPORT_V25, &frame).map_err(|e| e.to_string())?;
     let resp = decode_ta_result::<Eip8559ImportResponseV25>(&raw)
         .map_err(|e| e.to_string())?
         .map_err(|e| format!("CMD_EIP8559_IMPORT_V25 failed: {e:?}"))?;
-
     let post_status = fetch_v25_status(tr)?;
     let slot_summary = post_status.slots.iter().find(|s| s.slot_id == resp.slot_id);
-
     Ok(json!({
-        "slot_id": resp.slot_id,
-        "merged_interval_count": resp.merged_interval_count,
-        "manifest_gen": resp.manifest_gen,
-        "unlocked_handover_lock": resp.unlocked_handover_lock,
+        "slot_id": resp.slot_id, "merged_interval_count": resp.merged_interval_count,
+        "manifest_gen": resp.manifest_gen, "unlocked_handover_lock": resp.unlocked_handover_lock,
         "verified_tombstone": resp.verified_tombstone,
         "handover_state": slot_summary.map(|s| format!("{:?}", s.handover_state)),
         "tombstoned": slot_summary.map(|s| s.tombstoned),

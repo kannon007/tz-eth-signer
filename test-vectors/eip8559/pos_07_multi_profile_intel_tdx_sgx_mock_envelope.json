@@ -1,0 +1,47 @@
+{
+  "metadata": {
+    "interchange_format_version": "6",
+    "genesis_validators_root": "0x212f13fc4df078b6cb7db228f1c8307566dcecf900867401a92023d7ba99cb5f"
+  },
+  "data": [
+    {
+      "pubkey": "0x61e2c5ade91d7517a2a509d58d8bdfe0e9f989c5f909cc9db2ed1c47aa8d0fe0beecd0d4c9b1d48f",
+      "used_leaf_ranges": [
+        {
+          "first": "0",
+          "last": "5"
+        }
+      ],
+      "signed_blocks": [
+        {
+          "slot": "96"
+        }
+      ],
+      "signed_attestations": [
+        {
+          "source_epoch": "2",
+          "target_epoch": "3"
+        }
+      ],
+      "source_frozen": true,
+      "handover_attestation": {
+        "attest_schema_version": "1",
+        "profile": "intel-tdx-sgx-v1",
+        "source_device_id": "0xbe5e3ddccfaa59e1c389c8b4bc786ce13f5b28e1d025af5443f293fb46f05ce4",
+        "target_binding": {
+          "target_device_pk": "0x42d8e0ef120e2bf78d9fc4c7bad75e7f0b0eb95f3d38b91f0e526ee53afddae6",
+          "target_nonce": "0x14260dd62927d43bc77f2cb055717281dd969cb8353a72b3cda8277dd657b0da",
+          "transfer_id": "0xeb6e00e0ea9123cca525f0800b0be3342b31d2c8ef88f41dcbd2e623528089ee"
+        },
+        "revocation_receipt": "0x8f5fb7d2005756ff3c2946c003f214e02cdcb0f052b56219d8b2b2af10c9c088eb6e00e0ea9123cca525f0800b0be3342b31d2c8ef88f41dcbd2e623528089ee",
+        "evidence": {
+          "mrtd": "0x4f0b1313174b64b799e3398b41be98462a1727b701acf035977899674bb7d625376073704ab1f2618f5ee87996c2780d",
+          "dcap_quote_v4_mock": "0xfc7b66494129dd3a9b393720c928e32b2d58b3c828b43b80eaf5112ef61e58df9666cfc3406ca143ef319d8eb9051213a72ab7fbbae6c6dde73c172bea7bb29c",
+          "nv_counter_id": "17",
+          "envelope_note": "Deterministic mock DCAP Quote v4 structural test envelope.",
+          "handover_digest": "0x126a201aaed214abf159a1e1d0ba5b0393c8888a0398e4009d9b4d4dc3e35806"
+        }
+      }
+    }
+  ]
+}

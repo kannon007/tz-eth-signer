@@ -5,6 +5,8 @@ pub mod bls;
 #[cfg(feature = "experimental-suites")]
 pub mod erc8517;
 pub mod keccak_sponge;
+#[cfg(feature = "experimental-suites")]
+pub mod lean_vrf;
 pub mod vrf;
 pub mod xmss;
 pub mod xmss_verify;

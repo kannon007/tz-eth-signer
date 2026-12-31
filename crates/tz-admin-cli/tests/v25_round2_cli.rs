@@ -310,7 +310,7 @@ fn p1_6_cli_builder_watermarks_active_export_and_confirm_signer_stopped_gates() 
         Command::V25ImportEip8559(V25ImportEip8559Args {
             file: val_file.clone(), slot_id: Some(0), all_slots: false, transfer_id: None,
             expected_source_device_pk: None, allow_unfrozen_merge: true,
-            require_tombstone: false, confirm_signer_stopped: false,
+            require_tombstone: false, confirm_signer_stopped: false, expect_all_locked_unlocked: false,
             auth: auth.clone(), transport: dummy_targs(),
         }),
         Some(&tr),
@@ -324,7 +324,7 @@ fn p1_6_cli_builder_watermarks_active_export_and_confirm_signer_stopped_gates() 
         Command::V25ImportEip8559(V25ImportEip8559Args {
             file: val_file, slot_id: Some(0), all_slots: false, transfer_id: None,
             expected_source_device_pk: None, allow_unfrozen_merge: true,
-            require_tombstone: false, confirm_signer_stopped: true,
+            require_tombstone: false, confirm_signer_stopped: true, expect_all_locked_unlocked: false,
             auth: auth.clone(), transport: dummy_targs(),
         }),
         Some(&tr),
@@ -357,7 +357,7 @@ fn p1_6_cli_builder_watermarks_active_export_and_confirm_signer_stopped_gates() 
             Command::V25ImportEip8559(V25ImportEip8559Args {
                 file: p, slot_id: Some(1), all_slots: false, transfer_id: None,
                 expected_source_device_pk: None, allow_unfrozen_merge: true,
-                require_tombstone: false, confirm_signer_stopped: true,
+                require_tombstone: false, confirm_signer_stopped: true, expect_all_locked_unlocked: false,
                 auth: auth.clone(), transport: dummy_targs(),
             }),
             Some(&tr),

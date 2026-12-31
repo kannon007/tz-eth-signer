@@ -17,11 +17,11 @@ use tz_v5::swm_table::SwmTableV5;
 use zeroize::Zeroizing;
 
 use crate::ledger::storage::{
-    pcache_object_id, RawObjectState, SecureStorage, V5_OBJ_ANCHOR, V5_OBJ_CEREMONY_A,
-    V5_OBJ_CEREMONY_B, V5_OBJ_COLD_A, V5_OBJ_COLD_B, V5_OBJ_MANIFEST_A, V5_OBJ_MANIFEST_B,
-    V5_OBJ_SDIR_A, V5_OBJ_SDIR_B, V5_OBJ_SWM_A, V5_OBJ_SWM_B, V5_OBJ_VAULT_A, V5_OBJ_VAULT_B,
+    RawObjectState, SecureStorage, V5_OBJ_ANCHOR, V5_OBJ_CEREMONY_A, V5_OBJ_CEREMONY_B,
+    V5_OBJ_COLD_A, V5_OBJ_COLD_B, V5_OBJ_MANIFEST_A, V5_OBJ_MANIFEST_B, V5_OBJ_SDIR_A,
+    V5_OBJ_SDIR_B, V5_OBJ_SWM_A, V5_OBJ_SWM_B, V5_OBJ_VAULT_A, V5_OBJ_VAULT_B,
 };
-use crate::v25_state::{V25ProductionCeremony, V25_PCACHE_MAX_LEN};
+use crate::v25_state::V25ProductionCeremony;
 use crate::v5_store::{classification_to_wire, write_and_verify_raw, V5CleanSlateStore};
 use crate::v5_types::{sha256_bytes, ColdV5, SDirV5, VaultV5};
 
@@ -218,13 +218,7 @@ impl V5CleanSlateStore {
     }
 
     pub fn load_pcache<S: SecureStorage>(storage: &S, slot_id: u8) -> Result<Zeroizing<Vec<u8>>, TaError> {
-        let id = pcache_object_id(slot_id);
-        match storage.read_raw_object(&id) {
-            Ok(RawObjectState::Present(raw)) if !raw.is_empty() && raw.len() <= V25_PCACHE_MAX_LEN => {
-                Ok(Zeroizing::new(raw))
-            }
-            _ => Err(TaError::StorageError),
-        }
+        crate::v5_cache::load_pcache(storage, slot_id)
     }
 
     pub fn write_pcache<S: SecureStorage>(
@@ -232,11 +226,7 @@ impl V5CleanSlateStore {
         slot_id: u8,
         cache: &[u8],
     ) -> Result<(), TaError> {
-        if cache.is_empty() || cache.len() > V25_PCACHE_MAX_LEN {
-            return Err(TaError::CapacityExceeded);
-        }
-        let id = pcache_object_id(slot_id);
-        write_and_verify_raw(storage, &id, cache)
+        crate::v5_cache::write_pcache(storage, slot_id, cache)
     }
 
     pub fn save_ceremony<S: SecureStorage>(
@@ -290,6 +280,7 @@ impl V5CleanSlateStore {
                     role: entry.role,
                     erc8517_account: entry.erc8517_account,
                     xmss_pk,
+                    vrf_root: entry.vrf_root,
                     finalized: entry.xmss_finalized,
                     tombstoned: entry.tombstoned,
                     dpa_strikes,

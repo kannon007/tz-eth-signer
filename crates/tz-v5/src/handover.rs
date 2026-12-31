@@ -1,23 +1,22 @@
-//! Offline handover and EIP-8559 v6 closed-interval set (`U_base`, max 16 segments).
-//! No remote activation or trust in host-provided receipts.
+//! Offline handover, canonical EIP-8559 v6 closed-interval set (`U_base`, max 16 segments),
+//! and native `ethereum/EIPs#13059` (`EIP-8559-TARGET-BIND-V1` + `EIP-8559-HANDOVER-V1`)
+//! attestation digests (`#![no_std]`, zero `alloc`).
 
 use crate::boot_seal::{compute_revocation_anchor, AnchorV5, BootSealError, ANCHOR_V5_LEN};
 use crate::{journal::*, policy::*, storage::*};
 use sha2::{Digest, Sha256};
 
-pub const HANDOVER_ATTEST_DOMAIN: &[u8] = b"TZ-EIP8559-HANDOVER-V5";
-/// Domain separation prefix binding `transfer_id` to a single replacement board's
-/// hardware `DeviceAttestKey` public key (`device_attest_pk`) and a 32-byte fresh nonce.
-pub const HANDOVER_TARGET_TRANSFER_ID_DOMAIN: &[u8] = b"TZ-EIP8559-TARGET-V5";
-pub const HANDOVER_ATTEST_SCHEMA_VERSION: u8 = 2;
+pub const HANDOVER_ATTEST_DOMAIN: &[u8] = b"EIP-8559-HANDOVER-V1";
+pub const HANDOVER_TARGET_TRANSFER_ID_DOMAIN: &[u8] = b"EIP-8559-TARGET-BIND-V1";
+pub const OPTEE_RPMB_V5_PROFILE: &str = "optee-rpmb-v5";
+pub const ATTEST_SCHEMA_VERSION_V1: u8 = 1;
 pub const EIP8559_VERSION: u8 = 6;
 pub const MAX_CLOSED_SEGMENTS: usize = 16;
+pub const MAX_HANDOVER_HISTORY_ENTRIES: usize = 64;
 
-/// Computes deterministic target-board-bound 32-byte `transfer_id`:
-/// `SHA-256(b"TZ-EIP8559-TARGET-V5" || target_device_pk(32) || target_nonce(32))` (84 B preimage).
+/// Computes canonical `#13059` target-board-bound 32-byte `transfer_id` (91-byte preimage):
+/// `SHA-256(b"EIP-8559-TARGET-BIND-V1"(23) || u16_be(32) || target_device_pk(32) || u16_be(32) || target_nonce(32))`.
 /// Rejects all-zero `target_device_pk`, all-zero `target_nonce`, or all-zero output.
-/// Full RFC 8032 Ed25519 curve-point & non-small-order checks are enforced in `tz-signer-core`
-/// via `validate_ed25519_pk`.
 pub fn compute_target_bound_transfer_id(
     target_device_pk: &[u8; 32],
     target_nonce: &[u8; 32],
@@ -27,7 +26,9 @@ pub fn compute_target_bound_transfer_id(
     }
     let mut h = Sha256::new();
     h.update(HANDOVER_TARGET_TRANSFER_ID_DOMAIN);
+    h.update((target_device_pk.len() as u16).to_be_bytes());
     h.update(target_device_pk);
+    h.update((target_nonce.len() as u16).to_be_bytes());
     h.update(target_nonce);
     let out: Hash = h.finalize().into();
     if out == [0u8; 32] {
@@ -43,9 +44,32 @@ pub enum HandoverError {
     PubkeyMismatch,
     MalformedFfg,
     InvalidInterval,
+    NonCanonicalRangeOrder,
+    NonCanonicalOverlap,
+    NonCanonicalAdjacent,
+    TrailingRangeAfterMax,
     SegmentLimitExceeded,
+    HistoryLimitExceeded,
     RollbackRejected,
     InvalidAttestationInput,
+}
+
+/// Validates `#13059` Layer 1 canonical `used_leaf_ranges` rules:
+/// each `[first, last]` has `first <= last`, strictly ascending, disjoint, non-adjacent
+/// (`first - prev_last >= 2`, overflow-safe), and no trailing range after `u32::MAX`.
+pub fn verify_canonical_used_leaf_ranges(ranges: &[(u32, u32)]) -> Result<(), HandoverError> {
+    let mut prev: Option<(u32, u32)> = None;
+    for &(first, last) in ranges {
+        if first > last { return Err(HandoverError::InvalidInterval); }
+        if let Some((prev_first, prev_last)) = prev {
+            if prev_last == u32::MAX { return Err(HandoverError::TrailingRangeAfterMax); }
+            if first < prev_first { return Err(HandoverError::NonCanonicalRangeOrder); }
+            if first <= prev_last { return Err(HandoverError::NonCanonicalOverlap); }
+            if (first - prev_last) < 2 { return Err(HandoverError::NonCanonicalAdjacent); }
+        }
+        prev = Some((first, last));
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -55,18 +79,9 @@ pub struct Closed {
 }
 
 impl Closed {
-    pub fn as_slice(&self) -> &[(u64, u64)] {
-        &self.ranges[..self.len]
-    }
-
-    pub fn len(&self) -> usize {
-        self.len
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.len == 0
-    }
-
+    pub fn as_slice(&self) -> &[(u64, u64)] { &self.ranges[..self.len] }
+    pub fn len(&self) -> usize { self.len }
+    pub fn is_empty(&self) -> bool { self.len == 0 }
     pub fn contains(&self, leaf: u32) -> bool {
         let x = u64::from(leaf);
         self.as_slice().iter().any(|&(a, b)| a <= x && x < b)
@@ -129,7 +144,7 @@ impl Closed {
         Some(merged)
     }
 
-    /// Returns `true` iff every interval in `older` is covered by `self` (anti-rollback check).
+    /// Returns `true` iff every interval in `older` is covered by `self`.
     pub fn is_superset_of(&self, older: &Self) -> bool {
         for &(a, b) in older.as_slice() {
             if !self.as_slice().iter().any(|&(x, y)| x <= a && b <= y) {
@@ -141,49 +156,32 @@ impl Closed {
 
     /// Reconstructs complete `U = base ∪ hot(state, mode)` for handover export.
     pub fn expand_from_state(state: State, mode: Mode, base: &Self) -> Option<Self> {
-        let mut out = base.clone();
-        match mode {
-            Mode::Orbit => {
-                if state.next > END {
-                    return None;
-                }
-                if state.next > 0 {
-                    out.insert(0, state.next)?;
-                }
+    let mut out = base.clone();
+    match mode {
+        Mode::Orbit => {
+            if state.next > END { return None; }
+            if state.next > 0 { out.insert(0, state.next)?; }
+        }
+        Mode::Fixed => {
+            if state.general > ATT || state.bid > SLOT || state.mask > 31 { return None; }
+            if state.general > 0 { out.insert(0, state.general)?; }
+            if let Some(att_hi) = state.att {
+                if !(ATT..BID).contains(&att_hi) { return None; }
+                out.insert(ATT, att_hi + 1)?;
             }
-            Mode::Fixed => {
-                if state.general > ATT || state.bid > SLOT || state.mask > 31 {
-                    return None;
-                }
-                if state.general > 0 {
-                    out.insert(0, state.general)?;
-                }
-                if let Some(att_hi) = state.att {
-                    if !(ATT..BID).contains(&att_hi) {
-                        return None;
-                    }
-                    out.insert(ATT, att_hi + 1)?;
-                }
-                if state.bid > BID {
-                    out.insert(BID, state.bid)?;
-                }
-                if let Some(last_slot) = state.slot {
-                    // All legal offsets (0..5) of strictly older slots are closed; represent
-                    // each slot's occupied offsets explicitly when contiguous or per-offset.
-                    if last_slot > 0 {
-                        let older_end = SLOT.checked_add(last_slot.checked_mul(8)?)?;
-                        out.insert(SLOT, older_end)?;
-                    }
-                    for k in 0u64..5 {
-                        if (state.mask & (1u64 << k)) != 0 {
-                            let leaf = (SLOT + k).checked_add(last_slot.checked_mul(8)?)?;
-                            out.insert(leaf, leaf + 1)?;
-                        }
+            if state.bid > BID { out.insert(BID, state.bid)?; }
+            if let Some(last_slot) = state.slot {
+                if last_slot > 0 { out.insert(SLOT, SLOT.checked_add(last_slot.checked_mul(8)?)?)?; }
+                for k in 0u64..5 {
+                    if (state.mask & (1u64 << k)) != 0 {
+                        let leaf = (SLOT + k).checked_add(last_slot.checked_mul(8)?)?;
+                        out.insert(leaf, leaf + 1)?;
                     }
                 }
             }
         }
-        Some(out)
+    }
+    Some(out)
     }
 
     pub fn orbit(&mut self, start: u64, end: u64) -> Option<(u64, u64)> {
@@ -269,8 +267,6 @@ impl HandoverBundle {
         Ok(())
     }
 
-    /// Merges this validated bundle into current durable state with strict anti-rollback:
-    /// closed intervals take set union and block/FFG watermarks take componentwise maximum.
     pub fn merge_anti_rollback(
         &self,
         expected_gvr: &Hash,
@@ -307,37 +303,48 @@ impl HandoverBundle {
     }
 }
 
-/// Canonical input to `compute_handover_attestation_digest` (pure SHA-256, `#![no_std]`).
-/// Intentionally omits `slot_id` so the attestation binds cryptographic identity & history only.
+/// Canonical `#13059` input to `compute_handover_attestation_digest` (pure SHA-256, `#![no_std]`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HandoverAttestationInput<'a> {
-    pub frozen: bool,
-    pub source_init_id: Hash,
-    pub source_anchor_gen: u64,
-    pub source_manifest_hash: Hash,
-    pub source_device_pk: [u8; 32],
-    pub transfer_id: Hash,
+    pub profile: &'a str,
     pub genesis_validators_root: Hash,
     pub xmss_pk: [u8; 40],
     pub closed: &'a Closed,
-    pub highest_block_slot: Option<u64>,
-    pub highest_vote: Option<(u64, u64)>,
+    pub signed_blocks: &'a [(u64, Option<Hash>)],
+    pub signed_attestations: &'a [(u64, u64, Option<Hash>)],
+    pub source_device_pk: [u8; 32],
+    pub transfer_id: Option<Hash>,
     pub revocation_receipt: [u8; ANCHOR_V5_LEN],
 }
 
-/// Computes the canonical 32-byte `TZ-EIP8559-HANDOVER-V5` SHA-256 attestation digest
-/// (`schema_version = 2`, `32 B` SHA-256 digest) over all 15 frozen handover proof fields
-/// (all multi-byte integers big-endian).
+fn sort_dedup_stack<T: Copy + Ord, const N: usize>(items: &[T], buf: &mut [T; N]) -> Result<usize, HandoverError> {
+    if items.len() > N {
+        return Err(HandoverError::HistoryLimitExceeded);
+    }
+    let n = items.len();
+    buf[..n].copy_from_slice(items);
+    buf[..n].sort_unstable();
+    let mut w = 0usize;
+    for r in 0..n {
+        if w == 0 || buf[r] != buf[w - 1] {
+            buf[w] = buf[r];
+            w += 1;
+        }
+    }
+    Ok(w)
+}
+
+/// Computes the canonical 32-byte `#13059` `EIP-8559-HANDOVER-V1` SHA-256 digest (`H_handover`)
+/// with `attest_schema_version = 1`, `interchange_format_version = 6`, `source_frozen = 0x01`,
+/// sorted/deduplicated `signed_blocks` & `signed_attestations`, and length-prefixed big-endian fields.
 pub fn compute_handover_attestation_digest(
     input: &HandoverAttestationInput<'_>,
 ) -> Result<Hash, HandoverError> {
-    if !input.frozen
-        || input.source_init_id == [0u8; 32]
-        || input.source_anchor_gen < 1
-        || input.source_manifest_hash == [0u8; 32]
+    if input.profile.is_empty()
+        || input.profile.len() > u16::MAX as usize
         || input.source_device_pk == [0u8; 32]
-        || input.transfer_id == [0u8; 32]
         || input.revocation_receipt == [0u8; ANCHOR_V5_LEN]
+        || input.transfer_id == Some([0u8; 32])
     {
         return Err(HandoverError::InvalidAttestationInput);
     }
@@ -347,8 +354,8 @@ pub fn compute_handover_attestation_digest(
     if input.xmss_pk == [0u8; 40] {
         return Err(HandoverError::PubkeyMismatch);
     }
-    if let Some((s, t)) = input.highest_vote {
-        if !crate::valid_vote(s, t) {
+    for &(src, tgt, _) in input.signed_attestations {
+        if !crate::valid_vote(src, tgt) {
             return Err(HandoverError::MalformedFfg);
         }
     }
@@ -356,38 +363,52 @@ pub fn compute_handover_attestation_digest(
     Closed::decode(&encoded_closed).ok_or(HandoverError::InvalidInterval)?;
 
     let (inclusive, count) = input.closed.export_inclusive();
+    verify_canonical_used_leaf_ranges(&inclusive[..count])?;
+
+    let mut blk_buf = [(0u64, None); MAX_HANDOVER_HISTORY_ENTRIES];
+    let blk_len = sort_dedup_stack(input.signed_blocks, &mut blk_buf)?;
+
+    let mut att_buf = [(0u64, 0u64, None); MAX_HANDOVER_HISTORY_ENTRIES];
+    let att_len = sort_dedup_stack(input.signed_attestations, &mut att_buf)?;
+
+    let profile_bytes = input.profile.as_bytes();
     let mut h = Sha256::new();
     h.update(HANDOVER_ATTEST_DOMAIN);
-    h.update([HANDOVER_ATTEST_SCHEMA_VERSION]);
-    h.update([EIP8559_VERSION]);
-    h.update([1u8]);
-    h.update(input.source_init_id);
-    h.update(input.source_anchor_gen.to_be_bytes());
-    h.update(input.source_manifest_hash);
-    h.update(input.source_device_pk);
-    h.update(input.transfer_id);
+    h.update([ATTEST_SCHEMA_VERSION_V1, EIP8559_VERSION, 1u8]);
+    h.update((profile_bytes.len() as u16).to_be_bytes());
+    h.update(profile_bytes);
     h.update(input.genesis_validators_root);
+    h.update((input.xmss_pk.len() as u16).to_be_bytes());
     h.update(input.xmss_pk);
-    h.update((count as u16).to_be_bytes());
+    h.update((count as u32).to_be_bytes());
     for &(first, last) in &inclusive[..count] {
         h.update(first.to_be_bytes());
         h.update(last.to_be_bytes());
     }
-    match input.highest_block_slot {
-        None => h.update([0u8]),
-        Some(slot) => {
-            h.update([1u8]);
-            h.update(slot.to_be_bytes());
+    h.update((blk_len as u32).to_be_bytes());
+    for &(slot, sroot) in &blk_buf[..blk_len] {
+        h.update(slot.to_be_bytes());
+        match sroot {
+            None => h.update([0u8]),
+            Some(r) => { h.update([1u8]); h.update(r); }
         }
     }
-    match input.highest_vote {
-        None => h.update([0u8]),
-        Some((src, tgt)) => {
-            h.update([1u8]);
-            h.update(src.to_be_bytes());
-            h.update(tgt.to_be_bytes());
+    h.update((att_len as u32).to_be_bytes());
+    for &(src, tgt, sroot) in &att_buf[..att_len] {
+        h.update(src.to_be_bytes());
+        h.update(tgt.to_be_bytes());
+        match sroot {
+            None => h.update([0u8]),
+            Some(r) => { h.update([1u8]); h.update(r); }
         }
     }
+    h.update((input.source_device_pk.len() as u16).to_be_bytes());
+    h.update(input.source_device_pk);
+    match input.transfer_id {
+        None => h.update([0u8]),
+        Some(tid) => { h.update([1u8]); h.update(tid); }
+    }
+    h.update((input.revocation_receipt.len() as u32).to_be_bytes());
     h.update(input.revocation_receipt);
     Ok(h.finalize().into())
 }
@@ -402,8 +423,6 @@ pub fn revocation_receipt(
 }
 
 /// Bind the old trusted anchor to an independently authorized transfer digest.
-/// The zero generation is permanently unreadable by Journal::recover.
-/// The caller must have quiesced every writer before obtaining expected.
 pub fn revoke<T: Objects>(j: &mut Journal<T>, expected: Anchor, transfer: Hash) -> Option<Anchor> {
     if transfer == [0; 32] || expected[..8] == [0; 8] {
         return None;

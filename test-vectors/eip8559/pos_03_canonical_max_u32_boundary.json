@@ -1,0 +1,24 @@
+{
+  "metadata": {
+    "interchange_format_version": "6",
+    "genesis_validators_root": "0x212f13fc4df078b6cb7db228f1c8307566dcecf900867401a92023d7ba99cb5f"
+  },
+  "data": [
+    {
+      "pubkey": "0x566e9bf8a5b54a44564857d7a5e0b030eaf39648c6bd606b696f47c614ac77c775f2953cdce9e084",
+      "used_leaf_ranges": [
+        {
+          "first": "0",
+          "last": "0"
+        },
+        {
+          "first": "4294967290",
+          "last": "4294967295"
+        }
+      ],
+      "signed_blocks": [],
+      "signed_attestations": [],
+      "source_frozen": false
+    }
+  ]
+}

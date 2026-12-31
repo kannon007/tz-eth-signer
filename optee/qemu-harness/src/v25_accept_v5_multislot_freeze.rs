@@ -16,11 +16,12 @@ use tz_signer_wire::pq_v25_handover::{
 };
 use tz_signer_wire::{EpochLease, NetworkClass, TaError};
 use tz_v5::boot_seal::{compute_revocation_anchor, AnchorV5};
-use tz_v5::handover::compute_target_bound_transfer_id;
-use tz_v5::handover_board::HANDOVER_ATTEST_SCHEMA_VERSION_V3;
+use tz_v5::handover::{compute_target_bound_transfer_id, ATTEST_SCHEMA_VERSION_V1};
 
 use crate::tee::{TeeClient, CHAIN_ID, GVR};
-use crate::v25_accept_v5_dto::{sign_and_verify_blk, sign_blk_req, slot_handover_state};
+use crate::v25_accept_v5_dto::{
+    bundle_to_13059_json, sign_and_verify_blk, sign_blk_req, slot_handover_state,
+};
 use crate::v25_accept_v5_helpers::{
     make_exit_duty, make_hybrid_admin_env_v25, make_hybrid_init_v25_req, verify_v25_sig,
     HybridAdmin,
@@ -81,7 +82,8 @@ fn import_ms_slot(
     seed: [u8; 32],
     ledger: &mut AdminSigLedger,
 ) -> LeanXmssV25PublicKey {
-    let pt = postcard::to_allocvec(&V5KeyImportSecret { xmss_seed: seed, bls_sk: None }).unwrap();
+    let vrf_seed = (role == Erc8517Role::Validator).then_some([0x80u8.wrapping_add(slot_id); 32]);
+    let pt = postcard::to_allocvec(&V5KeyImportSecret { xmss_seed: seed, bls_sk: None, vrf_seed }).unwrap();
     let (eph_pk, ciphertext) = encrypt_pq_envelope(
         IMPORT_KEY_V5_DOMAIN,
         &[0x55u8.wrapping_add(slot_id); 32],
@@ -119,12 +121,11 @@ fn import_ms_slot(
     info.xmss_pk.expect("40B xmss_pk")
 }
 
-fn slot_to_v3_import(
+fn slot_to_13059_import(
     bundle: &Eip8559BoardFreezeResponseV25,
     idx: usize,
 ) -> Eip8559ImportRequestV25 {
     let s = &bundle.slots[idx];
-    let digests: Vec<[u8; 32]> = bundle.slots.iter().map(|x| x.slot_digest).collect();
     Eip8559ImportRequestV25 {
         format_version: bundle.format_version,
         slot_id: s.slot_id,
@@ -141,10 +142,11 @@ fn slot_to_v3_import(
         source_anchor_gen: Some(bundle.source_anchor_gen),
         source_manifest_hash: Some(bundle.source_manifest_hash),
         source_device_pk: Some(bundle.source_device_pk),
-        handover_attestation_sig: Some(bundle.handover_attestation_sig),
+        handover_attestation_sig: Some(s.handover_attestation_sig),
         require_verified_tombstone: true,
         target_nonce: Some(bundle.target_nonce),
-        board_slot_digests: Some(digests),
+        signed_blocks: Vec::new(),
+        signed_attestations: Vec::new(),
     }
 }
 
@@ -257,11 +259,13 @@ pub fn run_v5_multislot_board_a_freeze(state_path: &str) {
     else {
         panic!("expected Eip8559BoardFrozen")
     };
-    assert_eq!(bundle.attest_schema_version, HANDOVER_ATTEST_SCHEMA_VERSION_V3);
+    assert_eq!(bundle.attest_schema_version, ATTEST_SCHEMA_VERSION_V1);
     assert_eq!(bundle.slots.len(), 3);
     assert!(bundle.slots.windows(2).all(|w| w[0].xmss_pk.as_bytes() < w[1].xmss_pk.as_bytes()));
     assert_eq!(tee.status_v25().expect("A2 F3").boot_state, BootStateV25::F3);
 
+    let json_13059 = serde_json::to_string_pretty(&bundle_to_13059_json(&bundle)).unwrap() + "\n";
+    fs::write(sibling_path(state_path, "v5-multislot-13059.json"), json_13059.as_bytes()).unwrap();
     let bundle_wire_bytes = postcard::to_allocvec(&bundle).unwrap();
     let saved = MsBundleState {
         init_id_a: id_a,
@@ -276,7 +280,7 @@ pub fn run_v5_multislot_board_a_freeze(state_path: &str) {
         "{}",
         serde_json::json!({
             "phase": "v5-multislot-board-a-freeze",
-            "attest_schema_version": 3,
+            "attest_schema_version": 1,
             "active_slots_frozen": 3,
             "boot_state": "F3"
         })
@@ -337,8 +341,8 @@ pub fn run_v5_multislot_board_c_replay(state_path: &str) {
     // Cross-board TZ-SIGNER-ADMIN-V6 admin replay (nonce=4, exact same admin keys!) -> UnauthorizedAdmin!
     assert_eq!(tee.admin_v25(&saved.cross_board_admin_env), Err(TaError::UnauthorizedAdmin));
 
-    // Multi-slot v3 3-shot replay on Board C:
-    let shot_a = slot_to_v3_import(&saved.bundle, 0);
+    // Multi-slot #13059 3-shot replay on Board C:
+    let shot_a = slot_to_13059_import(&saved.bundle, 0);
     let env_a = make_hybrid_admin_env_v25(
         &dev_c, &id_c, &mut admins_c, &[0, 1], nonce + 1, &AdminActionV25::Eip8559Import(shot_a.clone()), &mut ledger,
     );
@@ -396,11 +400,11 @@ pub fn run_v5_multislot_board_b_unlock(state_path: &str) {
     }
     for idx in 0..saved.bundle.slots.len() {
         nonce += 1;
-        let req = slot_to_v3_import(&saved.bundle, idx);
+        let req = slot_to_13059_import(&saved.bundle, idx);
         let env = make_hybrid_admin_env_v25(
             &dev_b, &id_b, &mut pre_b.admins_b, &[0, 1], nonce, &AdminActionV25::Eip8559Import(req), &mut ledger,
         );
-        let resp = tee.eip8559_import_v25(&env).expect("B2 v3 unlock");
+        let resp = tee.eip8559_import_v25(&env).expect("B2 #13059 unlock");
         assert!(resp.unlocked_handover_lock && resp.verified_tombstone);
     }
     for (sid, _, _, _) in MS_SLOTS {

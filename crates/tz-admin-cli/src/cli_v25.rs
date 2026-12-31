@@ -99,6 +99,8 @@ pub struct V25RegisterArgs {
     #[arg(long)]
     pub bls_pk: Option<String>,
     #[arg(long)]
+    pub vrf_root: Option<String>,
+    #[arg(long)]
     pub proof_of_possession: String,
     #[arg(
         long,
@@ -118,22 +120,20 @@ pub struct V25RegisterArgs {
 pub struct V25SignPopArgs {
     #[arg(long)]
     pub slot_id: u8,
-    #[arg(long, default_value = "validator")]
-    pub role: String,
-    /// Optional 80 B (Validator) or 40 B (Builder) hex or `@file`/`file:path` `pq_data`.
-    #[arg(long)]
-    pub pq_data: Option<String>,
-    #[arg(long)]
-    pub pop_leaf: Option<u32>,
-    #[arg(
-        long,
-        default_value = "0x0000000000000000000000000000000000000000000000000000000000000000"
-    )]
-    pub contract_domain: String,
+    /// Optional 48-byte BLS pubkey (`0x...`; auto-loaded for Validator slots if omitted, required for Builder slots).
     #[arg(long)]
     pub bls_pk: Option<String>,
     #[arg(long)]
-    pub erc8517_account: Option<u32>,
+    pub pop_leaf: Option<u32>,
+    /// Validator sweep threshold for EIP-8483 12/29 predeploy calldata (`32..=8192`, default `2048`).
+    #[arg(long, default_value_t = 2048)]
+    pub sweep_threshold: u16,
+    /// Optional Lido LIP-46 `nodeOperatorId` (must be paired with `--lip46-key-index`).
+    #[arg(long)]
+    pub lip46_node_operator_id: Option<u64>,
+    /// Optional Lido LIP-46 `keyIndex` (must be paired with `--lip46-node-operator-id`).
+    #[arg(long)]
+    pub lip46_key_index: Option<u64>,
     /// Optional 22-node witness for `b = 32` (`@file`/`file:path` JSON array or 440 B hex).
     #[arg(long)]
     pub upper_path: Option<String>,
@@ -254,6 +254,9 @@ pub struct V25ImportEip8559Args {
     /// Explicit operator confirmation that the signer is stopped before importing into an active unlocked slot.
     #[arg(long, default_value_t = false)]
     pub confirm_signer_stopped: bool,
+    /// Verify after import that ZERO slots remain in `HandoverLocked` state on the target TA.
+    #[arg(long, default_value_t = false)]
+    pub expect_all_locked_unlocked: bool,
     #[command(flatten)]
     pub auth: AdminAuthArgs,
     #[command(flatten)]
@@ -281,6 +284,9 @@ pub struct V25ImportValidatorArgs {
     /// Optional 0600 file containing 32-byte hex BLS secret key (Validator role only).
     #[arg(long)]
     pub bls_sk_file: Option<PathBuf>,
+    /// Optional 0600 file containing 32-byte hex `leanVRF` seed (Validator role only; zero plaintext CLI flag).
+    #[arg(long)]
+    pub vrf_seed_file: Option<PathBuf>,
     /// Optional 0600 file containing 32-byte hex import PQ PSK (required when TA `has_import_pq_psk == true`).
     #[arg(long)]
     pub pq_psk_file: Option<PathBuf>,

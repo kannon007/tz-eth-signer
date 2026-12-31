@@ -1,4 +1,4 @@
-//! Experimental V5 (`0x0009..=0x0015`) pre-commit `p1_out` capacity validation and Secure World
+//! Experimental V5 (`0x0009..=0x0017`) pre-commit `p1_out` capacity validation and Secure World
 //! UART1 public event attestation.
 //!
 //! Zero `unsafe`; NEVER logs private keys, seeds, or secrets.
@@ -15,12 +15,13 @@ use tz_signer_wire::{
     FinalizeTreeResponseV25, InitResponseV25, SignBatchRequestV25, TaResult, CMD_ADMIN_V25,
     CMD_EIP8559_EXPORT_V25, CMD_EIP8559_IMPORT_V25, CMD_EXPORT_LEVEL10_ROOTS_V25,
     CMD_FINALIZE_BATCH_V25, CMD_FINALIZE_TREE_V25, CMD_GENERATE_VALIDATOR_V25,
-    CMD_GET_PUBKEYS_V25, CMD_SIGN_BATCH_V25, CMD_SIGN_V25, CMD_STATUS_V25, MAX_WIRE_MESSAGE_SIZE,
+    CMD_GET_FROZEN_BUNDLE_V25, CMD_GET_PUBKEYS_V25, CMD_REVEAL_VRF_V25, CMD_SIGN_BATCH_V25,
+    CMD_SIGN_V25, CMD_STATUS_V25, MAX_WIRE_MESSAGE_SIZE,
 };
-use tz_signer_wire::{CMD_GET_FROZEN_BUNDLE_V25, CMD_INIT_V25};
+use tz_signer_wire::{CMD_EXPORT_VRF_LEVEL10_ROOTS_V25, CMD_INIT_V25};
 
 const fn is_v25_cmd(cmd_id: u32) -> bool {
-    matches!(cmd_id, CMD_INIT_V25..=CMD_GET_FROZEN_BUNDLE_V25)
+    matches!(cmd_id, CMD_INIT_V25..=CMD_EXPORT_VRF_LEVEL10_ROOTS_V25)
 }
 
 #[cfg(feature = "v25-dev-unlocked")]
@@ -48,7 +49,7 @@ fn hex32(bytes: &[u8; 32]) -> [u8; 64] {
     out
 }
 
-/// Returns `Some(required_bytes)` for all 13 `CMD_*_V25` commands (`0x0009..=0x0015`) so
+/// Returns `Some(required_bytes)` for all 15 `CMD_*_V25` commands (`0x0009..=0x0017`) so
 /// undersized `p1_out` buffers are rejected BEFORE any mutating command touches RPMB state or
 /// burns one-time XMSS leaves.
 ///
@@ -82,9 +83,9 @@ pub fn min_output_capacity_v25(
                     Some(7) => 1536,
                     // 1: GenerateValidator | 2: PromoteProductionCeremony | 9: ImportValidator
                     Some(1 | 2 | 9) => 512,
-                    // 11: Eip8559FreezeBoard (whole-board multi-slot v3 frozen bundle)
+                    // 11: Eip8559FreezeBoard (whole-board multi-slot #13059 frozen bundle)
                     Some(11) => 512usize
-                        .saturating_add(slot_count.saturating_mul(512))
+                        .saturating_add(slot_count.saturating_mul(640))
                         .clamp(1536, MAX_WIRE_MESSAGE_SIZE),
                     // 10: EmergencySkipAheadRecover & other compact responses (0, 3, 4, 5, 8)
                     Some(_) => 256,
@@ -93,10 +94,10 @@ pub fn min_output_capacity_v25(
                 Err(_) => 64,
             },
             CMD_GENERATE_VALIDATOR_V25 | CMD_FINALIZE_TREE_V25 | CMD_EXPORT_LEVEL10_ROOTS_V25 => 512,
-            CMD_FINALIZE_BATCH_V25 => 1024,
-            CMD_EIP8559_EXPORT_V25 => 1536,
+            CMD_FINALIZE_BATCH_V25 | CMD_EXPORT_VRF_LEVEL10_ROOTS_V25 => 1024,
+            CMD_EIP8559_EXPORT_V25 | CMD_REVEAL_VRF_V25 => 1536,
             CMD_GET_FROZEN_BUNDLE_V25 => 512usize
-                .saturating_add(slot_count.saturating_mul(512))
+                .saturating_add(slot_count.saturating_mul(640))
                 .clamp(1536, MAX_WIRE_MESSAGE_SIZE),
             CMD_SIGN_V25 => 2560,
             CMD_STATUS_V25 => 640usize

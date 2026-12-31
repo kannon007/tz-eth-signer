@@ -99,7 +99,7 @@ check_guardrails() {
     fi
     local base_dir phase_dir
     base_dir="$(dirname "${ISOLATED_RPMB}")"
-    for phase_dir in phase1-default-bls phase2-exp-locked phase3-dev-unlocked phase3-f4-v4-disk phase3-board-c-replay phase3-replacement-board phase3-ms-board-a phase3-ms-board-b phase3-ms-board-c phase1-f4-v5-disk phase2-f4-v5-disk v5-operational-snapshot; do
+    for phase_dir in phase1-default-bls phase2-exp-locked phase3-dev-unlocked phase3-f4-v4-disk phase3-board-c-replay phase3-replacement-board phase3-ms-board-a phase3-ms-board-b phase3-ms-board-c phase3-m2-interop phase1-f4-v5-disk phase2-f4-v5-disk v5-operational-snapshot; do
       if [[ -e "${base_dir}/${phase_dir}" ]]; then
         die "Isolated RPMB phase directory '${base_dir}/${phase_dir}' already exists; pass --allow-reset-isolated to reset"
       fi
@@ -210,7 +210,7 @@ qemu_ctl() {
 }
 
 run_phase1a_default_bls_only() {
-  log "=== Phase 1a: Default TA (TA_FEATURES='') rejects all 13 CMD_*_V25 with InvalidFrame; V4 BLS succeeds ==="
+  log "=== Phase 1a: Default TA (TA_FEATURES='') rejects all 15 CMD_*_V25 with InvalidFrame; V4 BLS succeeds ==="
   ACTIVE_OUT_DIR="${WORK_ROOT}/out-phase1"
   build_phase_ta "phase1-default-bls" "" "${ACTIVE_OUT_DIR}"
   prepare_phase_rpmb "phase1-default-bls"
@@ -220,7 +220,7 @@ run_phase1a_default_bls_only() {
 }
 
 run_phase2a_experimental_locked() {
-  log "=== Phase 2a: Experimental-locked TA (TA_FEATURES='experimental-suites') rejects all 13 CMD_*_V25 + legacy PQ with InvalidScheme ==="
+  log "=== Phase 2a: Experimental-locked TA (TA_FEATURES='experimental-suites') rejects all 15 CMD_*_V25 + legacy PQ with InvalidScheme ==="
   ACTIVE_OUT_DIR="${WORK_ROOT}/out-phase2"
   build_phase_ta "phase2-exp-locked" "experimental-suites" "${ACTIVE_OUT_DIR}"
   prepare_phase_rpmb "phase2-exp-locked"
@@ -354,6 +354,46 @@ PY
   qemu_ctl start
   qemu_ctl exec-guest "${HARNESS_GUEST}" v25_p0_accept "${STATE_GUEST}" --phase v5-multislot-board-b-reboot
   qemu_ctl stop
+
+  if [[ "${DRY_RUN}" == "0" ]]; then
+    log "  [3f-verify] Dual-verifying live QEMU exported #13059 bundle (strict 3-pin verify_eip8559_ext.py + leafcheck 0.6.0)"
+    local exported_copy="${WORK_ROOT}/v5-multislot-13059.json"
+    docker run --rm --entrypoint /bin/cat -v "${ACTIVE_OUT_DIR}:/out:ro" "${IMAGE_NAME}" /out/v5-multislot-13059.json > "${exported_copy}"
+    python3 -B - "${REPO_ROOT}" "${exported_copy}" <<'PY'
+import json, pathlib, subprocess, sys
+repo, path = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+doc = json.loads(path.read_text(encoding="utf-8"))
+gvr = doc["metadata"]["genesis_validators_root"]
+att = doc["data"][0]["handover_attestation"]
+src = att["source_device_id"]
+tgt = att["target_binding"]["target_device_pk"]
+cmd = [
+    sys.executable, str(repo / "scripts" / "verify_eip8559_ext.py"),
+    "--file", str(path),
+    "--expected-gvr", gvr,
+    "--pinned-source-device-id", src,
+    "--local-target-device-pk", tgt,
+]
+subprocess.run(cmd, check=True)
+PY
+    if [[ -n "${LEAFCHECK_PATH:-}" && -f "${LEAFCHECK_PATH}" ]]; then
+      python3 -B - "${LEAFCHECK_PATH}" "${exported_copy}" <<'PY'
+import json, subprocess, sys
+r = subprocess.run([sys.executable, sys.argv[1], "--json", sys.argv[2]], capture_output=True, text=True, check=False)
+assert r.returncode == 0, f"leafcheck failed: {r.stdout} {r.stderr}"
+j = json.loads(r.stdout)
+assert j["findings"] == [] and j["not_read"] == [], f"leafcheck findings: {j}"
+print(f"[v5-qemu-accept] leafcheck 0.6.0 PASS on live QEMU #13059 export: keys={j['counts'].get('leanxmss_keys_in_histories')} findings=0 not_read=0")
+PY
+    fi
+  fi
+
+  log "  [3g] M2 Live QEMU Interop: 12/29 EIP-8483 PoP + LIP-46 + 6 Izar duties + CMD_REVEAL_VRF_V25 + b=32 VRF L10 parity"
+  prepare_phase_rpmb "phase3-m2-interop"
+  qemu_ctl start
+  qemu_ctl exec-guest "${HARNESS_GUEST}" v25_p0_accept "${STATE_GUEST}" --phase v5-m2-interop
+  qemu_ctl stop
+  log_rpmb_counter "m2-interop-after" "${base_dir}/phase3-m2-interop/rpmb_state.bin"
 }
 
 run_reverse_f4_checks() {

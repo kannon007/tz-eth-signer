@@ -28,6 +28,8 @@ pub mod diag;
 mod diag_redact;
 pub mod eip2335;
 #[cfg(feature = "experimental-suites")]
+pub mod eip8559_ext_codec;
+#[cfg(feature = "experimental-suites")]
 pub mod eip8559_v6_json;
 #[cfg(feature = "experimental-suites")]
 mod eip8559_v6_parse;

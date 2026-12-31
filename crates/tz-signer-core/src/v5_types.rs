@@ -18,7 +18,7 @@ pub use crate::v5_dir_cold::{
     COLD_V5_MAX_BYTES,
 };
 
-pub const V5_DATA_VERSION: u8 = 7;
+pub const V5_DATA_VERSION: u8 = 8;
 pub const VAULT_V5_MAGIC: [u8; 4] = *b"TZV5";
 pub const MAX_RETIRED_ADMIN_XMSS_KEYS: usize = 64;
 
@@ -105,6 +105,10 @@ pub struct V5VaultSlot {
     #[zeroize(skip)]
     #[serde(with = "opt_bytes40")]
     pub xmss_pk: Option<[u8; 40]>,
+    pub vrf_seed: Option<[u8; 32]>,
+    #[zeroize(skip)]
+    #[serde(with = "opt_bytes40")]
+    pub vrf_root: Option<[u8; 40]>,
     pub log_lifetime: u8,
     #[zeroize(skip)]
     pub role: Erc8517Role,
@@ -224,6 +228,20 @@ impl VaultV5 {
         for (i, s) in v.slots.iter().enumerate() {
             if usize::from(s.slot_id) >= V5_MAX_VALIDATORS {
                 return Err(TaError::StorageError);
+            }
+            match s.role {
+                Erc8517Role::Validator => {
+                    if s.vrf_seed.is_none_or(|vs| bool::from(vs.ct_eq(&[0u8; 32])))
+                        || s.vrf_root.is_none_or(|vr| vr == [0u8; 40])
+                    {
+                        return Err(TaError::StorageError);
+                    }
+                }
+                Erc8517Role::Builder => {
+                    if s.vrf_seed.is_some() || s.vrf_root.is_some() {
+                        return Err(TaError::StorageError);
+                    }
+                }
             }
             if v.slots[i + 1..].iter().any(|o| o.slot_id == s.slot_id) {
                 return Err(TaError::StorageError);

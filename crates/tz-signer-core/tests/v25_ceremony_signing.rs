@@ -149,21 +149,16 @@ fn ceremony_promote_power_loss_idempotency_seed_wipe_u32_max_and_dpa_recovery() 
 
     // 4. Sign EIP-8483 PoP at leaf u32::MAX - 2 and register slot 3.
     let pop_leaf = u32::MAX - 2;
-    let pq_data = make_pq_data(Erc8517Role::Validator, &pk);
     let pop_f = make_v5_admin_frame(
         ctx,
         &admin,
         4,
         &AdminActionV25::SignEip8483Pop(SignEip8483PopV25 {
             slot_id: slot,
-            role: Erc8517Role::Validator,
-            pq_data,
+            bls_pk: vinfo.bls_pk.unwrap(),
             pop_leaf: Some(pop_leaf),
             chain_id: CHAIN_ID,
             genesis_validators_root: GVR,
-            contract_domain: CONTRACT_DOMAIN,
-            bls_pk: vinfo.bls_pk,
-            erc8517_account: None,
             upper_path: Some(upper_path.clone()),
         }),
     );
@@ -213,7 +208,8 @@ fn ceremony_promote_power_loss_idempotency_seed_wipe_u32_max_and_dpa_recovery() 
             handover_attestation_sig: None,
             require_verified_tombstone: false,
             target_nonce: None,
-            board_slot_digests: None,
+            signed_blocks: Vec::new(),
+            signed_attestations: Vec::new(),
         }),
     );
     eng.handle_admin_v25(&imp_f).unwrap();

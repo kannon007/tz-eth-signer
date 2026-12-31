@@ -34,6 +34,7 @@ pub enum SlotHandoverStateV25 {
 pub struct V5KeyImportSecret {
     pub xmss_seed: [u8; 32],
     pub bls_sk: Option<[u8; 32]>,
+    pub vrf_seed: Option<[u8; 32]>,
 }
 
 impl fmt::Debug for V5KeyImportSecret {
@@ -125,7 +126,7 @@ pub struct Eip8559BoardFreezeRequestV25 {
     pub target_nonce: Bytes32,
 }
 
-/// Per-slot snapshot included inside a whole-board frozen bundle (`attest_schema_version = 3`).
+/// Per-slot snapshot included inside a `#13059` frozen handover bundle (`attest_schema_version = 1`).
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Eip8559BoardFrozenSlotV25 {
     pub slot_id: u8,
@@ -137,11 +138,14 @@ pub struct Eip8559BoardFrozenSlotV25 {
     pub highest_block_slot: Option<u64>,
     pub highest_source_epoch: Option<u64>,
     pub highest_target_epoch: Option<u64>,
-    pub slot_digest: Bytes32,
+    pub handover_digest: Bytes32,
+    #[serde(with = "crate::codec::fixed_array")]
+    pub handover_attestation_sig: [u8; 64],
 }
 
-/// Whole-board multi-slot frozen handover response (`attest_schema_version = 3`), returned by
-/// `AdminActionV25::Eip8559FreezeBoard` and idempotently re-exported by `CMD_GET_FROZEN_BUNDLE_V25`.
+/// Unified single/multi-slot frozen handover response (`#13059` `attest_schema_version = 1`),
+/// returned by `AdminActionV25::Eip8559FreezeBoard` and idempotently re-exported by
+/// `CMD_GET_FROZEN_BUNDLE_V25` with per-slot Ed25519 signatures over `H_handover[i]`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Eip8559BoardFreezeResponseV25 {
     pub format_version: u8,
@@ -156,9 +160,6 @@ pub struct Eip8559BoardFreezeResponseV25 {
     pub transfer_id: Bytes32,
     #[serde(with = "crate::codec::fixed_array")]
     pub revocation_receipt: [u8; V5_ANCHOR_LEN],
-    pub board_slots_hash: Bytes32,
-    #[serde(with = "crate::codec::fixed_array")]
-    pub handover_attestation_sig: [u8; 64],
     #[serde(deserialize_with = "crate::bounded::deserialize_vec::<_, _, V5_MAX_VALIDATORS_WIRE>")]
     pub slots: Vec<Eip8559BoardFrozenSlotV25>,
 }

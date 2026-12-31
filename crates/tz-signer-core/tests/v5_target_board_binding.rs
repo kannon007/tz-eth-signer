@@ -283,7 +283,7 @@ fn board_c_cross_board_replay_attack_and_board_b_import_negatives_and_cold_reboo
         source_init_id: None, source_anchor_gen: None, source_manifest_hash: None,
         source_device_pk: None, handover_attestation_sig: None,
         require_verified_tombstone: false, target_nonce: Some(target_nonce),
-        board_slot_digests: None,
+        signed_blocks: Vec::new(), signed_attestations: Vec::new(),
     };
 
     for bad_req in [missing_nonce, zero_nonce, tampered_nonce, tampered_tid, non_frozen_with_nonce.clone()] {
@@ -394,7 +394,7 @@ fn v1_v2_handover_attestation_bidirectional_incompatibility() {
         ))
         .unwrap();
 
-    let manual_digest = |schema_ver: u8| -> [u8; 32] {
+    let legacy_digest = |schema_ver: u8| -> [u8; 32] {
         let mut h = Sha256::new();
         h.update(b"TZ-EIP8559-HANDOVER-V5");
         h.update([schema_ver, 6u8, 1u8]);
@@ -415,19 +415,19 @@ fn v1_v2_handover_attestation_bidirectional_incompatibility() {
         h.finalize().into()
     };
 
-    let digest_v1 = manual_digest(1);
-    let digest_v2 = manual_digest(2);
-    assert_ne!(digest_v1, digest_v2);
+    let digest_legacy = legacy_digest(2);
+    let digest_13059 = frozen_a.handover_digest.unwrap();
+    assert_ne!(digest_legacy, digest_13059);
 
-    // Direction 1: Board A's device_attest_sk signs a legacy v1 ([1, 6, 1]) digest -> rc.4 Board B
+    // Direction 1: Board A's device_attest_sk signs a legacy TZ-EIP8559-HANDOVER-V5 digest -> Board B
     // rejects with InvalidSignature, 0 RPMB writes, slot stays HandoverLocked.
-    let v1_sig = SigningKey::from_bytes(&dev_sk_a).sign(&digest_v1).to_bytes();
-    let mut v1_req = export_to_import_req(&frozen_a, 2, true);
-    v1_req.handover_attestation_sig = Some(v1_sig);
+    let legacy_sig = SigningKey::from_bytes(&dev_sk_a).sign(&digest_legacy).to_bytes();
+    let mut legacy_req = export_to_import_req(&frozen_a, 2, true);
+    legacy_req.handover_attestation_sig = Some(legacy_sig);
     let writes_b = eng_b.storage().raw_write_counter;
     assert_eq!(
         eng_b.handle_eip8559_import_v25(&make_v5_admin_frame(
-            ctx_b, &admin, 2, &AdminActionV25::Eip8559Import(v1_req),
+            ctx_b, &admin, 2, &AdminActionV25::Eip8559Import(legacy_req),
         )),
         Err(TaError::InvalidSignature)
     );
@@ -437,8 +437,8 @@ fn v1_v2_handover_attestation_bidirectional_incompatibility() {
         SlotHandoverStateV25::HandoverLocked
     );
 
-    // Direction 2: rc.4 Board A's real v2 signature verifies against v2 digest and fails against v1 digest.
-    let real_v2_sig = frozen_a.handover_attestation_sig.unwrap();
-    assert!(verify_ed25519_strict(&pk_a, &digest_v2, &real_v2_sig).is_ok());
-    assert!(verify_ed25519_strict(&pk_a, &digest_v1, &real_v2_sig).is_err());
+    // Direction 2: Board A's real #13059 signature verifies against H_handover and fails against legacy digest.
+    let real_sig = frozen_a.handover_attestation_sig.unwrap();
+    assert!(verify_ed25519_strict(&pk_a, &digest_13059, &real_sig).is_ok());
+    assert!(verify_ed25519_strict(&pk_a, &digest_legacy, &real_sig).is_err());
 }

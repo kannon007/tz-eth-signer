@@ -337,6 +337,7 @@ pub(crate) fn run_v25_promote(
         "slot_id": info.slot_id.0,
         "bls_pk": info.bls_pk.map(|b| encode_hex_0x(&b)),
         "xmss_pk": info.xmss_pk.as_ref().map(|x| encode_hex_0x(x.as_bytes())),
+        "vrf_root": info.vrf_root.map(|r| encode_hex_0x(&r)),
         "xmss_root_finalized": info.xmss_root_finalized,
         "promoted": true,
         "v25_admin_nonce": nonce,
@@ -353,6 +354,15 @@ pub(crate) fn run_v25_register(
         .as_deref()
         .map(|s| parse_hex_fixed::<48>(s, "bls-pk"))
         .transpose()?;
+    let vrf_root_opt = if let Some(ref s) = args.vrf_root {
+        Some(parse_hex_fixed::<40>(s, "vrf-root")?)
+    } else {
+        fetch_v25_status(tr)?
+            .slots
+            .into_iter()
+            .find(|s| s.slot_id == args.slot_id)
+            .and_then(|s| s.vrf_root)
+    };
     let pop_bytes = load_public_hex_bytes(&args.proof_of_possession, "proof-of-possession")?;
     let pop_arr: [u8; V25_SIGNATURE_LEN] = pop_bytes.try_into().map_err(|v: Vec<u8>| {
         format!(
@@ -364,6 +374,7 @@ pub(crate) fn run_v25_register(
         slot_id: ValidatorSlotId(u16::from(args.slot_id)),
         bls_pk: bls_opt,
         xmss_pk: Some(LeanXmssV25PublicKey::from_bytes(xmss_arr)),
+        vrf_root: vrf_root_opt,
         xmss_root_finalized: args.xmss_root_finalized,
     };
     let (resp, nonce) = dispatch_v25_admin(

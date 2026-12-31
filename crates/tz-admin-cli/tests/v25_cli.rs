@@ -26,8 +26,6 @@ use tz_signer_wire::pq_v25::{LeanXmssV25PublicKey, LeanXmssV25Signature};
 const GVR_HEX: &str = "0x4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b";
 const GFV_HEX: &str = "0x00000000";
 const CAPELLA_FV_HEX: &str = "0x03000000";
-const CONTRACT_DOMAIN_HEX: &str =
-    "0x2222222222222222222222222222222222222222222222222222222222222222";
 
 fn dummy_targs() -> TransportArgs {
     TransportArgs {
@@ -182,12 +180,11 @@ fn v25_cli_full_12_subcommand_closed_loop_with_live_nonce() {
     let pop0 = execute(
         Command::V25SignPop(V25SignPopArgs {
             slot_id: 0,
-            role: "validator".into(),
-            pq_data: None,
-            pop_leaf: Some(2),
-            contract_domain: CONTRACT_DOMAIN_HEX.into(),
             bls_pk: Some(bls0_hex.clone()),
-            erc8517_account: Some(7),
+            pop_leaf: Some(2),
+            sweep_threshold: 2048,
+            lip46_node_operator_id: None,
+            lip46_key_index: None,
             upper_path: None,
             out: Some(pop_out.clone()),
             auth: auth.clone(),
@@ -198,6 +195,8 @@ fn v25_cli_full_12_subcommand_closed_loop_with_live_nonce() {
     .unwrap();
     assert_eq!(pop0["pop_leaf"], 2);
     assert_eq!(pop0["v25_admin_nonce"], 3);
+    assert_eq!(pop0["value"], "0");
+    assert_eq!(parse_hex_vec(pop0["data"].as_str().unwrap(), "cd").unwrap().len(), 2394);
     assert!(pop_out.exists());
     let pop0_sig_hex = pop0["signature"].as_str().unwrap().to_string();
     let pop0_msg_bytes: [u8; 40] =
@@ -214,7 +213,8 @@ fn v25_cli_full_12_subcommand_closed_loop_with_live_nonce() {
         Command::V25Register(V25RegisterArgs {
             slot_id: 0,
             xmss_pk: xmss0_hex.clone(),
-            bls_pk: Some(bls0_hex),
+            bls_pk: Some(bls0_hex.clone()),
+            vrf_root: None,
             proof_of_possession: pop0_sig_hex,
             xmss_root_finalized: true,
             auth: auth.clone(),
@@ -230,12 +230,11 @@ fn v25_cli_full_12_subcommand_closed_loop_with_live_nonce() {
     let pop1 = execute(
         Command::V25SignPop(V25SignPopArgs {
             slot_id: 1,
-            role: "builder".into(),
-            pq_data: None,
+            bls_pk: Some(bls0_hex),
             pop_leaf: None,
-            contract_domain: CONTRACT_DOMAIN_HEX.into(),
-            bls_pk: None,
-            erc8517_account: None,
+            sweep_threshold: 2048,
+            lip46_node_operator_id: None,
+            lip46_key_index: None,
             upper_path: None,
             out: None,
             auth: auth.clone(),
@@ -247,6 +246,7 @@ fn v25_cli_full_12_subcommand_closed_loop_with_live_nonce() {
     assert_eq!(pop1["slot_id"], 1);
     assert_eq!(pop1["v25_admin_nonce"], 5);
     assert_eq!(parse_hex_vec(pop1["pq_data"].as_str().unwrap(), "pq").unwrap().len(), 40);
+    assert_eq!(parse_hex_vec(pop1["data"].as_str().unwrap(), "cd").unwrap().len(), 2352);
 
     // 7. v25-rotate-policy: switch slot 0 from Orbit to Fixed + extend EpochLease.
     let rot = execute(
@@ -344,6 +344,7 @@ fn v25_cli_full_12_subcommand_closed_loop_with_live_nonce() {
             allow_unfrozen_merge: true,
             require_tombstone: false,
             confirm_signer_stopped: false,
+            expect_all_locked_unlocked: false,
             auth: auth.clone(),
             transport: dummy_targs(),
         }),

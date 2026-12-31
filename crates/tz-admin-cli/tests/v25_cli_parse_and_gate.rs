@@ -34,22 +34,36 @@ fn all_14_v25_subcommands_parse_via_clap() {
         &["tz-admin-cli", "v25-promote", "--slot-id", "0", "--signer", "0:file:k.json", "--tee"],
         &["tz-admin-cli", "v25-register", "--slot-id", "0", "--xmss-pk", pk40, "--proof-of-possession", "@pop.hex", "--signer", "0:file:k.json", "--tee"],
         &["tz-admin-cli", "v25-generate", "--slot-id", "0", "--log-lifetime", "6", "--mode", "orbit", "--role", "validator", "--signer", "0:file:k.json", "--tee"],
-        &["tz-admin-cli", "v25-sign-pop", "--slot-id", "0", "--role", "builder", "--signer", "0:file:k.json", "--tee"],
+        &["tz-admin-cli", "v25-sign-pop", "--slot-id", "0", "--sweep-threshold", "2048", "--signer", "0:file:k.json", "--tee"],
         &["tz-admin-cli", "v25-disable", "--slot-id", "0", "--signer", "0:file:k.json", "--tee"],
         &["tz-admin-cli", "v25-reset-dpa", "--slot-id", "0", "--signer", "0:file:k.json", "--tee"],
         &["tz-admin-cli", "v25-rotate-policy", "--slot-id", "0", "--mode", "fixed", "--signer", "0:file:k.json", "--tee"],
         &["tz-admin-cli", "v25-export-eip8559", "--slot-id", "0", "--freeze-for-handover", "--target-device-pk", pk32, "--target-nonce", gvr, "--out", "frozen.json", "--signer", "0:file:k.json", "--tee"],
-        &["tz-admin-cli", "v25-import-eip8559", "--file", "handover.json", "--require-tombstone", "--confirm-signer-stopped", "--signer", "0:file:k.json", "--tee"],
-        &["tz-admin-cli", "v25-import-validator", "--slot-id", "0", "--xmss-seed-file", "seed.hex", "--expected-source-device-pk", pk32, "--signer", "0:file:k.json", "--tee"],
+        &["tz-admin-cli", "v25-import-eip8559", "--file", "handover.json", "--require-tombstone", "--confirm-signer-stopped", "--expect-all-locked-unlocked", "--signer", "0:file:k.json", "--tee"],
+        &["tz-admin-cli", "v25-import-validator", "--slot-id", "0", "--xmss-seed-file", "seed.hex", "--vrf-seed-file", "vrf.hex", "--expected-source-device-pk", pk32, "--signer", "0:file:k.json", "--tee"],
         &["tz-admin-cli", "v25-emergency-recover", "--slot-id", "0", "--skip-range", "0:99", "--min-epoch", "10", "--max-epoch", "500", "--min-block-slot", "319", "--min-source-epoch", "8", "--min-target-epoch", "9", "--confirm-dead-board-no-tombstone", "--signer", "0:file:k.json", "--tee"],
     ];
 
     assert_eq!(cases.len(), 14);
-    // Removed --transfer-id on v25-export-eip8559 must be rejected by clap.
+    // Removed --transfer-id on v25-export-eip8559, removed --role on v25-sign-pop, and forbidden plaintext --vrf-seed must be rejected by clap.
     assert!(Cli::try_parse_from([
         "tz-admin-cli", "v25-export-eip8559", "--slot-id", "0", "--freeze-for-handover",
         "--transfer-id", gvr, "--out", "frozen.json", "--signer", "0:file:k.json", "--tee",
     ]).is_err());
+    assert!(Cli::try_parse_from([
+        "tz-admin-cli", "v25-sign-pop", "--slot-id", "0", "--role", "builder",
+        "--signer", "0:file:k.json", "--tee",
+    ]).is_err());
+    assert!(Cli::try_parse_from([
+        "tz-admin-cli", "v25-import-validator", "--slot-id", "0", "--xmss-seed-file", "seed.hex",
+        "--vrf-seed", gvr, "--signer", "0:file:k.json", "--tee",
+    ]).is_err());
+    // LIP-46 options parse cleanly on v25-sign-pop.
+    assert!(Cli::try_parse_from([
+        "tz-admin-cli", "v25-sign-pop", "--slot-id", "0", "--sweep-threshold", "2048",
+        "--lip46-node-operator-id", "7", "--lip46-key-index", "3",
+        "--signer", "0:file:k.json", "--tee",
+    ]).is_ok());
     // --target-status-file parses standalone and jointly with --target-device-pk.
     let parsed_sf = Cli::try_parse_from([
         "tz-admin-cli", "v25-export-eip8559", "--slot-id", "0", "--freeze-for-handover",

@@ -3,8 +3,8 @@
 
 use alloc::vec::Vec;
 use tz_signer_wire::pq_v25::{
-    Erc8517Role, LeanXmssV25Message, LeanXmssV25PublicKey, SignBatchItemResultV25,
-    SignBatchRequestV25, SignBatchResponseV25, V25ConsensusDuty, V25_UPPER_PATH_LEN,
+    LeanXmssV25Message, LeanXmssV25PublicKey, SignBatchItemResultV25, SignBatchRequestV25,
+    SignBatchResponseV25, V25ConsensusDuty, V25_UPPER_PATH_LEN,
 };
 use tz_signer_wire::pq_v25_ext::{SignV25Request, SignV25Response, ValidatorTargetV25};
 use tz_signer_wire::{TaError, ValidatorSlotId, MAX_BATCH_SIZE};
@@ -17,7 +17,8 @@ use crate::fork::pq_consensus::{
     check_attestation_epoch_lease, check_epoch_lease, IntraBootBurstGuard,
 };
 use crate::ledger::storage::SecureStorage;
-use crate::v25_duty::map_v25_duty;
+use crate::v25_duty::{check_role_duty_permission, duty_to_tz_v5, map_v25_duty};
+use crate::v5_cache::load_pcache;
 use crate::v5_commit::advance_cursors_past_closed;
 use crate::v5_pop::slot_coverage_end;
 use crate::v5_store::V5CleanSlateStore;
@@ -52,16 +53,6 @@ pub(crate) fn persisted_high_slot_v5(swm: &SwmTableV5, slot_id: u8, spe: u64) ->
         hi = Some(hi.map_or(sl, |p| p.max(sl)));
     }
     hi
-}
-
-fn duty_to_tz_v5(duty: &V25ConsensusDuty) -> Duty {
-    match duty {
-        V25ConsensusDuty::Attestation { attestation, .. } => {
-            Duty::Vote(attestation.source.epoch, attestation.target.epoch)
-        }
-        V25ConsensusDuty::BlockProposal { header, .. } => Duty::Block(header.slot),
-        V25ConsensusDuty::VoluntaryExit { .. } => Duty::Exit,
-    }
 }
 
 fn plan_pq_leaf(
@@ -143,9 +134,7 @@ fn stage_pq_v5_item(
     if cold_slot.is_handover_locked() { return Err((TaError::ValidatorHandoverLocked, false)); }
     if !entry.registered { return Err((TaError::UnknownValidator, false)); }
     if !entry.xmss_finalized { return Err((TaError::ValidatorPendingRoot, false)); }
-    if entry.role == Erc8517Role::Builder && !matches!(duty, V25ConsensusDuty::VoluntaryExit { .. }) {
-        return Err((TaError::PolicyViolation, false));
-    }
+    check_role_duty_permission(entry.role, duty).map_err(|e| (e, false))?;
     let vslot = vault.slot(slot_id).ok_or((TaError::UnknownValidator, false))?;
     let xmss_seed = vslot.xmss_seed.ok_or((TaError::InvalidScheme, false))?;
     let pk_arr = vslot.xmss_pk.ok_or((TaError::ValidatorPendingRoot, false))?;
@@ -157,7 +146,6 @@ fn stage_pq_v5_item(
 
     let mapped = map_v25_duty(
         &vault.genesis_validators_root,
-        vault.chain_id,
         &vault.policy_config,
         duty,
     )
@@ -236,7 +224,7 @@ fn emit_pq_signature<S: SecureStorage>(
     let sig = if let Some(auth) = auth_path {
         xmss_v25::sign_from_seed_with_auth_path(&seed, pk, auth, message, leaf_index)
     } else {
-        let pcache = V5CleanSlateStore::load_pcache(storage, slot_id)?;
+        let pcache = load_pcache(storage, slot_id)?;
         xmss_v25::sign_from_seed_cache(&seed, pk, pcache.as_slice(), message, leaf_index)
     }
     .map_err(|_| TaError::InvalidSignature)?;

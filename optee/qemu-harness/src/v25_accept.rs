@@ -13,6 +13,7 @@ use crate::v25_accept_v5::{run_v5_boot1, run_v5_f4_refuse_v4_disk};
 use crate::v25_accept_v5_board_c::{run_v5_board_b_preinit, run_v5_board_c_replay};
 use crate::v25_accept_v5_boot2::{run_v5_boot2, run_v5_boot3_revoked};
 use crate::v25_accept_v5_handover::{run_v5_boot4_handover, run_v5_boot4_handover_reboot};
+use crate::v25_accept_v5_m2_interop::run_v5_m2_interop;
 use crate::v25_accept_v5_multislot_freeze::{
     run_v5_multislot_board_a_freeze, run_v5_multislot_board_b_preinit,
     run_v5_multislot_board_b_reboot, run_v5_multislot_board_b_unlock,
@@ -297,6 +298,7 @@ pub fn parse_and_run_v25_accept(args: &[String]) {
         "v5-multislot-board-c-replay" => run_v5_multislot_board_c_replay(state_path),
         "v5-multislot-board-b-unlock" => run_v5_multislot_board_b_unlock(state_path),
         "v5-multislot-board-b-reboot" => run_v5_multislot_board_b_reboot(state_path),
+        "v5-m2-interop" => run_v5_m2_interop(state_path),
         _ => usage(),
     }
 }

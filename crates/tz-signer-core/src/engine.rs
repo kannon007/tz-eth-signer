@@ -173,7 +173,7 @@ impl<S: SecureStorage, E: EntropySource, C: MonotonicClock> SignerEngine<S, E, C
                     .and_then(|r| self.handle_finalize_tree(&r)),
             ),
             #[cfg(feature = "experimental-suites")]
-            tz_signer_wire::CMD_INIT_V25..=tz_signer_wire::CMD_GET_FROZEN_BUNDLE_V25 => {
+            tz_signer_wire::CMD_INIT_V25..=tz_signer_wire::CMD_EXPORT_VRF_LEVEL10_ROOTS_V25 => {
                 self.dispatch_v25_command(cmd_id, input_frame)
             }
             _ => Self::wrap_res::<()>(Err(TaError::InvalidFrame)),

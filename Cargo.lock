@@ -1880,6 +1880,7 @@ dependencies = [
  "hkdf",
  "keccak",
  "keccak256",
+ "keccak256_v25",
  "lean_xmss",
  "lean_xmss_v25",
  "postcard",
@@ -1932,6 +1933,7 @@ dependencies = [
 name = "tz-signer-tests"
 version = "0.5.0-rc.4"
 dependencies = [
+ "axum",
  "ed25519-dalek",
  "hex",
  "keccak256",

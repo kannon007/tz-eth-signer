@@ -32,8 +32,7 @@ use tz_signer_wire::pq_v25_handover::{
 };
 use tz_signer_wire::{EpochLease, TaError, VoluntaryExit};
 use tz_v5::boot_seal::{compute_revocation_anchor, AnchorV5};
-use tz_v5::handover::{compute_target_bound_transfer_id, Closed};
-use tz_v5::handover_board::{compute_slot_handover_digest, HANDOVER_ATTEST_SCHEMA_VERSION_V3};
+use tz_v5::handover::{compute_target_bound_transfer_id, ATTEST_SCHEMA_VERSION_V1};
 use v25::*;
 use v25_handover::build_import_cmd;
 
@@ -56,32 +55,10 @@ fn boot_board(
     (eng, ctx)
 }
 
-fn board_slot_digests(bundle: &Eip8559BoardFreezeResponseV25) -> Vec<[u8; 32]> {
-    bundle
-        .slots
-        .iter()
-        .map(|s| {
-            let mut c = Closed::default();
-            let pairs: Vec<(u32, u32)> =
-                s.closed_intervals.iter().map(|i| (i.first, i.last)).collect();
-            c.import(&pairs).unwrap();
-            compute_slot_handover_digest(
-                &bundle.genesis_validators_root,
-                &s.xmss_pk.try_to_array().unwrap(),
-                &c,
-                s.highest_block_slot,
-                s.highest_source_epoch.zip(s.highest_target_epoch),
-            )
-            .unwrap()
-        })
-        .collect()
-}
-
 fn board_slot_to_import_req(
     bundle: &Eip8559BoardFreezeResponseV25,
     slot_idx: usize,
     target_slot_id: u8,
-    digests: &[[u8; 32]],
 ) -> Eip8559ImportRequestV25 {
     let s = &bundle.slots[slot_idx];
     Eip8559ImportRequestV25 {
@@ -100,10 +77,11 @@ fn board_slot_to_import_req(
         source_anchor_gen: Some(bundle.source_anchor_gen),
         source_manifest_hash: Some(bundle.source_manifest_hash),
         source_device_pk: Some(bundle.source_device_pk),
-        handover_attestation_sig: Some(bundle.handover_attestation_sig),
+        handover_attestation_sig: Some(s.handover_attestation_sig),
         require_verified_tombstone: true,
         target_nonce: Some(bundle.target_nonce),
-        board_slot_digests: Some(digests.to_vec()),
+        signed_blocks: Vec::new(),
+        signed_attestations: Vec::new(),
     }
 }
 
@@ -192,7 +170,7 @@ fn multislot_atomic_freeze_phase_a_crash_f3_reexport_board_c_replay_and_board_b_
     else {
         panic!("expected Eip8559BoardFrozen")
     };
-    assert_eq!(bundle.attest_schema_version, HANDOVER_ATTEST_SCHEMA_VERSION_V3);
+    assert_eq!(bundle.attest_schema_version, ATTEST_SCHEMA_VERSION_V1);
     assert_eq!(bundle.slots.len(), 3);
     // Slots MUST be canonically sorted by xmss_pk ascending.
     assert!(bundle.slots.windows(2).all(|w| w[0].xmss_pk.as_bytes() < w[1].xmss_pk.as_bytes()));
@@ -239,10 +217,9 @@ fn multislot_atomic_freeze_phase_a_crash_f3_reexport_board_c_replay_and_board_b_
         assert_eq!(ic.xmss_pk.as_ref().unwrap(), pk);
     }
 
-    // Board C: 3-shot multi-slot v3 replay attack + cross-board admin replay -> 0 RPMB writes!
-    let digests = board_slot_digests(&bundle);
+    // Board C: 3-shot multi-slot #13059 replay attack + cross-board admin replay -> 0 RPMB writes!
     let writes_c = eng_c.storage().raw_write_counter;
-    let shot_a = board_slot_to_import_req(&bundle, 0, bundle.slots[0].slot_id, &digests);
+    let shot_a = board_slot_to_import_req(&bundle, 0, bundle.slots[0].slot_id);
     assert_eq!(
         eng_c.handle_eip8559_import_v25(&make_v5_admin_frame(ctx_c, &admin, nonce_c + 1, &AdminActionV25::Eip8559Import(shot_a.clone()))),
         Err(TaError::PolicyViolation)
@@ -271,10 +248,10 @@ fn multislot_atomic_freeze_phase_a_crash_f3_reexport_board_c_replay_and_board_b_
     assert_eq!(eng_c.storage().raw_write_counter, writes_c);
     assert!(eng_c.handle_status_v25().unwrap().slots.iter().all(|s| s.handover_state == SlotHandoverStateV25::HandoverLocked));
 
-    // Board B unlocks all 3 slots using the v3 whole-board bundle!
+    // Board B unlocks all 3 slots using the #13059 per-slot signed whole-board bundle!
     for (idx, s) in bundle.slots.iter().enumerate() {
         nonce_b += 1;
-        let req = board_slot_to_import_req(&bundle, idx, s.slot_id, &digests);
+        let req = board_slot_to_import_req(&bundle, idx, s.slot_id);
         let resp = eng_b
             .handle_eip8559_import_v25(&make_v5_admin_frame(ctx_b, &admin, nonce_b, &AdminActionV25::Eip8559Import(req)))
             .unwrap();

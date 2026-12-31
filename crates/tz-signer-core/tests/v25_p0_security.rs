@@ -28,7 +28,7 @@ use tz_signer_wire::pq_v25::{
     V25ConsensusDuty, V5Mode,
 };
 use tz_signer_wire::pq_v25_ext::{
-    BootStateV25, Eip8483PqDataV25, PromoteProductionCeremonyV25, SignEip8483PopV25, SignV25Request,
+    BootStateV25, PromoteProductionCeremonyV25, SignEip8483PopV25, SignV25Request,
     StorageFaultV25, ValidatorTargetV25,
 };
 use tz_signer_wire::{encode_frame, EpochLease, NetworkClass, TaError, ValidatorSlotId, VoluntaryExit};
@@ -125,7 +125,7 @@ fn security_fix_2_pop_bad_upper_path_consumes_admin_nonce_and_xmss_leaf_atomical
             count: 4,
         })
         .unwrap();
-    let pk = done.xmss_pk.unwrap();
+    let _pk = done.xmss_pk.unwrap();
     let AdminResponseV25::ValidatorGenerated(vinfo) = eng
         .handle_admin_v25(&sign_hybrid(
             2,
@@ -145,14 +145,10 @@ fn security_fix_2_pop_bad_upper_path_consumes_admin_nonce_and_xmss_leaf_atomical
         5,
         &AdminActionV25::SignEip8483Pop(SignEip8483PopV25 {
             slot_id: 0,
-            role: Erc8517Role::Validator,
-            pq_data: make_pq_data(Erc8517Role::Validator, &pk),
+            bls_pk: vinfo.bls_pk.unwrap(),
             pop_leaf: Some(0xFFFF_FC00),
             chain_id: CHAIN_ID,
             genesis_validators_root: GVR,
-            contract_domain: CONTRACT_DOMAIN,
-            bls_pk: vinfo.bls_pk,
-            erc8517_account: None,
             upper_path: Some(bad_upper),
         }),
     );
@@ -208,8 +204,9 @@ fn eip8483_validator_80b_builder_40b_arbitrary_pop_leaf_burn_before_sign_and_ant
     };
     let v_pk = v_info.xmss_pk.clone().unwrap();
 
-    // Wrong pq_data length (40 B for Validator) rejected!
-    let wrong_len_pq = Eip8483PqDataV25::try_from_slice(Erc8517Role::Builder, v_pk.as_bytes()).unwrap();
+    // Mismatched bls_pk for Validator slot is rejected!
+    let mut wrong_bls = v_info.bls_pk.unwrap();
+    wrong_bls[0] ^= 0xFF;
     assert_eq!(
         eng.handle_admin_v25(&make_v5_admin_frame(
             ctx,
@@ -217,14 +214,10 @@ fn eip8483_validator_80b_builder_40b_arbitrary_pop_leaf_burn_before_sign_and_ant
             nonce + 1,
             &AdminActionV25::SignEip8483Pop(SignEip8483PopV25 {
                 slot_id: 0,
-                role: Erc8517Role::Validator,
-                pq_data: wrong_len_pq,
+                bls_pk: wrong_bls,
                 pop_leaf: Some(5),
                 chain_id: CHAIN_ID,
                 genesis_validators_root: GVR,
-                contract_domain: CONTRACT_DOMAIN,
-                bls_pk: v_info.bls_pk,
-                erc8517_account: Some(1),
                 upper_path: None,
             }),
         )),
@@ -236,14 +229,10 @@ fn eip8483_validator_80b_builder_40b_arbitrary_pop_leaf_burn_before_sign_and_ant
     eng.storage_mut().fail_next_raw_write = Some(V5_OBJ_ANCHOR.to_vec());
     let pop_v_req = SignEip8483PopV25 {
         slot_id: 0,
-        role: Erc8517Role::Validator,
-        pq_data: make_pq_data(Erc8517Role::Validator, &v_pk),
+        bls_pk: v_info.bls_pk.unwrap(),
         pop_leaf: Some(5),
         chain_id: CHAIN_ID,
         genesis_validators_root: GVR,
-        contract_domain: CONTRACT_DOMAIN,
-        bls_pk: v_info.bls_pk,
-        erc8517_account: Some(1),
         upper_path: None,
     };
     assert_eq!(

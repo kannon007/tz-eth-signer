@@ -16,8 +16,8 @@ use tz_signer_wire::pq_v25::{
     Erc8517Role, GenerateValidatorRequestV25, V25ConsensusDuty, V5Mode,
 };
 use tz_signer_wire::pq_v25_ext::{
-    BootStateV25, Eip8483PqDataV25, Eip8559ExportRequestV25, SignEip8483PopV25, SignV25Request,
-    StorageFaultV25, ValidatorTargetV25,
+    BootStateV25, Eip8559ExportRequestV25, SignEip8483PopV25, SignV25Request, StorageFaultV25,
+    ValidatorTargetV25,
 };
 use tz_signer_wire::*;
 
@@ -122,8 +122,6 @@ fn file_backed_v5_bootstrap_sign_cold_reboot_and_freeze_tombstone() {
         panic!()
     };
     let pk = info.xmss_pk.clone().unwrap();
-    let mut pq_bytes = pk.as_bytes().to_vec();
-    pq_bytes.extend_from_slice(&[0x55; 40]);
     let AdminResponseV25::Eip8483PopSigned { signature, .. } = eng
         .handle_admin_v25(&sign_admin(
             &dev_pk,
@@ -132,14 +130,10 @@ fn file_backed_v5_bootstrap_sign_cold_reboot_and_freeze_tombstone() {
             2,
             &AdminActionV25::SignEip8483Pop(SignEip8483PopV25 {
                 slot_id: 0,
-                role: Erc8517Role::Validator,
-                pq_data: Eip8483PqDataV25::try_from_slice(Erc8517Role::Validator, &pq_bytes).unwrap(),
+                bls_pk: info.bls_pk.unwrap(),
                 pop_leaf: Some(0),
                 chain_id: CHAIN_ID,
                 genesis_validators_root: GVR,
-                contract_domain: [0x33; 32],
-                bls_pk: info.bls_pk,
-                erc8517_account: Some(0),
                 upper_path: None,
             }),
         ))

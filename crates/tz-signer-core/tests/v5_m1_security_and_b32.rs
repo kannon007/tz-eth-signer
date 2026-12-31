@@ -89,9 +89,8 @@ fn stage_b32_slot(
     let AdminResponseV25::Eip8483PopSigned { signature, .. } = eng.handle_admin_v25(&make_v5_admin_frame(
         ctx, admin, *nonce,
         &AdminActionV25::SignEip8483Pop(SignEip8483PopV25 {
-            slot_id: slot, role: Erc8517Role::Validator, pq_data: make_pq_data(Erc8517Role::Validator, &pk),
-            pop_leaf: Some(u32::MAX - 2), chain_id: CHAIN_ID, genesis_validators_root: GVR,
-            contract_domain: CONTRACT_DOMAIN, bls_pk: vinfo.bls_pk, erc8517_account: None, upper_path: Some(upper.clone()),
+            slot_id: slot, bls_pk: vinfo.bls_pk.unwrap(), pop_leaf: Some(u32::MAX - 2),
+            chain_id: CHAIN_ID, genesis_validators_root: GVR, upper_path: Some(upper.clone()),
         }),
     )).unwrap() else { panic!("expected PoP") };
     *nonce += 1;

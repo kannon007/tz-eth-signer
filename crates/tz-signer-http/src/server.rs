@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Path, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -57,6 +57,8 @@ impl Default for HttpServerConfig {
 pub(crate) struct AppState {
     pub(crate) scheduler: Arc<GroupCommitScheduler>,
     enable_metrics: bool,
+    #[cfg(feature = "experimental-suites")]
+    enable_v25_dev_routes: bool,
 }
 
 /// Builds the Consensus HTTP router for `--bind`.
@@ -68,6 +70,8 @@ pub fn build_router(scheduler: Arc<GroupCommitScheduler>, cfg: &HttpServerConfig
     let state = AppState {
         scheduler,
         enable_metrics: cfg.enable_metrics,
+        #[cfg(feature = "experimental-suites")]
+        enable_v25_dev_routes: cfg.enable_v25_dev_routes,
     };
     let mut router = Router::new()
         .route("/upcheck", get(handle_upcheck))
@@ -96,6 +100,8 @@ pub fn build_admin_router(scheduler: Arc<GroupCommitScheduler>, cfg: &HttpServer
     let state = AppState {
         scheduler,
         enable_metrics: cfg.enable_metrics,
+        #[cfg(feature = "experimental-suites")]
+        enable_v25_dev_routes: cfg.enable_v25_dev_routes,
     };
     let mut router = Router::new()
         .route("/api/v1/tz/status", get(|State(st): State<AppState>| async move { proxy_cmd(&st, CMD_GET_STATUS, Bytes::new()).await }))
@@ -132,14 +138,33 @@ async fn handle_upcheck(State(st): State<AppState>, headers: HeaderMap) -> Respo
     }
 }
 
-async fn handle_bls_pubkeys(State(st): State<AppState>) -> Response {
-    match st.scheduler.get_pubkeys().await {
-        Ok(list) => {
-            let pks: Vec<String> = list.into_iter().filter(|v| !v.tombstoned)
-                .filter_map(|v| v.bls_pk.map(|pk| encode_hex_0x(&pk))).collect();
-            (StatusCode::OK, Json(pks)).into_response()
+#[derive(Deserialize)]
+struct PubkeysQuery {
+    #[serde(default)]
+    scheme: Option<String>,
+}
+
+async fn handle_bls_pubkeys(
+    State(st): State<AppState>,
+    Query(query): Query<PubkeysQuery>,
+) -> Response {
+    match query.scheme.as_deref() {
+        None | Some("bls") => match st.scheduler.get_pubkeys().await {
+            Ok(list) => {
+                let pks: Vec<String> = list.into_iter().filter(|v| !v.tombstoned)
+                    .filter_map(|v| v.bls_pk.map(|pk| encode_hex_0x(&pk))).collect();
+                (StatusCode::OK, Json(pks)).into_response()
+            }
+            Err(e) => schedule_err_response(e),
+        },
+        Some("leanxmss") => {
+            #[cfg(feature = "experimental-suites")]
+            if st.enable_v25_dev_routes {
+                return crate::v25_remote_api::handle_eth2_pubkeys_leanxmss(&st).await;
+            }
+            json_err(StatusCode::NOT_FOUND, "leanxmss routes disabled".into())
         }
-        Err(e) => schedule_err_response(e),
+        Some(other) => json_err(StatusCode::BAD_REQUEST, format!("unsupported scheme: {other}")),
     }
 }
 
@@ -149,6 +174,17 @@ async fn handle_bls_sign(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    #[cfg(feature = "experimental-suites")]
+    if st.enable_v25_dev_routes {
+        let stripped = pubkey_str.strip_prefix("0x").or_else(|| pubkey_str.strip_prefix("0X")).unwrap_or(&pubkey_str);
+        if stripped.len() == 80 {
+            let pk = match crate::v25_dto::parse_v25_pubkey(&pubkey_str) {
+                Ok(pk) => pk,
+                Err(e) => return json_err(StatusCode::BAD_REQUEST, e.0),
+            };
+            return crate::v25_remote_api::handle_eth2_sign_v25(&st, pk, headers, body).await;
+        }
+    }
     let pubkey = match parse_bls_pubkey(&pubkey_str) {
         Ok(pk) => pk,
         Err(e) => return json_err(StatusCode::BAD_REQUEST, e.0),

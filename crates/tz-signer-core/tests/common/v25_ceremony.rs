@@ -12,7 +12,16 @@ pub fn stage_ceremony_at_chunk_4095_tail(
     seed: [u8; 32],
 ) -> (V25ProductionCeremony, Vec<[u8; 20]>) {
     let pp = lean_xmss_v25::production_public_param(&seed);
-    let mut ceremony = V25ProductionCeremony::new(slot_id, mode, role, None, seed);
+    let vrf_seed = (role == Erc8517Role::Validator).then_some([0x9Du8; 32]);
+    let mut ceremony = V25ProductionCeremony::new(slot_id, mode, role, None, seed, vrf_seed);
+    if let Some(ref mut vrf) = ceremony.vrf {
+        // batch = 4_194_303 = (1<<22)-1 has all 22 bits set, so all 22 frontier slots are occupied.
+        for (i, slot) in vrf.frontier.iter_mut().enumerate() {
+            slot[0] = 0xD0;
+            slot[1] = i as u8;
+        }
+        vrf.next_batch = 4_194_303;
+    }
     for c in 0..4095u16 {
         let mut node = [0u8; 20];
         node[0] = 0xC0;

@@ -5,7 +5,7 @@
   },
   "data": [
     {
-      "pubkey": "0x889f69abb1bc70cc4c57231d03bbdc473d2e58237d10929a1a17fb3e13af1e407dd4844ebd146c06",
+      "pubkey": "0x82fb69ed2a8f83cc1753856e82009913b89389c21bfdcb21e81efa77e1daa7d0d100553f58d96406",
       "used_leaf_ranges": [
         {
           "first": "0",
@@ -22,15 +22,7 @@
           "source_epoch": "0",
           "target_epoch": "1"
         }
-      ],
-      "tz_handover": {
-        "attest_schema_version": 2,
-        "slot_id": 0,
-        "mode": "orbit",
-        "frozen": false,
-        "source_init_id": "0xf597715c94f799fe3d9bb3e5b09b6c50d5b7a7a058acd24c968f96476975d3be",
-        "source_device_pk": "0xfeefe9c682fd9275243c5095b0d1bba4e43512cd605c782f664cd6837205ed07"
-      }
+      ]
     }
   ]
 }

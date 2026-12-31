@@ -23,8 +23,6 @@ use tz_signer_http::transport::{InProcessTransport, DEFAULT_TA_UUID};
 use tz_signer_wire::pq_v25::{Erc8517Role, V5Mode};
 
 const GVR_HEX: &str = "0x4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b";
-const CONTRACT_DOMAIN_HEX: &str =
-    "0x2222222222222222222222222222222222222222222222222222222222222222";
 
 fn dummy_targs() -> TransportArgs {
     TransportArgs {
@@ -144,7 +142,7 @@ fn dpa_lockout_not_auto_unlocked_by_eip8559_import_and_reset_by_v25_reset_dpa() 
 
     // Promote a finalized b = 32 slot 0 so bad upper_path triggers DPA strikes.
     let mut ceremony =
-        V25ProductionCeremony::new(0, V5Mode::Orbit, Erc8517Role::Builder, None, [0x99; 32]);
+        V25ProductionCeremony::new(0, V5Mode::Orbit, Erc8517Role::Builder, None, [0x99; 32], None);
     ceremony.gen = 1;
     ceremony.next_chunk = V25_PRODUCTION_CHUNKS;
     ceremony.next_subchunk = 0;
@@ -175,16 +173,20 @@ fn dpa_lockout_not_auto_unlocked_by_eip8559_import_and_reset_by_v25_reset_dpa() 
     let bad_witness_path = tmp.path().join("bad_upper_path.json");
     let bad_nodes: Vec<String> = (0..22).map(|i| encode_hex_0x(&[i as u8; 20])).collect();
     fs::write(&bad_witness_path, serde_json::to_string(&bad_nodes).unwrap()).unwrap();
+    let bld_bls = tz_signer_core::crypto::bls::BlsSecretKey::from_bytes(&[0x55; 32])
+        .unwrap()
+        .public_key()
+        .unwrap();
+    let bld_bls_hex = encode_hex_0x(&bld_bls);
     for strike in 1..=3u64 {
         let err = execute(
             Command::V25SignPop(V25SignPopArgs {
                 slot_id: 0,
-                role: "builder".into(),
-                pq_data: None,
+                bls_pk: Some(bld_bls_hex.clone()),
                 pop_leaf: Some(0),
-                contract_domain: CONTRACT_DOMAIN_HEX.into(),
-                bls_pk: None,
-                erc8517_account: None,
+                sweep_threshold: 2048,
+                lip46_node_operator_id: None,
+                lip46_key_index: None,
                 upper_path: Some(format!("@{}", bad_witness_path.display())),
                 out: None,
                 auth: auth.clone(),
@@ -247,6 +249,7 @@ fn dpa_lockout_not_auto_unlocked_by_eip8559_import_and_reset_by_v25_reset_dpa() 
             allow_unfrozen_merge: true,
             require_tombstone: false,
             confirm_signer_stopped: true,
+            expect_all_locked_unlocked: false,
             auth: auth.clone(),
             transport: dummy_targs(),
         }),
@@ -295,12 +298,17 @@ fn v25_cli_ceremony_generate_status_and_promote_flow() {
 
     // Persist finalized ceremony frontier and reopen SignerEngine cleanly from storage.
     let expected_root = [0xABu8; 20];
-    let mut ceremony =
-        V25ProductionCeremony::new(2, V5Mode::Orbit, Erc8517Role::Validator, None, [0x77; 32]);
+    let mut ceremony = V25ProductionCeremony::new(
+        2, V5Mode::Orbit, Erc8517Role::Validator, None, [0x77; 32], Some([0x88; 32]),
+    );
     ceremony.gen = 2;
     ceremony.next_chunk = V25_PRODUCTION_CHUNKS;
     ceremony.next_subchunk = 0;
     ceremony.final_root = Some(expected_root);
+    if let Some(ref mut vrf) = ceremony.vrf {
+        vrf.next_batch = 1 << 22;
+        vrf.final_root = Some([0xEF; 40]);
+    }
     let expected_pk = ceremony.public_key().unwrap();
     let raw_cer = ceremony.encode().unwrap();
 

@@ -1,0 +1,42 @@
+{
+  "metadata": {
+    "interchange_format_version": "6",
+    "genesis_validators_root": "0x212f13fc4df078b6cb7db228f1c8307566dcecf900867401a92023d7ba99cb5f"
+  },
+  "data": [
+    {
+      "pubkey": "0x566e9bf8a5b54a44564857d7a5e0b030eaf39648c6bd606b696f47c614ac77c775f2953cdce9e084",
+      "used_leaf_ranges": [
+        {
+          "first": "0",
+          "last": "15"
+        }
+      ],
+      "signed_blocks": [
+        {
+          "slot": "128"
+        }
+      ],
+      "signed_attestations": [
+        {
+          "source_epoch": "3",
+          "target_epoch": "4"
+        }
+      ],
+      "source_frozen": true,
+      "handover_attestation": {
+        "attest_schema_version": "1",
+        "profile": "optee-rpmb-v5",
+        "source_device_id": "0xcd0741beeabb0887d26bb04ce183c854e588090c86f5876628578a6e92906f31",
+        "revocation_receipt": "0x545a414e000000000000000076acf1c2483c8450e58d97fce05dfc541159e9bab274e64dd7663aa37014b29d01000000",
+        "evidence": {
+          "source_init_id": "0x54937ae64cfbda73ec027b4a43ce636ea2d92186447f60c0afd65a1d73cc723a",
+          "source_anchor_gen": "12",
+          "source_manifest_hash": "0x812556b5dfe55e4dbb5672c55438fe5952522516e0f875278d6dd950d37d2dc0",
+          "handover_digest": "0x5276346c18b6b9e7a985e34feafebbb19e091457af6911f28169771eacfebfd9",
+          "signature": "0x1314f997bff5e95359c10c32667190a4e2cadf135f055f62df57bccc4462e553396c578aa4e2ad9ea16589590fbf90a7ee5d93466fea370fbf81306716d14006"
+        }
+      }
+    }
+  ]
+}

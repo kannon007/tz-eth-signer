@@ -172,7 +172,7 @@ fn transport_v25_read_only_and_capacity_contracts() {
 #[cfg(all(feature = "experimental-suites", feature = "v25-dev-unlocked"))]
 mod v25_unlocked_routes {
     use super::*;
-    use common::v25::{make_v5_init_request, make_v5_pq_data, sign_v5_admin};
+    use common::v25::{make_v5_init_request, sign_v5_admin};
     use common::{
         build_client_tls_from_pems, fork_info_json, generate_dual_tier_mtls_fixture, CAPELLA_FV,
         CHAIN_ID, GFV, GVR,
@@ -277,10 +277,8 @@ mod v25_unlocked_routes {
         let pk = vinfo.xmss_pk.clone().unwrap();
 
         let pop_f = sign_v5_admin(&dev_pk, &init_id, &admin, 2, &AdminActionV25::SignEip8483Pop(SignEip8483PopV25 {
-            slot_id: 0, role: Erc8517Role::Validator,
-            pq_data: make_v5_pq_data(Erc8517Role::Validator, &pk),
-            pop_leaf: Some(0), chain_id: CHAIN_ID, genesis_validators_root: GVR,
-            contract_domain: [0x5A; 32], bls_pk: vinfo.bls_pk, erc8517_account: Some(0), upper_path: None,
+            slot_id: 0, bls_pk: vinfo.bls_pk.unwrap(), pop_leaf: Some(0),
+            chain_id: CHAIN_ID, genesis_validators_root: GVR, upper_path: None,
         }));
         let (st, raw) = mtls_request_h1(
             admin_addr, Arc::clone(&admin_cli), Method::POST, "/api/v1/tz/v25/admin",
@@ -391,7 +389,7 @@ mod v25_unlocked_routes {
             frozen: false, source_init_id: None, source_anchor_gen: None,
             source_manifest_hash: None, source_device_pk: None,
             handover_attestation_sig: None, require_verified_tombstone: false, target_nonce: None,
-            board_slot_digests: None,
+            signed_blocks: Vec::new(), signed_attestations: Vec::new(),
         }));
         let (st, raw) = mtls_request_h1(
             admin_addr, Arc::clone(&admin_cli), Method::POST, "/api/v1/tz/v25/eip8559/import",

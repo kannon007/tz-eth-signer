@@ -186,6 +186,7 @@ pub fn get_pubkeys_v5(store: &V5CleanSlateStore) -> Result<GetPubkeysResponseV25
             slot_id: ValidatorSlotId(u16::from(e.slot_id)),
             bls_pk: e.bls_pk,
             xmss_pk: e.xmss_pk.map(LeanXmssV25PublicKey::from_bytes),
+            vrf_root: e.vrf_root,
             xmss_root_finalized: e.xmss_finalized,
         })
         .collect();

@@ -79,6 +79,14 @@ pub const fn pcache_object_id(slot_id: u8) -> [u8; 22] {
     out
 }
 
+/// Formats `tz_signer_v5_vrfcache_{slot_id:02}` into a fixed 24-byte stack array (`#![no_std]`).
+pub const fn vrfcache_object_id(slot_id: u8) -> [u8; 24] {
+    let mut out = *b"tz_signer_v5_vrfcache_00";
+    out[22] = b'0' + (slot_id / 10);
+    out[23] = b'0' + (slot_id % 10);
+    out
+}
+
 /// Raw named RPMB object probe result for V5 single-anchor and F4 mutual-exclusion checks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RawObjectState {
@@ -151,6 +159,11 @@ pub fn probe_v5_absent<S: SecureStorage>(storage: &S) -> Result<(), TaError> {
     for slot in 0..V5_PCACHE_SLOT_COUNT {
         let id = pcache_object_id(slot);
         match storage.read_raw_object(&id) {
+            Ok(RawObjectState::Missing) => {}
+            _ => return Err(TaError::StorageError),
+        }
+        let vid = vrfcache_object_id(slot);
+        match storage.read_raw_object(&vid) {
             Ok(RawObjectState::Missing) => {}
             _ => return Err(TaError::StorageError),
         }

@@ -43,7 +43,8 @@ pub fn build_import_cmd(
     let st = eng.handle_status_v25().unwrap();
     let import_pk = st.import_x25519_pk.unwrap();
     let psk = pq_psk_override.unwrap_or_else(|| st.init_id.unwrap());
-    let pt = postcard::to_allocvec(&V5KeyImportSecret { xmss_seed, bls_sk }).unwrap();
+    let vrf_seed = (role == Erc8517Role::Validator).then_some([0x7E; 32]);
+    let pt = postcard::to_allocvec(&V5KeyImportSecret { xmss_seed, bls_sk, vrf_seed }).unwrap();
     let (eph_pk, ciphertext) = encrypt_pq_envelope(
         IMPORT_KEY_V5_DOMAIN,
         &[0x3C; 32],
@@ -98,7 +99,8 @@ pub fn export_to_import_req(
         handover_attestation_sig: exp.handover_attestation_sig,
         require_verified_tombstone,
         target_nonce: exp.target_nonce,
-        board_slot_digests: None,
+        signed_blocks: Vec::new(),
+        signed_attestations: Vec::new(),
     }
 }
 
@@ -159,20 +161,17 @@ pub fn assert_all_5_entrypoints_locked(
         );
     }
     let ctx = board_ctx(eng);
+    let _ = xmss_pk;
     let pop_f = make_v5_admin_frame(
         ctx,
         admin,
         nonce + 1,
         &AdminActionV25::SignEip8483Pop(SignEip8483PopV25 {
             slot_id,
-            role: Erc8517Role::Validator,
-            pq_data: make_pq_data(Erc8517Role::Validator, xmss_pk),
+            bls_pk: bls_pk.unwrap_or_else(|| valid_test_bls_pk(slot_id.wrapping_add(21))),
             pop_leaf: Some(0),
             chain_id: CHAIN_ID,
             genesis_validators_root: GVR,
-            contract_domain: CONTRACT_DOMAIN,
-            bls_pk,
-            erc8517_account: None,
             upper_path: None,
         }),
     );

@@ -253,6 +253,10 @@ fn m2_cli_v25_finalize_tree_backfill_and_offline_witness_builder_roundtrip() {
     cer.next_chunk = V25_PRODUCTION_CHUNKS;
     cer.next_subchunk = 0;
     cer.final_root = Some(computed_root);
+    if let Some(ref mut v) = cer.vrf {
+        v.next_batch = 1 << 22;
+        v.final_root = Some([0x77; 40]);
+    }
     cer.gen += 1;
     let enc_cer = cer.encode().unwrap();
     let st_clone = tr.with_engine(|e| {
@@ -304,6 +308,7 @@ fn m3_cli_whole_board_multislot_freeze_reexport_and_board_b_all_slots_import() {
     let dev_b = st_b["device_attest_pk"].as_str().unwrap().to_string();
 
     // Provision 3 diverse active slots on Board A: Validator Orbit (0), Builder Orbit (1), Validator Fixed (2).
+    let g1_gen = "0x97f1d3a73197d7942695638c4fa9ac0fc3688c4f9774b905a14e3a3f171bac586c55e83ff97a1aeffb3af00adb22c6bb";
     let roles = [("0", "orbit", "validator"), ("1", "orbit", "builder"), ("2", "fixed", "validator")];
     for (sid, mode, role) in roles {
         let g = run_cli(
@@ -312,9 +317,8 @@ fn m3_cli_whole_board_multislot_freeze_reexport_and_board_b_all_slots_import() {
         ).unwrap();
         let xpk = g["xmss_pk"].as_str().unwrap().to_string();
         let bls = g["bls_pk"].as_str().map(str::to_string);
-        let mut pop_args = vec!["v25-sign-pop", "--slot-id", sid, "--role", role, "--pop-leaf", "0", "--signer", &signer_a, "--tee"];
-        if let Some(ref b) = bls { pop_args.extend_from_slice(&["--bls-pk", b]); }
-        let pop = run_cli(Some(&tr_a), &pop_args).unwrap();
+        let pop_bls = bls.as_deref().unwrap_or(g1_gen);
+        let pop = run_cli(Some(&tr_a), &["v25-sign-pop", "--slot-id", sid, "--pop-leaf", "0", "--bls-pk", pop_bls, "--signer", &signer_a, "--tee"]).unwrap();
         let sig = pop["signature"].as_str().unwrap().to_string();
         let mut reg_args = vec!["v25-register", "--slot-id", sid, "--xmss-pk", &xpk, "--proof-of-possession", &sig, "--signer", &signer_a, "--tee"];
         if let Some(ref b) = bls { reg_args.extend_from_slice(&["--bls-pk", b]); }
@@ -346,22 +350,26 @@ fn m3_cli_whole_board_multislot_freeze_reexport_and_board_b_all_slots_import() {
     });
 
     // Save seeds to import onto Board B.
-    let mut seed_files = Vec::new();
-    let mut val_pks = Vec::new();
+    let (mut seed_files, mut vrf_files, mut val_pks) = (Vec::new(), Vec::new(), Vec::new());
     tr_a.with_engine(|e| {
         let vault = e.v5_store().vault.as_ref().unwrap();
         let sdir = e.v5_store().sdir.as_ref().unwrap();
         for sid in 0..3u8 {
-            let seed = vault.slot(sid).unwrap().xmss_seed.unwrap();
+            let slot = vault.slot(sid).unwrap();
             let p = tmp.path().join(format!("seed_{sid}.hex"));
-            write_private_file_atomic(&p, encode_hex_0x(&seed).as_bytes()).unwrap();
+            write_private_file_atomic(&p, encode_hex_0x(&slot.xmss_seed.unwrap()).as_bytes()).unwrap();
             seed_files.push(p);
+            vrf_files.push(slot.vrf_seed.map(|vs| {
+                let vp = tmp.path().join(format!("vrf_{sid}.hex"));
+                write_private_file_atomic(&vp, encode_hex_0x(&vs).as_bytes()).unwrap();
+                vp
+            }));
             val_pks.push(sdir.entries.iter().find(|x| x.slot_id == sid).unwrap().xmss_pk.clone().unwrap());
         }
     });
 
-    // Whole-board atomic freeze via CLI (omitting --slot-id -> attest_schema_version = 3)!
-    let frozen_out = tmp.path().join("board_frozen_v3.json");
+    // Whole-board atomic freeze via CLI (omitting --slot-id -> native #13059 attest_schema_version = "1")!
+    let frozen_out = tmp.path().join("board_frozen_13059.json");
     let frozen_s = frozen_out.to_string_lossy().to_string();
     let exp = run_cli(
         Some(&tr_a),
@@ -371,7 +379,7 @@ fn m3_cli_whole_board_multislot_freeze_reexport_and_board_b_all_slots_import() {
         ],
     )
     .unwrap();
-    assert_eq!(exp["attest_schema_version"], 3);
+    assert_eq!(exp["attest_schema_version"], "1");
     assert_eq!(exp["slot_count"], 3);
     assert_eq!(exp["frozen"], true);
 
@@ -394,20 +402,20 @@ fn m3_cli_whole_board_multislot_freeze_reexport_and_board_b_all_slots_import() {
     // Import all 3 seeds onto Board B pinned to dev_a, then unlock all 3 with --all-slots!
     for (idx, (sid, mode, role)) in roles.iter().enumerate() {
         let sf = seed_files[idx].to_string_lossy().to_string();
-        run_cli(
-            Some(&tr_b),
-            &[
-                "v25-import-validator", "--slot-id", sid, "--log-lifetime", "6",
-                "--mode", mode, "--role", role, "--expected-source-device-pk", &dev_a,
-                "--xmss-seed-file", &sf, "--signer", &signer_b, "--tee",
-            ],
-        )
-        .unwrap();
+        let vf = vrf_files[idx].as_ref().map(|p| p.to_string_lossy().to_string());
+        let mut args = vec![
+            "v25-import-validator", "--slot-id", sid, "--log-lifetime", "6", "--mode", mode,
+            "--role", role, "--expected-source-device-pk", &dev_a, "--xmss-seed-file", &sf,
+            "--signer", &signer_b, "--tee",
+        ];
+        if let Some(ref v) = vf { args.extend_from_slice(&["--vrf-seed-file", v]); }
+        run_cli(Some(&tr_b), &args).unwrap();
     }
     let imp_all = run_cli(
         Some(&tr_b),
         &[
             "v25-import-eip8559", "--file", &reexp_s, "--all-slots", "--require-tombstone",
+            "--expect-all-locked-unlocked",
             "--expected-source-device-pk", &dev_a, "--signer", &signer_b, "--tee",
         ],
     )

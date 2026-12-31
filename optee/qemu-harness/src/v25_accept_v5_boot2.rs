@@ -161,7 +161,8 @@ pub fn run_v5_boot2(state_path: &str) {
             handover_attestation_sig: None,
             require_verified_tombstone: false,
             target_nonce: None,
-            board_slot_digests: None,
+            signed_blocks: Vec::new(),
+            signed_attestations: Vec::new(),
         }),
         &mut st.sig_ledger,
     );

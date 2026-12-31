@@ -5,7 +5,7 @@
   },
   "data": [
     {
-      "pubkey": "0x889f69abb1bc70cc4c57231d03bbdc473d2e58237d10929a1a17fb3e13af1e407dd4844ebd146c06",
+      "pubkey": "0x82fb69ed2a8f83cc1753856e82009913b89389c21bfdcb21e81efa77e1daa7d0d100553f58d96406",
       "used_leaf_ranges": [
         {
           "first": "0",
@@ -23,20 +23,24 @@
           "target_epoch": "2"
         }
       ],
-      "tz_handover": {
-        "attest_schema_version": 2,
-        "slot_id": 0,
-        "mode": "orbit",
-        "frozen": true,
-        "source_init_id": "0xf597715c94f799fe3d9bb3e5b09b6c50d5b7a7a058acd24c968f96476975d3be",
-        "source_device_pk": "0xfeefe9c682fd9275243c5095b0d1bba4e43512cd605c782f664cd6837205ed07",
-        "source_anchor_gen": "9",
-        "source_manifest_hash": "0xfead428ff11a3b5e667a50ecc6a3aa3c958c5dfc66ff5c0f7f34b50b6e54c9be",
-        "target_device_pk": "0xb84db2b6b08b1d7e74ddc7551dc26f4e2084feb02d9d7c8a95c932d9977f19db",
-        "target_nonce": "0x8585858585858585858585858585858585858585858585858585858585858585",
-        "transfer_id": "0xf76d7e134eb0ae97621a166b89870692532ac66c93a1ceff86fa23036bc557c1",
-        "revocation_receipt": "0x545a414e0000000000000000f5361844548a01c973b231feec18cda7512a5afa838cbdb384d5ce6e016dc7bf01000000",
-        "handover_attestation_sig": "0xcfc837545cb8ef6d204fb7a666e00ad451bc50ace2e3daa17a079df9b28755e260e6ea345e7fe5d4f1c1cecddecf141e593dceafca9aab41114cb18f8cc62709"
+      "source_frozen": true,
+      "handover_attestation": {
+        "attest_schema_version": "1",
+        "profile": "optee-rpmb-v5",
+        "source_device_id": "0xfeefe9c682fd9275243c5095b0d1bba4e43512cd605c782f664cd6837205ed07",
+        "target_binding": {
+          "target_device_pk": "0xb84db2b6b08b1d7e74ddc7551dc26f4e2084feb02d9d7c8a95c932d9977f19db",
+          "target_nonce": "0x8585858585858585858585858585858585858585858585858585858585858585",
+          "transfer_id": "0x925d8884c2e582819e19a55439eb18758827310785479f5372b815bc3fe5ed58"
+        },
+        "revocation_receipt": "0x545a414e00000000000000006dffcfbf2f1a882c13ef936fc395ae77342461514ae0ec2e85c9202e9741555a01000000",
+        "evidence": {
+          "source_init_id": "0xf597715c94f799fe3d9bb3e5b09b6c50d5b7a7a058acd24c968f96476975d3be",
+          "source_anchor_gen": "9",
+          "source_manifest_hash": "0x7a986df568c38301da0f4df519c69b7c7fd936765ef6b7ac02509a0a2c17f6db",
+          "handover_digest": "0xc9af95607de131f4722948e12e700c2a2e20dee4af38c7c822b979d528fad34e",
+          "signature": "0x3563f347c90de11963d7fddb4a0d1d825aab8a5317aaea2eec17d8f3ed9aa2a7c0c574239fe1e06af0cd9377ff7388d136437c60cf15ed2a01ee9e9816bee40f"
+        }
       }
     }
   ]

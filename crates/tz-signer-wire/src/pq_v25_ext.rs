@@ -18,8 +18,11 @@ use crate::pq_v25::{
     V5_MAX_VALIDATORS_WIRE,
 };
 use crate::pq_v25_handover::SlotHandoverStateV25;
+use crate::pq_v25_vrf::V25_VRF_ROOT_LEN;
 use crate::types::{Bytes32, Bytes48, Root};
 use crate::TaError;
+
+pub const V5_MAX_HANDOVER_HISTORY_ENTRIES: usize = 64;
 
 fn deserialize_pq_data<'de, D>(de: D) -> Result<Vec<u8>, D::Error>
 where
@@ -119,6 +122,8 @@ pub struct ValidatorSlotSummaryV25 {
     pub role: Erc8517Role,
     pub erc8517_account: Option<u32>,
     pub xmss_pk: Option<LeanXmssV25PublicKey>,
+    #[serde(with = "crate::codec::opt_fixed_bytes")]
+    pub vrf_root: Option<[u8; V25_VRF_ROOT_LEN]>,
     pub finalized: bool,
     pub tombstoned: bool,
     pub dpa_strikes: u8,
@@ -174,19 +179,17 @@ impl Eip8483PqDataV25 {
     }
 }
 
-/// Secure-World EIP-8483 Proof-of-Possession signing payload (Validator 80 B / Builder 40 B).
+/// Secure-World EIP-8483 (12/29) Proof-of-Possession signing request.
+/// The TA authoritatively selects `role`, `pq_data` (80 B Validator with non-zero `vrf_root` /
+/// 40 B Builder), and domain (`VALIDATOR_POP_DOMAIN` / `BUILDER_POP_DOMAIN`).
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SignEip8483PopV25 {
     pub slot_id: u8,
-    pub role: Erc8517Role,
-    pub pq_data: Eip8483PqDataV25,
+    #[serde(with = "crate::codec::fixed_array")]
+    pub bls_pk: Bytes48,
     pub pop_leaf: Option<u32>,
     pub chain_id: u64,
     pub genesis_validators_root: Root,
-    pub contract_domain: Bytes32,
-    #[serde(with = "crate::codec::opt_fixed_bytes")]
-    pub bls_pk: Option<Bytes48>,
-    pub erc8517_account: Option<u32>,
     #[serde(deserialize_with = "opt_exact_upper_path")]
     pub upper_path: Option<Vec<[u8; 20]>>,
 }
@@ -196,11 +199,10 @@ impl SignEip8483PopV25 {
         if (self.slot_id as usize) >= V5_MAX_VALIDATORS_WIRE
             || self.chain_id == 0
             || self.genesis_validators_root == [0u8; 32]
-            || !self.pq_data.matches_role(self.role)
+            || self.bls_pk == [0u8; 48]
         {
             return Err(TaError::PolicyViolation);
         }
-        let _ = self.pq_data.try_xmss_pubkey().map_err(|_| TaError::InvalidFrame)?;
         Ok(())
     }
 }
@@ -247,6 +249,7 @@ pub struct Eip8559ExportResponseV25 {
     pub source_anchor_gen: Option<u64>,
     pub source_manifest_hash: Option<[u8; 32]>,
     pub transfer_id: Option<Bytes32>,
+    pub handover_digest: Option<Bytes32>,
     #[serde(with = "crate::codec::opt_fixed_bytes")]
     pub handover_attestation_sig: Option<[u8; 64]>,
     pub target_device_pk: Option<[u8; 32]>,
@@ -264,6 +267,10 @@ pub struct Eip8559ImportRequestV25 {
     pub highest_block_slot: Option<u64>,
     pub highest_source_epoch: Option<u64>,
     pub highest_target_epoch: Option<u64>,
+    #[serde(deserialize_with = "crate::bounded::deserialize_vec::<_, _, V5_MAX_HANDOVER_HISTORY_ENTRIES>")]
+    pub signed_blocks: Vec<(u64, Option<Root>)>,
+    #[serde(deserialize_with = "crate::bounded::deserialize_vec::<_, _, V5_MAX_HANDOVER_HISTORY_ENTRIES>")]
+    pub signed_attestations: Vec<(u64, u64, Option<Root>)>,
     #[serde(with = "crate::codec::opt_fixed_bytes")]
     pub source_revocation_receipt: Option<[u8; V5_ANCHOR_LEN]>,
     pub transfer_id: Bytes32,
@@ -276,10 +283,6 @@ pub struct Eip8559ImportRequestV25 {
     pub handover_attestation_sig: Option<[u8; 64]>,
     pub require_verified_tombstone: bool,
     pub target_nonce: Option<Bytes32>,
-    /// Optional ordered per-slot digests (`1..=48`) for whole-board `attest_schema_version = 3`
-    /// verification (`None` = legacy `v2` single-slot verification).
-    #[serde(deserialize_with = "crate::bounded::deserialize_opt_vec::<_, _, V5_MAX_VALIDATORS_WIRE>")]
-    pub board_slot_digests: Option<Vec<[u8; 32]>>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
