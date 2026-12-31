@@ -6,19 +6,30 @@ Hardware-isolated Ethereum validator remote signer built for **Arm TrustZone + O
 
 1. **Production BLS V4.1 (Default, `TA_FEATURES=""`)**:
    - `#![no_std]` OP-TEE TA (`tz-signer-ta` + `tz-signer-core`, `blst 0.3.17`), 6-object crash-atomic A/B RPMB (`SWM_V4_RECORD_SIZE = 84 B`, `TZV4` on-disk layout compatible), EIP-3076 slashing protection, `EpochLease` + hardware `CNTPCT_EL0` burst guard, M-of-N Ed25519 governance, ERC-2335 keystore import (`HKDF(X25519 || pq_psk)`), and dual-tier mTLS `tz-signer-http` (`--bind` vs `--admin-bind`, all 18 Phase0..Gloas Web3Signer v1.4.0 duties).
-   - **G1 strict isolation**: default builds have **0 dependency reachability** to `tz-v5`, `lean_xmss_v25`, or `keccak256_v25`, and `tz_v5::production_pq_enabled()` stays `false` (G6).
+   - **G1 strict isolation**: default builds have **0 dependency reachability** to `tz-v5`, `lean_xmss_v25`, or `keccak256_v25`, **0 Git dependencies**, and `tz_v5::production_pq_enabled()` stays `false` (G6).
 2. **V5 Clean-Slate PQ (`--features experimental-suites,v25-dev-unlocked`, Verification Only)**:
    - 48-slot multi-object RPMB (`BootSeal`, `Vault_v5`, `SDir_v5`, `SwmTableV5` `4,105 B`, `Cold_v5`, `FreezeBundleRecordV5` `TZF2`, `ManifestV5`, single crash-atomic `AnchorV5` = `19` RPMB frames/commit), bidirectional F4 mutual exclusion vs V4 disks, `TZ-SIGNER-ADMIN-V6` hardware-bound hybrid PQ governance, `ERC-8517` SLIP-0010 derivation, 12/29 `EIP-8483` dual domains + `leanVRF` + Lido `LIP-46`, Izar 6 consensus duties (`compute_signing_root || [0;8]`), unified single/multi-slot `#13059` EIP-8559 target-board-bound freeze + `0`-write F3 re-export, and `544 B` `.tzw5`/`.tzvr5` offline witness pipeline.
-   - Measured AArch64 OP-TEE `4.11.0` S-EL0 footprint (`12 MiB` heap / `256 KiB` stack): **`11,160 B`** resident heap, **`101,017 B`** peak heap, **`45,024 B`** peak stack, **`19`** RPMB frames/hot commit.
+   - Live AArch64 OP-TEE `4.11.0` S-EL0 footprint (`12 MiB` heap / `256 KiB` stack): **`13,144 B`** resident heap, **`118,188 B`** peak heap, **`50,544 B`** peak stack, **`19`** RPMB frames/hot commit.
 
 ## Honest Capability & Verification Boundaries
 
 | Capability | Verified Today (`QEMU ARMv8 OP-TEE 4.11.0`, `RPMB_EMU=1`) | Physical Silicon Target (`STM32MP257F-DK` / `i.MX 8M Plus`, `RPMB_EMU=0`) |
 |---|---|---|
 | **Production BLS V4.1 (`TA_FEATURES=""`)** | Host tests + CI + deterministic AArch64 `:ro` dual build + live QEMU BLS signing & F4 exclusion | Milestone 1: fused Secure Boot, SoC HUK, `CFG_RPMB_TESTKEY=n`, offline `TA_SIGN_KEY` |
-| **V5 PQ (`leanXMSS` + `leanVRF` + `#13059`)** | Full host suite + **8/8** TLA+/TLC formal checks + 4 interop verifiers + live QEMU Phases `1a..3g` | Milestone 1 hardware bring-up + G6 network parameter freeze (`production_pq_enabled()` stays `false`) |
+| **V5 PQ (`leanXMSS` + `leanVRF` + `#13059`)** | Full host suite (`298/298`) + **8/8** TLA+/TLC formal checks + 4 interop verifiers + live QEMU Phases `1a..3g` | Milestone 1 hardware bring-up + G6 network parameter freeze (`production_pq_enabled()` stays `false`) |
 | **`b = 32` (`2^32`) Streaming Ceremony** | Live QEMU subchunks `0..=4` + cold reboot resume + premature promote refusal; tail-4095/promote/22-node `upper_path`/`u32::MAX` verified zero-mock on identical `SignerEngine`/HTTP/CLI | Full on-board endurance & multi-week ceremony run on physical eMMC RPMB |
 | **Hardware Key & TA Signing Policy** | Reference builds dev-signed with `default_ta.pem` (**never deploy**); `REQUIRE_PROD_TA_SIGN_KEY=1` enforced (`exit 2`) | Mandatory offline/HSM `TA_SIGN_KEY` + hardware-fused RPMB OTP key |
+
+## Workspace Layout
+
+| Crate / Directory | Role | Trust World |
+|---|---|---|
+| `crates/tz-signer-ta` | OP-TEE S-EL0 `#![no_std]` TA (`TA_FLAG_SINGLE_INSTANCE \| KEEP_ALIVE`, `PrivateRpmb`) | Secure World |
+| `crates/tz-signer-core` | `#![no_std]` BLS V4.1 + feature-gated V5 Clean-Slate engine, SSZ, EIP-3076, ERC-8517, EIP-8483/8559 | Secure World |
+| `crates/tz-signer-wire` | `#![no_std]` panic-free bounded `postcard` SMC protocol (`0x0001..=0x0017`) | Shared Wire |
+| `crates/tz-v5`, `lean_xmss_v25`, `keccak256_v25` | Standalone `#![no_std]` V5 policy/journal + pinned `bindings-v0.26.0` `leanXMSS` (opt-in only) | Secure World |
+| `crates/tz-signer-http`, `crates/tz-admin-cli` | Dual-tier mTLS Web3Signer daemon (`--bind` / `--admin-bind`), `.tzw5`/`.tzvr5` cache, hybrid PQ admin CLI | Normal World |
+| `formal/`, `optee/` | TLA+/TLC formal safety models (`8/8`) and QEMU ARMv8 OP-TEE `4.11.0` build & live acceptance harness | Verification |
 
 ## 5-Minute Quickstart
 
@@ -58,14 +69,15 @@ bash ./optee/scripts/lodestar_orb_devnet2_harness.sh --dry-run
 
 ## Reproducible AArch64 Reference Build (`v0.6.0`, `TA_FEATURES=""`, Dev-Signed — Do NOT Deploy)
 
-Built twice consecutively in isolated Option-B `:ro` Docker workspaces (`TA_VERSION=1`, `SOURCE_DATE_EPOCH=1700000000`, `0` network fetches, `0` G1 V5/legacy-PQ leakage hits in `strings`/`readelf -aW`/logs, `diff_bytes_outside_sig == 0`); full verification commands and `REQUIRE_PROD_TA_SIGN_KEY=1` checks are in [`audit/v5_validation_report.md`](audit/v5_validation_report.md) §5:
+Built twice consecutively in isolated Option-B `:ro` Docker workspaces (`TA_VERSION=1`, `SOURCE_DATE_EPOCH=1700000000`, `0` network fetches, `0` G1/dead-symbol hits in `strings`/`readelf -aW`/logs, `diff_bytes_outside_sig == 0`, `REQUIRE_PROD_TA_SIGN_KEY=1` enforced with `exit 2`); full command and SHDR/ELF verification in [`audit/v5_validation_report.md`](audit/v5_validation_report.md) §5:
 
 | Artifact (`TA_FEATURES=""`, `HARNESS_FEATURES=""`) | Size (B) | Reproducible SHA-256 |
 |---|---:|---|
-| `ta/7a519e32-1220-49f0-a831-012209abcdef.ta` (SHDR `digest` / ELF) | `PENDING` | `PENDING_DUAL_BUILD_0.6.0` |
-| `bin/tz-qemu-harness` | `PENDING` | `PENDING_DUAL_BUILD_0.6.0` |
-| `bin/tz-signer-http` | `PENDING` | `PENDING_DUAL_BUILD_0.6.0` |
-| `bin/tz-admin-cli` | `PENDING` | `PENDING_DUAL_BUILD_0.6.0` |
+| `ta/7a519e32-1220-49f0-a831-012209abcdef.ta` (SHDR `digest`) | `546,168` (`545,584` ELF) | `e7ad721a1bddc433e3bda08c9a4a5a18cd48a632037279374fc36eb13735b22c` |
+| `ta/7a519e32-1220-49f0-a831-012209abcdef.ta` (stripped ELF) | `545,584` | `27ce2ee49211d42e412f709505ad60a4209fba63dd76e26c669e0b73f9e520dd` |
+| `bin/tz-qemu-harness` | `660,304` | `4c90555e626689f7f2c8686511663c2658b114f9b90f397de0704cef9db23c71` |
+| `bin/tz-signer-http` | `4,796,816` | `a121c831f3140c762d1dbd133d047bd6c691c6827cc1734a5434a812620ed3cf` |
+| `bin/tz-admin-cli` | `3,348,288` | `12cc83a0547d09e0de85f54f7f5deb39de772dd7dca4f34c342219c16881571d` |
 
 ## Documentation Map
 
