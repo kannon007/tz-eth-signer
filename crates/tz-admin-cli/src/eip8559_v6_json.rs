@@ -199,7 +199,7 @@ where
                     out_path.display()
                 )),
                 Err(stderr_err) => Err(format!(
-                    "CRITICAL DOUBLE FAILURE: source board is ALREADY permanently frozen in F3(RevokedTombstone), writing '{}' failed ({write_err}), AND writing/flushing fallback JSON to stderr ALSO failed ({stderr_err}); frozen handover bundle could NOT be persisted to disk or stderr — perform tombstoneless emergency recovery on replacement Board B via `v25-emergency-recover` (explicit leaf skip + monotonic lease advance)",
+                    "CRITICAL DOUBLE FAILURE: source board is ALREADY permanently frozen in F3(RevokedTombstone), writing '{}' failed ({write_err}), AND writing/flushing fallback JSON to stderr ALSO failed ({stderr_err}); FIRST recover the exact frozen bundle read-only (0 RPMB writes, no admin signer required) via `tz-admin-cli v25-export-eip8559 --reexport-frozen --out <writable-path>`; ONLY if the frozen source board is physically destroyed/unreachable, perform last-resort tombstoneless emergency recovery on replacement Board B via `v25-emergency-recover`",
                     out_path.display()
                 )),
             }

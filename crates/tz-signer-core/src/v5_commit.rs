@@ -67,13 +67,40 @@ pub(crate) fn advance_cursors_past_closed(mode: Mode, state: &mut State, closed:
 }
 
 impl V5CleanSlateStore {
+    /// Returns `true` iff the directory entry is active (non-tombstoned in both SDir and Cold).
+    pub fn is_slot_active(&self, entry: &crate::v5_types::V5SdirEntry) -> bool {
+        !entry.tombstoned
+            && self
+                .cold
+                .as_ref()
+                .and_then(|c| c.slot(entry.slot_id))
+                .is_none_or(|cs| !cs.tombstoned)
+    }
+
+    /// Canonical count of active (non-tombstoned) validator/builder slots.
+    pub fn active_slot_count(&self) -> usize {
+        self.sdir
+            .as_ref()
+            .map_or(0, |sd| sd.entries.iter().filter(|e| self.is_slot_active(e)).count())
+    }
+
     /// Fail-closed in-memory F3 synchronization on uncertain/revoked anchor commits.
+    /// Unconditionally clears and zeroizes operational secrets/state (`vault`, `sdir`, `swm`,
+    /// `cold`, `ceremony`, and any prior `revoked_*` cache) so early `?` returns can never leave
+    /// validator seeds resident in RAM.
     pub(crate) fn poison_f3(&mut self, fault: PostSealFault, anchor: Option<AnchorV5>) {
         let c = DiskClassification::F3(fault);
         let (bs, sf) = classification_to_wire(c);
         self.classification = c;
         self.boot_state = bs;
         self.storage_fault = sf;
+        self.vault = None;
+        self.sdir = None;
+        self.swm = None;
+        self.cold = None;
+        self.ceremony = None;
+        self.revoked_freeze_bundle = None;
+        self.revoked_device_attest_sk = None;
         if let Some(a) = anchor {
             self.anchor = Some(a);
         }
@@ -327,7 +354,7 @@ impl V5CleanSlateStore {
                 .vault
                 .as_ref()
                 .map_or_else(Vec::new, |v| v.admin_xmss_last_leaves.clone()),
-            active_slot_count: slots.len() as u8,
+            active_slot_count: self.active_slot_count() as u8,
             slots,
             active_ceremony,
             telemetry,

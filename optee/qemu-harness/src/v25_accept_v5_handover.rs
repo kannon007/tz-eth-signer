@@ -395,6 +395,11 @@ pub fn run_v5_boot4_handover_reboot(state_path: &str) {
     assert_eq!(EXPECTED_REBOOT_SIGS, EXPECTED_HANDOVER_SIGS);
     let verified_reboot_sigs =
         assert_phase_ledger(&saved.sig_ledger, "v5-boot4-handover-reboot", EXPECTED_REBOOT_SIGS);
+    crate::v25_accept_v5_ledger::merge_into_global_ledger(
+        state_path,
+        "v5-boot4-handover-reboot",
+        &saved.sig_ledger,
+    );
     let slot0_pk = LeanXmssV25PublicKey::try_from_slice(&saved.slot0_xmss_pk).unwrap();
     let slot1_pk = LeanXmssV25PublicKey::try_from_slice(&saved.slot1_xmss_pk).unwrap();
 

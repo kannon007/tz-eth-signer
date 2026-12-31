@@ -35,7 +35,7 @@ pub mod v5_commit;
 #[cfg(feature = "experimental-suites")]
 pub mod v5_dir_cold;
 #[cfg(feature = "experimental-suites")]
-mod v5_engine;
+pub mod v5_engine;
 #[cfg(feature = "experimental-suites")]
 pub mod v5_entry;
 #[cfg(feature = "experimental-suites")]

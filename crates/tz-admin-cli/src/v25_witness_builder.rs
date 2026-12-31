@@ -89,13 +89,25 @@ pub fn read_tzr5_header(path: &Path) -> Result<Tzr5Header, String> {
     Ok(hdr)
 }
 
-pub fn open_or_create_tzr5(
+/// Opens an existing `.tzr5` checkpoint (strictly verifying its SHA-256 header and
+/// auto-truncating any uncommitted trailing bytes left by an interrupted append BEFORE the header
+/// update), or creates a fresh `.tzr5` file. Rejects corrupt headers or truncated prefixes.
+pub fn open_or_recover_tzr5(
     path: &Path,
     slot_id: u8,
     public_param: [u8; V25_PUBLIC_PARAM_LEN],
-) -> Result<(File, Tzr5Header), String> {
+) -> Result<(File, Tzr5Header, u64), String> {
     if path.exists() {
-        let hdr = read_tzr5_header(path)?;
+        let mut f = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .map_err(|e| format!("open '{}' rw: {e}", path.display()))?;
+        let meta = f.metadata().map_err(|e| format!("stat '{}': {e}", path.display()))?;
+        let mut hdr_buf = [0u8; TZR5_HEADER_LEN];
+        f.read_exact(&mut hdr_buf)
+            .map_err(|e| format!("read .tzr5 header '{}': {e}", path.display()))?;
+        let hdr = Tzr5Header::decode(&hdr_buf)?;
         if hdr.slot_id != slot_id {
             return Err(format!(
                 ".tzr5 '{}' slot_id {} != requested {slot_id}",
@@ -109,12 +121,25 @@ pub fn open_or_create_tzr5(
                 path.display()
             ));
         }
-        let f = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(path)
-            .map_err(|e| format!("open '{}' rw: {e}", path.display()))?;
-        return Ok((f, hdr));
+        let expected_len =
+            TZR5_HEADER_LEN as u64 + u64::from(hdr.completed_subtrees) * (V25_ROOT_LEN as u64);
+        if meta.len() < expected_len {
+            return Err(format!(
+                ".tzr5 file '{}' truncated: length {} < expected {} for {} committed subtrees",
+                path.display(),
+                meta.len(),
+                expected_len,
+                hdr.completed_subtrees
+            ));
+        }
+        let recovered_trailing_bytes = meta.len() - expected_len;
+        if recovered_trailing_bytes > 0 {
+            f.set_len(expected_len)
+                .map_err(|e| format!("truncate uncommitted .tzr5 tail '{}': {e}", path.display()))?;
+            f.sync_all()
+                .map_err(|e| format!("fsync recovered .tzr5 '{}': {e}", path.display()))?;
+        }
+        return Ok((f, hdr, recovered_trailing_bytes));
     }
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent).map_err(|e| format!("mkdir '{}': {e}", parent.display()))?;
@@ -130,10 +155,21 @@ pub fn open_or_create_tzr5(
         .map_err(|e| format!("write .tzr5 header '{}': {e}", path.display()))?;
     f.sync_all()
         .map_err(|e| format!("fsync '{}': {e}", path.display()))?;
+    Ok((f, hdr, 0))
+}
+
+pub fn open_or_create_tzr5(
+    path: &Path,
+    slot_id: u8,
+    public_param: [u8; V25_PUBLIC_PARAM_LEN],
+) -> Result<(File, Tzr5Header), String> {
+    let (f, hdr, _) = open_or_recover_tzr5(path, slot_id, public_param)?;
     Ok((f, hdr))
 }
 
-/// Appends sequential `(subtree_idx, root)` entries into `.tzr5`, flushes data, then updates header.
+/// Appends sequential `(subtree_idx, root)` entries into `.tzr5`, calls `sync_data()` FIRST
+/// so payload bytes are durable on disk before updating the SHA-256-authenticated header, then
+/// writes the header and calls `sync_all()`.
 pub fn append_tzr5_roots(
     file: &mut File,
     hdr: &mut Tzr5Header,
@@ -146,30 +182,32 @@ pub fn append_tzr5_roots(
     let offset = TZR5_HEADER_LEN as u64 + u64::from(hdr.completed_subtrees) * (V25_ROOT_LEN as u64);
     file.seek(SeekFrom::Start(offset))
         .map_err(|e| format!("seek .tzr5 append: {e}"))?;
+    let mut next_subtrees = hdr.completed_subtrees;
     for &(idx, root) in roots {
-        if idx < hdr.completed_subtrees {
+        if idx < next_subtrees {
             continue;
         }
-        if idx != hdr.completed_subtrees {
+        if idx != next_subtrees {
             return Err(format!(
-                "non-contiguous level-10 subtree index {idx} (expected {})",
-                hdr.completed_subtrees
+                "non-contiguous level-10 subtree index {idx} (expected {next_subtrees})"
             ));
         }
         file.write_all(&root)
             .map_err(|e| format!("write .tzr5 root {idx}: {e}"))?;
-        hdr.completed_subtrees = hdr
-            .completed_subtrees
+        next_subtrees = next_subtrees
             .checked_add(1)
             .ok_or("completed_subtrees overflow")?;
         appended += 1;
     }
     if appended > 0 {
+        file.sync_data()
+            .map_err(|e| format!("sync_data .tzr5 payload before header update: {e}"))?;
+        hdr.completed_subtrees = next_subtrees;
         file.seek(SeekFrom::Start(0))
             .map_err(|e| format!("seek .tzr5 header: {e}"))?;
         file.write_all(&hdr.encode())
             .map_err(|e| format!("update .tzr5 header: {e}"))?;
-        file.sync_all().map_err(|e| format!("fsync .tzr5: {e}"))?;
+        file.sync_all().map_err(|e| format!("fsync .tzr5 header: {e}"))?;
     }
     Ok(appended)
 }

@@ -32,7 +32,8 @@ use crate::commands_v25_query::{run_v25_pubkeys, run_v25_status};
 use crate::commands_v25_recovery::{run_v25_emergency_recover, run_v25_import_validator};
 use crate::secret_input::load_optional_secret_hex32;
 pub use crate::v25_admin_signer::{
-    parse_v25_admin_key_spec, sign_v25_admin_action, sign_v25_init_request,
+    parse_v25_admin_key_spec, sign_v25_admin_action, sign_v25_admin_action_confirmed,
+    sign_v25_init_request, sign_v25_init_request_confirmed,
 };
 
 pub(crate) fn execute_v25(
@@ -165,7 +166,7 @@ pub(crate) fn build_v25_admin_frame(
         .iter()
         .map(|s| load_signer_spec(s))
         .collect::<Result<Vec<_>, _>>()?;
-    let frame = sign_v25_admin_action(
+    let frame = sign_v25_admin_action_confirmed(
         &device_attest_pk,
         &init_id,
         &compat.genesis_validators_root,
@@ -173,7 +174,7 @@ pub(crate) fn build_v25_admin_frame(
         compat.network_class,
         nonce,
         &st_v25.admin_xmss_last_leaves,
-        auth.confirm_xmss_leaf_jump,
+        &auth.confirm_xmss_leaf_jump,
         action,
         &signers,
     )?;
@@ -296,10 +297,10 @@ pub(crate) fn run_v25_init(tr: &dyn TeeTransport, args: &V25InitArgs) -> Result<
         .map(|z| *z),
     };
 
-    let init_id = sign_v25_init_request(
+    let init_id = sign_v25_init_request_confirmed(
         &mut req,
         &st_v25.admin_xmss_last_leaves,
-        args.auth.confirm_xmss_leaf_jump,
+        &args.auth.confirm_xmss_leaf_jump,
         &loaded_signers,
     )?;
     let resp: InitResponseV25 = invoke_ta_typed(tr, CMD_INIT_V25, &req)

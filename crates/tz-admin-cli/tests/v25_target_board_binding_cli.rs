@@ -87,7 +87,7 @@ fn init_pq_board(dir: &Path, name: &str, rng: [u8; 32]) -> (CountingTransport, A
     let auth = AdminAuthArgs {
         signers: vec![format!("0:file:{}", kpath.display())],
         nonce: None,
-        confirm_xmss_leaf_jump: None,
+        confirm_xmss_leaf_jump: Vec::new(),
     };
     let tr = CountingTransport::new(rng);
     execute(
@@ -262,7 +262,7 @@ fn export_and_import_cli_prechecks_zero_smc_zero_admin_leaf_and_board_c_block() 
         slot_id: Some(0), freeze_for_handover: freeze, all_active_slots: false, reexport_frozen: false,
         target_device_pk: tpk, target_status_file: None, target_nonce: tnonce, out: Some(out),
         signers: a.signers.clone(), nonce: a.nonce,
-        confirm_xmss_leaf_jump: a.confirm_xmss_leaf_jump, transport: dummy_targs(),
+        confirm_xmss_leaf_jump: a.confirm_xmss_leaf_jump.clone(), transport: dummy_targs(),
     };
     tr_a.reset();
     for (freeze, tpk, tnonce) in export_bad_cases {

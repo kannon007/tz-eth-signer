@@ -29,6 +29,7 @@ use crate::v25_accept_v5_helpers::{
     make_att_duty, make_blk_duty, make_exit_duty, make_hybrid_admin_env_v25,
     make_hybrid_init_v25_req, verify_v25_sig, AdminSigLedger, HybridAdmin, BLS_G1_GEN,
 };
+use crate::v25_accept_v5_ledger::merge_into_global_ledger;
 use crate::v25_harness::hex_prefixed;
 
 fn sample_envelope(builder_index: u64, slot_number: u64, izar: bool) -> ExecutionPayloadEnvelopeV25 {
@@ -293,6 +294,7 @@ pub fn run_v5_m2_interop(state_path: &str) {
     }).expect("CMD_EXPORT_VRF_LEVEL10_ROOTS_V25");
     assert_eq!(exp_vrf.roots, vec![batch.vrf_level10_roots[0].1]);
 
+    let global_sigs = merge_into_global_ledger(state_path, "v5-m2-interop", &ledger);
     let tel = tee.status_v25().expect("M2 final telemetry").telemetry.unwrap();
     let payload = serde_json::json!({
         "phase": "v5-m2-interop",
@@ -304,6 +306,7 @@ pub fn run_v5_m2_interop(state_path: &str) {
         "vrf_reveal_1320b_verified": true,
         "vrf_reveal_zero_rpmb_zero_leaf": true,
         "b32_vrf_level10_root0_parity_verified": true,
+        "global_unique_admin_xmss_sigs": global_sigs,
         "vrf_root0": hex_prefixed(&v_vrf_root),
         "telemetry": {
             "resident_heap_bytes": tel.resident_heap_bytes,

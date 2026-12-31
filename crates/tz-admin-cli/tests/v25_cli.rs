@@ -80,7 +80,7 @@ fn make_init_args(
         expected_init_id,
         pq_psk_file: None,
         pq_psk_stdin: false,
-        auth: AdminAuthArgs { signers, nonce: None, confirm_xmss_leaf_jump: None },
+        auth: AdminAuthArgs { signers, nonce: None, confirm_xmss_leaf_jump: Vec::new() },
         transport: dummy_targs(),
     }
 }
@@ -101,7 +101,7 @@ fn v25_cli_full_12_subcommand_closed_loop_with_live_nonce() {
         format!("0:file:{}", k0_path.display()),
         format!("1:file:{}", k1_path.display()),
     ];
-    let auth = AdminAuthArgs { signers: signers.clone(), nonce: None, confirm_xmss_leaf_jump: None };
+    let auth = AdminAuthArgs { signers: signers.clone(), nonce: None, confirm_xmss_leaf_jump: Vec::new() };
     let tr = new_v5_transport(0x33);
 
     // 0. Fresh disk starts in B0.
@@ -315,7 +315,7 @@ fn v25_cli_full_12_subcommand_closed_loop_with_live_nonce() {
             out: Some(h1_path.clone()),
             signers: auth.signers.clone(),
             nonce: auth.nonce,
-            confirm_xmss_leaf_jump: auth.confirm_xmss_leaf_jump,
+            confirm_xmss_leaf_jump: auth.confirm_xmss_leaf_jump.clone(),
             transport: dummy_targs(),
         }),
         Some(&tr),
@@ -371,7 +371,7 @@ fn v25_cli_full_12_subcommand_closed_loop_with_live_nonce() {
             out: Some(frozen_path.clone()),
             signers: auth.signers,
             nonce: auth.nonce,
-            confirm_xmss_leaf_jump: auth.confirm_xmss_leaf_jump,
+            confirm_xmss_leaf_jump: auth.confirm_xmss_leaf_jump.clone(),
             transport: dummy_targs(),
         }),
         Some(&tr),

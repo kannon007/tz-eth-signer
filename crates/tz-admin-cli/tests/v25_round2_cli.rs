@@ -98,7 +98,7 @@ fn setup_v5_cli(
     let auth = AdminAuthArgs {
         signers: vec![format!("0:file:{}", k0_path.display())],
         nonce: None,
-        confirm_xmss_leaf_jump: None,
+        confirm_xmss_leaf_jump: Vec::new(),
     };
     let eng = SignerEngine::open(
         MemoryStorage::new(),
@@ -165,7 +165,7 @@ fn p1_2_freeze_requires_out_prechecks_writability_and_falls_back_to_stderr() {
             slot_id: Some(slot), freeze_for_handover: freeze, all_active_slots: false, reexport_frozen: false,
             target_device_pk: tpk, target_status_file: None, target_nonce: None, out,
             signers: a.signers.clone(), nonce: a.nonce,
-            confirm_xmss_leaf_jump: a.confirm_xmss_leaf_jump, transport: dummy_targs(),
+            confirm_xmss_leaf_jump: a.confirm_xmss_leaf_jump.clone(), transport: dummy_targs(),
         }
     };
     // 1. --freeze-for-handover without --out -> 0 SMC sent!
@@ -282,7 +282,7 @@ fn p1_6_cli_builder_watermarks_active_export_and_confirm_signer_stopped_gates() 
             target_device_pk: None, target_status_file: None, target_nonce: None,
             out: Some(tmp.path().join("active_v.json")),
             signers: auth.signers.clone(), nonce: auth.nonce,
-            confirm_xmss_leaf_jump: auth.confirm_xmss_leaf_jump, transport: dummy_targs(),
+            confirm_xmss_leaf_jump: auth.confirm_xmss_leaf_jump.clone(), transport: dummy_targs(),
         }),
         Some(&tr),
     )
@@ -383,7 +383,7 @@ fn p1_6_cli_builder_watermarks_active_export_and_confirm_signer_stopped_gates() 
             slot_id: Some(1), freeze_for_handover: false, all_active_slots: false, reexport_frozen: false,
             target_device_pk: None, target_status_file: None, target_nonce: None,
             out: Some(b_out.clone()), signers: auth.signers, nonce: auth.nonce,
-            confirm_xmss_leaf_jump: auth.confirm_xmss_leaf_jump, transport: dummy_targs(),
+            confirm_xmss_leaf_jump: auth.confirm_xmss_leaf_jump.clone(), transport: dummy_targs(),
         }),
         Some(&tr),
     )

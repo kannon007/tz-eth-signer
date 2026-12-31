@@ -37,8 +37,8 @@ usage() {
 Usage: verify_v5_p0_qemu.sh --isolated-rpmb <scratch-rpmb-file> [--allow-reset-isolated] [--dry-run] [--help]
 
 Phases verified live in QEMU ARMv8 OP-TEE (CFG_RPMB_FS=y, CFG_REE_FS=n):
-  Phase 1a: Default TA (TA_FEATURES="") rejects all 13 CMD_*_V25 with InvalidFrame while V4 BLS succeeds.
-  Phase 2a: Experimental-locked TA (TA_FEATURES="experimental-suites") rejects all 13 CMD_*_V25 and legacy
+  Phase 1a: Default TA (TA_FEATURES="") rejects all 15 CMD_*_V25 with InvalidFrame while V4 BLS succeeds.
+  Phase 2a: Experimental-locked TA (TA_FEATURES="experimental-suites") rejects all 15 CMD_*_V25 and legacy
             PQ entrypoints with InvalidScheme at front gate while V4 BLS succeeds.
   Phase 3a: V5-unlocked TA (experimental-suites,v25-dev-unlocked) rejects Phase 1a V4 RPMB disk with F4 hard stop.
   Phase 3b-pre: Pre-initialize replacement Board B (phase3-replacement-board) to capture hardware device_attest_pk_b.
@@ -239,6 +239,9 @@ run_phase3_v5_unlocked_acceptance() {
   build_phase_ta "phase3-dev-unlocked" "experimental-suites,v25-dev-unlocked" "${ACTIVE_OUT_DIR}"
 
   log "  [3a] F4 refusal: boot V5-unlocked TA on Phase 1a V4 RPMB image"
+  if [[ "${DRY_RUN}" == "0" ]]; then
+    rm -f "${ACTIVE_OUT_DIR}/v5-global-admin-ledger.json"
+  fi
   prepare_phase_rpmb "phase3-f4-v4-disk" "phase1-default-bls/rpmb_state.bin"
   log_rpmb_counter "3a-v4-disk-before" "${base_dir}/phase3-f4-v4-disk/rpmb_state.bin"
   qemu_ctl start
@@ -322,6 +325,11 @@ run_phase3_v5_unlocked_acceptance() {
   fi
 
   qemu_ctl start
+  qemu_ctl exec-guest "${HARNESS_GUEST}" v25_p0_accept "${STATE_GUEST}" --phase v5-multislot-f3-mount-check
+  local f3_wr_after_mount=""
+  if [[ "${DRY_RUN}" == "0" ]]; then
+    f3_wr_after_mount="$(python3 -B -c 'import struct,sys; print(struct.unpack("<IIIII", open(sys.argv[1],"rb").read(20))[2])' "${base_dir}/phase3-ms-board-a/rpmb_state.bin")"
+  fi
   qemu_ctl exec-guest "${HARNESS_GUEST}" v25_p0_accept "${STATE_GUEST}" --phase v5-multislot-reexport-f3
   local f3_wr_after1=""
   if [[ "${DRY_RUN}" == "0" ]]; then
@@ -331,14 +339,16 @@ run_phase3_v5_unlocked_acceptance() {
   qemu_ctl stop
   log_rpmb_counter "ms-board-a-after-f3-reexport" "${base_dir}/phase3-ms-board-a/rpmb_state.bin"
   if [[ "${DRY_RUN}" == "0" ]]; then
-    python3 -B - "${base_dir}/phase3-ms-board-a/rpmb_state.bin" "${f3_wr_before}" "${f3_wr_after1}" <<'PY'
+    python3 -B - "${base_dir}/phase3-ms-board-a/rpmb_state.bin" "${f3_wr_before}" "${f3_wr_after_mount}" "${f3_wr_after1}" <<'PY'
 import struct, sys
-p, before, after1 = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+p, before, after_mount, after1 = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
 with open(p, "rb") as f:
     _, _, after2, _, _ = struct.unpack("<IIIII", f.read(20))
-assert after1 - before <= 1, f"F3 cold boot exceeded 1-frame OP-TEE mount overhead: {before} -> {after1}"
-assert after2 == after1, f"F3 re-export incremented RPMB write_counter: {after1} -> {after2}"
-print(f"[v5-qemu-accept] verified F3 re-export 0 RPMB write_counter delta across repeated re-exports ({before} -> {after1} [mount] -> {after2} [delta=0])")
+mount_delta = after_mount - before
+assert mount_delta in (0, 1), f"F3 cold-boot mount delta must be 0 or 1 (no decrease, no >1 write): {before} -> {after_mount}"
+assert after1 == after_mount, f"1st F3 CMD_GET_FROZEN_BUNDLE_V25 incremented RPMB write_counter: {after_mount} -> {after1}"
+assert after2 == after1, f"2nd F3 CMD_GET_FROZEN_BUNDLE_V25 incremented RPMB write_counter: {after1} -> {after2}"
+print(f"[v5-qemu-accept] verified F3 mount delta={mount_delta} ({before} -> {after_mount}) AND 0 RPMB write_counter delta on 1st ({after_mount} -> {after1}) and 2nd ({after1} -> {after2}) CMD_GET_FROZEN_BUNDLE_V25")
 PY
   fi
 

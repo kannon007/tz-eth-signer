@@ -80,6 +80,7 @@ async fn closed_routes_by_default_on_consensus_and_admin_listeners() {
         (Method::GET, "/api/v1/v25/status"),
         (Method::GET, "/api/v1/v25/pubkeys"),
         (Method::POST, "/api/v1/v25/sign/0x00"),
+        (Method::POST, "/api/v1/v25/vrf/0x00"),
         (Method::GET, "/api/v1/tz/v25/status"),
         (Method::GET, "/api/v1/tz/v25/pubkeys"),
         (Method::POST, "/api/v1/tz/v25/init"),
@@ -91,6 +92,9 @@ async fn closed_routes_by_default_on_consensus_and_admin_listeners() {
         (Method::POST, "/api/v1/tz/v25/sign"),
         (Method::POST, "/api/v1/tz/v25/eip8559/export"),
         (Method::POST, "/api/v1/tz/v25/eip8559/import"),
+        (Method::POST, "/api/v1/tz/v25/export-level10-roots"),
+        (Method::POST, "/api/v1/tz/v25/export-vrf-level10-roots"),
+        (Method::GET, "/api/v1/tz/v25/eip8559/frozen-bundle"),
     ] {
         let (st, _) =
             mtls_request_h1(cons_addr, h1_tls.clone(), method, url, vec![], "application/json")
@@ -105,6 +109,9 @@ async fn closed_routes_by_default_on_consensus_and_admin_listeners() {
         (Method::POST, "/api/v1/tz/v25/sign"),
         (Method::POST, "/api/v1/tz/v25/eip8559/export"),
         (Method::POST, "/api/v1/tz/v25/eip8559/import"),
+        (Method::POST, "/api/v1/tz/v25/export-level10-roots"),
+        (Method::POST, "/api/v1/tz/v25/export-vrf-level10-roots"),
+        (Method::GET, "/api/v1/tz/v25/eip8559/frozen-bundle"),
     ] {
         let (st, _) = mtls_request_h1(
             admin_addr,
@@ -136,14 +143,22 @@ async fn closed_routes_by_default_on_consensus_and_admin_listeners() {
 fn transport_v25_read_only_and_capacity_contracts() {
     use tz_signer_http::transport::{is_read_only_cmd, output_capacity_for_cmd};
     use tz_signer_wire::{
-        CMD_ADMIN_V25, CMD_EIP8559_EXPORT_V25, CMD_EIP8559_IMPORT_V25, CMD_FINALIZE_BATCH_V25,
-        CMD_FINALIZE_TREE_V25, CMD_GENERATE_VALIDATOR_V25, CMD_GET_PUBKEYS_V25, CMD_INIT_V25,
-        CMD_SIGN_BATCH_V25, CMD_SIGN_V25, CMD_STATUS_V25, MAX_WIRE_MESSAGE_SIZE,
+        CMD_ADMIN_V25, CMD_EIP8559_EXPORT_V25, CMD_EIP8559_IMPORT_V25,
+        CMD_EXPORT_LEVEL10_ROOTS_V25, CMD_EXPORT_VRF_LEVEL10_ROOTS_V25, CMD_FINALIZE_BATCH_V25,
+        CMD_FINALIZE_TREE_V25, CMD_GENERATE_VALIDATOR_V25, CMD_GET_FROZEN_BUNDLE_V25,
+        CMD_GET_PUBKEYS_V25, CMD_INIT_V25, CMD_REVEAL_VRF_V25, CMD_SIGN_BATCH_V25, CMD_SIGN_V25,
+        CMD_STATUS_V25, MAX_WIRE_MESSAGE_SIZE,
     };
 
-    assert!(is_read_only_cmd(CMD_STATUS_V25));
-    assert!(is_read_only_cmd(CMD_GET_PUBKEYS_V25));
-    for cmd in [
+    let ro_cmds = [
+        CMD_STATUS_V25,
+        CMD_GET_PUBKEYS_V25,
+        CMD_EXPORT_LEVEL10_ROOTS_V25,
+        CMD_GET_FROZEN_BUNDLE_V25,
+        CMD_REVEAL_VRF_V25,
+        CMD_EXPORT_VRF_LEVEL10_ROOTS_V25,
+    ];
+    let rw_cmds = [
         CMD_INIT_V25,
         CMD_ADMIN_V25,
         CMD_GENERATE_VALIDATOR_V25,
@@ -153,13 +168,18 @@ fn transport_v25_read_only_and_capacity_contracts() {
         CMD_SIGN_V25,
         CMD_EIP8559_EXPORT_V25,
         CMD_EIP8559_IMPORT_V25,
-    ] {
+    ];
+    assert_eq!(ro_cmds.len() + rw_cmds.len(), 15);
+    for cmd in ro_cmds {
+        assert!(is_read_only_cmd(cmd), "0x{cmd:04x} must be read-only");
+    }
+    for cmd in rw_cmds {
         assert!(!is_read_only_cmd(cmd), "0x{cmd:04x} must not be read-only");
     }
     assert_eq!(output_capacity_for_cmd(CMD_INIT_V25), 8 * 1024);
     assert_eq!(output_capacity_for_cmd(CMD_ADMIN_V25), 64 * 1024);
     assert_eq!(output_capacity_for_cmd(CMD_GET_PUBKEYS_V25), MAX_WIRE_MESSAGE_SIZE);
-    assert_eq!(output_capacity_for_cmd(CMD_STATUS_V25), 8 * 1024);
+    assert_eq!(output_capacity_for_cmd(CMD_STATUS_V25), 16 * 1024);
     assert_eq!(output_capacity_for_cmd(CMD_GENERATE_VALIDATOR_V25), 16 * 1024);
     assert_eq!(output_capacity_for_cmd(CMD_FINALIZE_TREE_V25), 16 * 1024);
     assert_eq!(output_capacity_for_cmd(CMD_FINALIZE_BATCH_V25), 16 * 1024);
@@ -167,6 +187,10 @@ fn transport_v25_read_only_and_capacity_contracts() {
     assert_eq!(output_capacity_for_cmd(CMD_SIGN_V25), 16 * 1024);
     assert_eq!(output_capacity_for_cmd(CMD_EIP8559_EXPORT_V25), 16 * 1024);
     assert_eq!(output_capacity_for_cmd(CMD_EIP8559_IMPORT_V25), 8 * 1024);
+    assert_eq!(output_capacity_for_cmd(CMD_EXPORT_LEVEL10_ROOTS_V25), 4 * 1024);
+    assert_eq!(output_capacity_for_cmd(CMD_GET_FROZEN_BUNDLE_V25), 64 * 1024);
+    assert_eq!(output_capacity_for_cmd(CMD_REVEAL_VRF_V25), 4 * 1024);
+    assert_eq!(output_capacity_for_cmd(CMD_EXPORT_VRF_LEVEL10_ROOTS_V25), 4 * 1024);
 }
 
 #[cfg(all(feature = "experimental-suites", feature = "v25-dev-unlocked"))]

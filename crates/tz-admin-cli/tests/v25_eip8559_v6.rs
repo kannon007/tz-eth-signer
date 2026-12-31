@@ -198,7 +198,7 @@ fn real_hoodi_vectors_offline_verify_and_board_b_cli_handover_and_emergency_reco
     let auth = AdminAuthArgs {
         signers: vec![format!("0:file:{}", admin_path.display())],
         nonce: None,
-        confirm_xmss_leaf_jump: None,
+        confirm_xmss_leaf_jump: Vec::new(),
     };
     execute(
         Command::V25Init(V25InitArgs {

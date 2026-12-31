@@ -28,12 +28,87 @@ use tz_signer_wire::pq_v25_vrf::{
 #[cfg(feature = "v25-dev-unlocked")]
 use tz_signer_wire::{
     decode_frame, LeafRegionBounds, StatusResponse, CMD_ADMIN_V25, CMD_EIP8559_EXPORT_V25,
-    CMD_EIP8559_IMPORT_V25, CMD_EXPORT_LEVEL10_ROOTS_V25, CMD_EXPORT_VRF_LEVEL10_ROOTS_V25,
-    CMD_FINALIZE_BATCH_V25, CMD_FINALIZE_TREE_V25, CMD_GENERATE_VALIDATOR_V25,
-    CMD_GET_FROZEN_BUNDLE_V25, CMD_GET_PUBKEYS_V25, CMD_INIT_V25, CMD_REVEAL_VRF_V25,
-    CMD_SIGN_BATCH_V25, CMD_SIGN_V25, CMD_STATUS_V25,
+    CMD_EIP8559_IMPORT_V25, CMD_EXPORT_LEVEL10_ROOTS_V25, CMD_FINALIZE_BATCH_V25,
+    CMD_FINALIZE_TREE_V25, CMD_GENERATE_VALIDATOR_V25, CMD_GET_FROZEN_BUNDLE_V25,
+    CMD_GET_PUBKEYS_V25, CMD_REVEAL_VRF_V25, CMD_SIGN_BATCH_V25, CMD_SIGN_V25, CMD_STATUS_V25,
 };
 use tz_signer_wire::TaError;
+use tz_signer_wire::{CMD_EXPORT_VRF_LEVEL10_ROOTS_V25, CMD_INIT_V25};
+#[cfg(feature = "v25-dev-unlocked")]
+use tz_signer_wire::pq_v25::V5_MAX_VALIDATORS_WIRE;
+#[cfg(feature = "v25-dev-unlocked")]
+use tz_signer_wire::{AdminCommandEnvelopeV25, MAX_WIRE_MESSAGE_SIZE};
+
+/// Maximum framed byte length attested on Secure World UART1 for whole-board freeze/re-export.
+pub const V25_UART_LOG_MAX_BOARD_BYTES: usize = 32_768;
+
+/// Returns `true` iff `cmd_id` belongs to the 15 V5 commands (`0x0009..=0x0017`).
+pub const fn is_v25_cmd(cmd_id: u32) -> bool {
+    matches!(cmd_id, CMD_INIT_V25..=CMD_EXPORT_VRF_LEVEL10_ROOTS_V25)
+}
+
+/// Shared `#![no_std]` pre-commit `p1_out` capacity calculation for all 15 `CMD_*_V25` commands
+/// (`0x0009..=0x0017`), invoked by `tz-signer-ta` before mutating RPMB or burning XMSS leaves.
+///
+/// In `experimental-suites` locked builds (without `v25-dev-unlocked`), every V5 command fails
+/// closed at the front gate with `TaError::InvalidScheme` (~4 B), so `Some(64)` avoids masking
+/// `InvalidScheme` behind `ShortBuffer`.
+pub fn min_output_capacity_v25(
+    cmd_id: u32,
+    input_frame: &[u8],
+    slot_count: usize,
+) -> Option<usize> {
+    if !is_v25_cmd(cmd_id) {
+        return None;
+    }
+
+    #[cfg(not(feature = "v25-dev-unlocked"))]
+    {
+        let _ = (input_frame, slot_count);
+        Some(64)
+    }
+
+    #[cfg(feature = "v25-dev-unlocked")]
+    {
+        let slots = slot_count.min(V5_MAX_VALIDATORS_WIRE);
+        Some(match cmd_id {
+            CMD_INIT_V25 | CMD_EIP8559_IMPORT_V25 => 256,
+            CMD_ADMIN_V25 => match decode_frame::<AdminCommandEnvelopeV25>(input_frame) {
+                Ok(env) => match env.raw_action.first().copied() {
+                    Some(6) => 3072,
+                    Some(7) => 1536,
+                    Some(1 | 2 | 9) => 512,
+                    Some(11) => 512usize
+                        .saturating_add(slots.saturating_mul(640))
+                        .clamp(1536, MAX_WIRE_MESSAGE_SIZE),
+                    Some(_) => 256,
+                    None => 64,
+                },
+                Err(_) => 64,
+            },
+            CMD_GENERATE_VALIDATOR_V25 | CMD_FINALIZE_TREE_V25 | CMD_EXPORT_LEVEL10_ROOTS_V25 => 512,
+            CMD_FINALIZE_BATCH_V25 | CMD_EXPORT_VRF_LEVEL10_ROOTS_V25 => 1024,
+            CMD_EIP8559_EXPORT_V25 | CMD_REVEAL_VRF_V25 => 1536,
+            CMD_GET_FROZEN_BUNDLE_V25 => 512usize
+                .saturating_add(slots.saturating_mul(640))
+                .clamp(1536, MAX_WIRE_MESSAGE_SIZE),
+            CMD_SIGN_V25 => 2560,
+            CMD_STATUS_V25 => 640usize
+                .saturating_add(slots.saturating_mul(160))
+                .clamp(640, MAX_WIRE_MESSAGE_SIZE),
+            CMD_GET_PUBKEYS_V25 => 64usize
+                .saturating_add(slots.saturating_mul(160))
+                .clamp(256, MAX_WIRE_MESSAGE_SIZE),
+            CMD_SIGN_BATCH_V25 => match decode_frame::<SignBatchRequestV25>(input_frame) {
+                Ok(req) => 64usize
+                    .saturating_add(req.items.len().saturating_mul(2400))
+                    .clamp(256, MAX_WIRE_MESSAGE_SIZE),
+                Err(_) => 64,
+            },
+            _ => 64,
+        })
+    }
+}
 
 #[cfg(feature = "v25-dev-unlocked")]
 use crate::crypto::admin_auth_v25::compute_admin_set_hash_v25;
@@ -108,7 +183,7 @@ impl<S: SecureStorage, E: EntropySource, C: MonotonicClock> SignerEngine<S, E, C
             epoch_lease: v.epoch_lease,
             region_bounds: LeafRegionBounds::default_regions(),
             slot_count: sdir.entries.len() as u16,
-            active_slot_count: sdir.entries.iter().filter(|e| !e.tombstoned).count() as u16,
+            active_slot_count: s.active_slot_count() as u16,
             locked_dpa_count: cold.slots.iter().filter(|c| c.is_dpa_locked()).count() as u16,
             policy: v.policy_config.clone(),
         })

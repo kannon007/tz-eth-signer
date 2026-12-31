@@ -254,11 +254,6 @@ pub(crate) fn commit_and_sign_freeze_record<S: SecureStorage>(
 
     store.commit_revocation_anchor(storage, tombstone, raw_receipt)?;
 
-    store.vault = None;
-    store.sdir = None;
-    store.swm = None;
-    store.cold = None;
-    store.ceremony = None;
     store.revoked_freeze_bundle = Some(record.clone());
     store.revoked_device_attest_sk = Some(attest_sk.clone());
 
@@ -293,9 +288,8 @@ pub fn execute_eip8559_freeze_board_v5<S: SecureStorage>(
     let source_init_id = vault.init_id;
     let mut staged_slots = Vec::new();
     for entry in &sdir.entries {
-        if entry.tombstoned { continue; }
+        if !store.is_slot_active(entry) { continue; }
         let cold_slot = cold.slot(entry.slot_id).ok_or(TaError::StorageError)?;
-        if cold_slot.tombstoned { continue; }
         if cold_slot.is_handover_locked() { return Err(TaError::ValidatorHandoverLocked); }
         if !entry.xmss_finalized { return Err(TaError::ValidatorPendingRoot); }
         let pk_arr = entry.xmss_pk.ok_or(TaError::InvalidScheme)?;
@@ -417,7 +411,7 @@ pub(crate) fn load_verified_revoked_freeze_bundle<S: SecureStorage>(
     };
     let manifest = find_manifest(V5_OBJ_MANIFEST_A).or_else(|| find_manifest(V5_OBJ_MANIFEST_B))?;
     let vault_id = if manifest.active_side_is_b(ACTIVE_SIDE_VAULT_BIT) { V5_OBJ_VAULT_B } else { V5_OBJ_VAULT_A };
-    let vault_raw = read_present(vault_id)?;
+    let vault_raw = Zeroizing::new(read_present(vault_id)?);
     if sha256_bytes(&vault_raw) != manifest.hashes.vault_hash { return None; }
     let (vault, _) = VaultV5::decode(&vault_raw).ok()?;
     if vault.init_id != record.source_init_id

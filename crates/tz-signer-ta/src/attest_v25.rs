@@ -10,19 +10,15 @@ use tz_signer_wire::pq_v25_ext::{Eip8559ExportResponseV25, Eip8559ImportResponse
 #[cfg(feature = "v25-dev-unlocked")]
 use tz_signer_wire::pq_v25_handover::Eip8559BoardFreezeResponseV25;
 #[cfg(feature = "v25-dev-unlocked")]
+use tz_signer_core::v5_engine::V25_UART_LOG_MAX_BOARD_BYTES;
+use tz_signer_core::v5_engine::{is_v25_cmd, min_output_capacity_v25 as core_min_output_capacity_v25};
+#[cfg(feature = "v25-dev-unlocked")]
 use tz_signer_wire::{
-    decode_frame, AdminCommandEnvelopeV25, AdminResponseV25, FinalizeBatchResponseV25,
-    FinalizeTreeResponseV25, InitResponseV25, SignBatchRequestV25, TaResult, CMD_ADMIN_V25,
-    CMD_EIP8559_EXPORT_V25, CMD_EIP8559_IMPORT_V25, CMD_EXPORT_LEVEL10_ROOTS_V25,
+    decode_frame, AdminResponseV25, FinalizeBatchResponseV25, FinalizeTreeResponseV25,
+    InitResponseV25, TaResult, CMD_ADMIN_V25, CMD_EIP8559_EXPORT_V25, CMD_EIP8559_IMPORT_V25,
     CMD_FINALIZE_BATCH_V25, CMD_FINALIZE_TREE_V25, CMD_GENERATE_VALIDATOR_V25,
-    CMD_GET_FROZEN_BUNDLE_V25, CMD_GET_PUBKEYS_V25, CMD_REVEAL_VRF_V25, CMD_SIGN_BATCH_V25,
-    CMD_SIGN_V25, CMD_STATUS_V25, MAX_WIRE_MESSAGE_SIZE,
+    CMD_GET_FROZEN_BUNDLE_V25, CMD_INIT_V25,
 };
-use tz_signer_wire::{CMD_EXPORT_VRF_LEVEL10_ROOTS_V25, CMD_INIT_V25};
-
-const fn is_v25_cmd(cmd_id: u32) -> bool {
-    matches!(cmd_id, CMD_INIT_V25..=CMD_EXPORT_VRF_LEVEL10_ROOTS_V25)
-}
 
 #[cfg(feature = "v25-dev-unlocked")]
 fn hex40(bytes: &[u8]) -> Option<[u8; 80]> {
@@ -61,60 +57,7 @@ pub fn min_output_capacity_v25(
     input_frame: &[u8],
     slot_count: usize,
 ) -> Option<usize> {
-    if !is_v25_cmd(cmd_id) {
-        return None;
-    }
-
-    #[cfg(not(feature = "v25-dev-unlocked"))]
-    {
-        let _ = (input_frame, slot_count);
-        Some(64)
-    }
-
-    #[cfg(feature = "v25-dev-unlocked")]
-    {
-        Some(match cmd_id {
-            CMD_INIT_V25 | CMD_EIP8559_IMPORT_V25 => 256,
-            CMD_ADMIN_V25 => match decode_frame::<AdminCommandEnvelopeV25>(input_frame) {
-                Ok(env) => match env.raw_action.first().copied() {
-                    // 6: SignEip8483Pop (~2.4 KiB pq_data + pop_message + 2,264 B sig)
-                    Some(6) => 3072,
-                    // 7: Eip8559Export (~560 B with 16 intervals + 48 B receipt + 64 B DeviceAttest sig)
-                    Some(7) => 1536,
-                    // 1: GenerateValidator | 2: PromoteProductionCeremony | 9: ImportValidator
-                    Some(1 | 2 | 9) => 512,
-                    // 11: Eip8559FreezeBoard (whole-board multi-slot #13059 frozen bundle)
-                    Some(11) => 512usize
-                        .saturating_add(slot_count.saturating_mul(640))
-                        .clamp(1536, MAX_WIRE_MESSAGE_SIZE),
-                    // 10: EmergencySkipAheadRecover & other compact responses (0, 3, 4, 5, 8)
-                    Some(_) => 256,
-                    None => 64,
-                },
-                Err(_) => 64,
-            },
-            CMD_GENERATE_VALIDATOR_V25 | CMD_FINALIZE_TREE_V25 | CMD_EXPORT_LEVEL10_ROOTS_V25 => 512,
-            CMD_FINALIZE_BATCH_V25 | CMD_EXPORT_VRF_LEVEL10_ROOTS_V25 => 1024,
-            CMD_EIP8559_EXPORT_V25 | CMD_REVEAL_VRF_V25 => 1536,
-            CMD_GET_FROZEN_BUNDLE_V25 => 512usize
-                .saturating_add(slot_count.saturating_mul(640))
-                .clamp(1536, MAX_WIRE_MESSAGE_SIZE),
-            CMD_SIGN_V25 => 2560,
-            CMD_STATUS_V25 => 640usize
-                .saturating_add(slot_count.saturating_mul(128))
-                .clamp(640, MAX_WIRE_MESSAGE_SIZE),
-            CMD_GET_PUBKEYS_V25 => 64usize
-                .saturating_add(slot_count.saturating_mul(128))
-                .clamp(256, MAX_WIRE_MESSAGE_SIZE),
-            CMD_SIGN_BATCH_V25 => match decode_frame::<SignBatchRequestV25>(input_frame) {
-                Ok(req) => 64usize
-                    .saturating_add(req.items.len().saturating_mul(2400))
-                    .clamp(256, MAX_WIRE_MESSAGE_SIZE),
-                Err(_) => 64,
-            },
-            _ => 64,
-        })
-    }
+    core_min_output_capacity_v25(cmd_id, input_frame, slot_count)
 }
 
 /// Out-of-band Secure World UART1 public attestation for V5 governance, init, handover, and
@@ -171,7 +114,8 @@ pub fn log_public_attestation_v25(
                     }
                 }
             }
-            CMD_ADMIN_V25 | CMD_GENERATE_VALIDATOR_V25 if output_framed.len() <= 32768 => {
+            CMD_ADMIN_V25 | CMD_GENERATE_VALIDATOR_V25
+                if output_framed.len() <= V25_UART_LOG_MAX_BOARD_BYTES => {
                 if let Ok(TaResult::Ok(resp)) =
                     decode_frame::<TaResult<AdminResponseV25>>(output_framed)
                 {
@@ -268,7 +212,8 @@ pub fn log_public_attestation_v25(
                     }
                 }
             }
-            CMD_GET_FROZEN_BUNDLE_V25 if output_framed.len() <= 32768 => {
+            CMD_GET_FROZEN_BUNDLE_V25
+                if output_framed.len() <= V25_UART_LOG_MAX_BOARD_BYTES => {
                 if let Ok(TaResult::Ok(r)) =
                     decode_frame::<TaResult<Eip8559BoardFreezeResponseV25>>(output_framed)
                 {

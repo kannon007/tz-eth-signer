@@ -27,7 +27,11 @@ pub struct MemoryStorage {
     pub fail_next_slot: Option<StorageSlot>,
     pub fail_load: bool,
     pub fail_next_raw_write: Option<Vec<u8>>,
+    /// Number of matching `fail_next_raw_write` writes to let succeed before injecting failure.
+    pub fail_next_raw_write_skip: u64,
     pub fail_next_raw_read: Option<Vec<u8>>,
+    /// If set, fails `read_raw_object(id)` once `raw_write_count(id) == target_write_count`.
+    pub fail_raw_read_at_write_count: Option<(Vec<u8>, u64)>,
     /// If set, corrupts the written bytes on the next write to this object ID (simulating torn flash).
     pub corrupt_on_next_raw_write: Option<Vec<u8>>,
 }
@@ -134,6 +138,11 @@ impl SecureStorage for MemoryStorage {
         {
             return Err(MemoryStorageError);
         }
+        if let Some((ref target, at_count)) = self.fail_raw_read_at_write_count {
+            if target.as_slice() == object_id && self.raw_write_count(object_id) == at_count {
+                return Err(MemoryStorageError);
+            }
+        }
         Ok(self.raw_state(object_id))
     }
 
@@ -151,8 +160,12 @@ impl SecureStorage for MemoryStorage {
             .as_deref()
             .is_some_and(|target| target == object_id)
         {
-            self.fail_next_raw_write = None;
-            return Some(Err(MemoryStorageError));
+            if self.fail_next_raw_write_skip > 0 {
+                self.fail_next_raw_write_skip -= 1;
+            } else {
+                self.fail_next_raw_write = None;
+                return Some(Err(MemoryStorageError));
+            }
         }
         let stored = if self
             .corrupt_on_next_raw_write

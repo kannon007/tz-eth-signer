@@ -75,7 +75,7 @@ pub const fn output_capacity_for_cmd(cmd_id: u32) -> usize {
         #[cfg(feature = "experimental-suites")]
         CMD_GET_PUBKEYS_V25 => MAX_WIRE_MESSAGE_SIZE,
         #[cfg(feature = "experimental-suites")]
-        CMD_STATUS_V25 => 8 * 1024,
+        CMD_STATUS_V25 => 16 * 1024,
         #[cfg(feature = "experimental-suites")]
         CMD_GENERATE_VALIDATOR_V25 => 16 * 1024,
         #[cfg(feature = "experimental-suites")]

@@ -7,15 +7,97 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use tz_signer_wire::Root;
+use tz_signer_wire::{Root, MAX_ADMIN_SIGNERS};
 
 use crate::client::write_private_file_atomic;
 
 /// Maximum automatic forward leaf sync gap (`ta_next - local_next`) permitted without
-/// explicit operator confirmation via `--confirm-xmss-leaf-jump <ta_next>`.
+/// explicit operator confirmation via `--confirm-xmss-leaf-jump <ta_next>` or `<signer_index>:<ta_next>`.
 pub const MAX_AUTO_SYNC_GAP: u32 = 4;
 
 const V25_JOURNAL_VERSION: u32 = 5;
+
+/// Parsed `--confirm-xmss-leaf-jump` confirmation set supporting both single-PQ-signer
+/// bare `<ta_next>` and multi-signer `<signer_index>:<ta_next>` (repeatable or comma-separated).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConfirmLeafJumps {
+    pub single: Option<u32>,
+    pub per_signer: BTreeMap<u8, u32>,
+}
+
+impl ConfirmLeafJumps {
+    pub fn from_single(val: Option<u32>) -> Self {
+        Self { single: val, per_signer: BTreeMap::new() }
+    }
+
+    pub fn parse(specs: &[String]) -> Result<Self, String> {
+        let mut out = Self::default();
+        for raw in specs {
+            for part in raw.split(',') {
+                let tok = part.trim();
+                if tok.is_empty() {
+                    return Err("--confirm-xmss-leaf-jump: empty entry".into());
+                }
+                if let Some((idx_s, leaf_s)) = tok.split_once(':') {
+                    let idx: u8 = idx_s.trim().parse().map_err(|_| {
+                        format!("--confirm-xmss-leaf-jump '{tok}': invalid signer_index")
+                    })?;
+                    if usize::from(idx) >= MAX_ADMIN_SIGNERS {
+                        return Err(format!(
+                            "--confirm-xmss-leaf-jump '{tok}': signer_index {idx} >= {MAX_ADMIN_SIGNERS}"
+                        ));
+                    }
+                    let leaf: u32 = leaf_s.trim().parse().map_err(|_| {
+                        format!("--confirm-xmss-leaf-jump '{tok}': invalid leaf index")
+                    })?;
+                    if out.per_signer.insert(idx, leaf).is_some() {
+                        return Err(format!(
+                            "--confirm-xmss-leaf-jump: duplicate confirmation for signer_index {idx}"
+                        ));
+                    }
+                } else {
+                    let leaf: u32 = tok.parse().map_err(|_| {
+                        format!(
+                            "--confirm-xmss-leaf-jump '{tok}': expected <ta_next> or <signer_index>:<ta_next>"
+                        )
+                    })?;
+                    if out.single.replace(leaf).is_some() {
+                        return Err(
+                            "--confirm-xmss-leaf-jump: multiple unqualified values; use <signer_index>:<ta_next>"
+                                .into(),
+                        );
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn resolve_for_signer(&self, signer_index: u8, pq_signer_count: usize) -> Result<Option<u32>, String> {
+        if let Some(&v) = self.per_signer.get(&signer_index) {
+            return Ok(Some(v));
+        }
+        if let Some(v) = self.single {
+            if pq_signer_count > 1 {
+                return Err(format!(
+                    "--confirm-xmss-leaf-jump {v} is ambiguous for {pq_signer_count} PQ admin signers; specify --confirm-xmss-leaf-jump <signer_index>:<ta_next> for each jumping signer"
+                ));
+            }
+            return Ok(Some(v));
+        }
+        Ok(None)
+    }
+}
+
+/// Per-signer pre-reservation descriptor validated atomically across all PQ signers.
+pub(crate) struct PendingSignerLeaf<'a> {
+    pub signer_index: u8,
+    pub key_dir: PathBuf,
+    pub xmss_pk_hex: String,
+    pub log_lifetime: u8,
+    pub ta_last_leaf: Option<u32>,
+    pub message: &'a [u8; 40],
+}
 
 /// Per-key entry persisted inside `<key_dir>/.xmss-journal.json`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -95,22 +177,13 @@ fn acquire_v25_journal_lock(key_dir: &Path) -> Result<JournalLockGuard, String> 
     Ok(guard)
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn reserve_v25_admin_leaf(
-    key_dir: &Path,
-    xmss_pk_hex: &str,
-    log_lifetime: u8,
-    gvr: &Root,
-    chain_id: u64,
-    ta_last_leaf: Option<u32>,
-    confirm_xmss_leaf_jump: Option<u32>,
-    message: &[u8; 40],
-) -> Result<u32, String> {
-    let _lock = acquire_v25_journal_lock(key_dir)?;
-    let journal_path = v25_journal_path(key_dir);
-    let gvr_hex = hex::encode(gvr);
+fn canonical_lock_dir(key_dir: &Path) -> Result<PathBuf, String> {
+    fs::create_dir_all(key_dir).map_err(|e| format!("mkdir '{}': {e}", key_dir.display()))?;
+    fs::canonicalize(key_dir).or_else(|_| Ok(key_dir.to_path_buf()))
+}
 
-    let mut journal = match fs::read_to_string(&journal_path) {
+fn load_v25_journal(journal_path: &Path) -> Result<V25XmssJournalFile, String> {
+    match fs::read_to_string(journal_path) {
         Ok(raw) => {
             let parsed: V25XmssJournalFile = serde_json::from_str(&raw).map_err(|e| {
                 format!("corrupt v25 XMSS journal '{}': {e}", journal_path.display())
@@ -122,89 +195,150 @@ pub(crate) fn reserve_v25_admin_leaf(
                     journal_path.display()
                 ));
             }
-            parsed
+            Ok(parsed)
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => V25XmssJournalFile {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(V25XmssJournalFile {
             version: V25_JOURNAL_VERSION,
             entries: BTreeMap::new(),
-        },
-        Err(e) => {
-            return Err(format!("read v25 XMSS journal '{}': {e}", journal_path.display()));
+        }),
+        Err(e) => Err(format!("read v25 XMSS journal '{}': {e}", journal_path.display())),
+    }
+}
+
+/// Atomically locks all distinct PQ signer key directories in fixed sorted path order,
+/// pre-checks EVERY signer's journal invariants, leaf-jump gap, and per-signer confirmation
+/// BEFORE mutating any `.xmss-journal.json` on disk, and only commits journals once ALL signers pass.
+pub(crate) fn reserve_v25_admin_leaves_atomic(
+    requests: &[PendingSignerLeaf<'_>],
+    gvr: &Root,
+    chain_id: u64,
+    confirms: &ConfirmLeafJumps,
+) -> Result<BTreeMap<u8, u32>, String> {
+    if requests.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let pq_count = requests.len();
+    let gvr_hex = hex::encode(gvr);
+
+    // 1. Canonicalize & sort distinct key directories so lock acquisition order is globally fixed.
+    let mut resolved_dirs: Vec<PathBuf> = Vec::with_capacity(pq_count);
+    let mut unique_dirs: Vec<PathBuf> = Vec::new();
+    for req in requests {
+        let dir = canonical_lock_dir(&req.key_dir)?;
+        if !unique_dirs.contains(&dir) {
+            unique_dirs.push(dir.clone());
         }
-    };
-
-    let entry = journal
-        .entries
-        .entry(xmss_pk_hex.to_string())
-        .or_insert_with(|| V25XmssJournalEntry {
-            xmss_pk_hex: xmss_pk_hex.to_string(),
-            log_lifetime,
-            gvr_hex: gvr_hex.clone(),
-            chain_id,
-            last_used_leaf: None,
-            used_leaves: BTreeMap::new(),
-        });
-
-    if entry.xmss_pk_hex != xmss_pk_hex || entry.log_lifetime != log_lifetime {
-        return Err(format!(
-            "v25 XMSS journal entry mismatch in '{}' for key {xmss_pk_hex}",
-            journal_path.display()
-        ));
+        resolved_dirs.push(dir);
     }
-    if entry.gvr_hex != gvr_hex || entry.chain_id != chain_id {
-        return Err(format!(
-            "refusing to reuse v25 PQ admin key across different (gvr, chain_id) in '{}'",
-            journal_path.display()
-        ));
+    unique_dirs.sort();
+
+    // Acquire all directory locks in deterministic sorted order.
+    let mut _locks = Vec::with_capacity(unique_dirs.len());
+    for dir in &unique_dirs {
+        _locks.push(acquire_v25_journal_lock(dir)?);
     }
-    if let Some(&max_recorded) = entry.used_leaves.keys().next_back() {
-        if entry.last_used_leaf.is_none_or(|last| last < max_recorded) {
-            return Err("corrupt v25 XMSS journal: last_used_leaf < max recorded leaf".into());
+
+    // Load all distinct journal files into memory (0 disk writes yet).
+    let mut journals: BTreeMap<PathBuf, V25XmssJournalFile> = BTreeMap::new();
+    for dir in &unique_dirs {
+        journals.insert(dir.clone(), load_v25_journal(&v25_journal_path(dir))?);
+    }
+
+    // 2. Pre-check & stage ALL signers in deterministic signer_index order (0 disk writes yet).
+    let mut order: Vec<usize> = (0..pq_count).collect();
+    order.sort_by_key(|&i| requests[i].signer_index);
+
+    let mut reserved: BTreeMap<u8, u32> = BTreeMap::new();
+    let mut warnings: Vec<(String, u64, u64, u32)> = Vec::new();
+    for i in order {
+        let req = &requests[i];
+        let dir = &resolved_dirs[i];
+        let journal_path = v25_journal_path(dir);
+        let journal = journals.get_mut(dir).unwrap();
+        let entry = journal
+            .entries
+            .entry(req.xmss_pk_hex.clone())
+            .or_insert_with(|| V25XmssJournalEntry {
+                xmss_pk_hex: req.xmss_pk_hex.clone(),
+                log_lifetime: req.log_lifetime,
+                gvr_hex: gvr_hex.clone(),
+                chain_id,
+                last_used_leaf: None,
+                used_leaves: BTreeMap::new(),
+            });
+        if entry.xmss_pk_hex != req.xmss_pk_hex || entry.log_lifetime != req.log_lifetime {
+            return Err(format!(
+                "v25 XMSS journal entry mismatch in '{}' for key {}",
+                journal_path.display(),
+                req.xmss_pk_hex
+            ));
+        }
+        if entry.gvr_hex != gvr_hex || entry.chain_id != chain_id {
+            return Err(format!(
+                "refusing to reuse v25 PQ admin key across different (gvr, chain_id) in '{}'",
+                journal_path.display()
+            ));
+        }
+        if let Some(&max_recorded) = entry.used_leaves.keys().next_back() {
+            if entry.last_used_leaf.is_none_or(|last| last < max_recorded) {
+                return Err("corrupt v25 XMSS journal: last_used_leaf < max recorded leaf".into());
+            }
+        }
+        let local_next = match entry.last_used_leaf {
+            Some(l) => l.checked_add(1).ok_or("v25 admin XMSS leaf space exhausted")?,
+            None => 0,
+        };
+        let ta_next = match req.ta_last_leaf {
+            Some(l) => l.checked_add(1).ok_or("v25 admin XMSS leaf space exhausted")?,
+            None => 0,
+        };
+        if ta_next > local_next.saturating_add(MAX_AUTO_SYNC_GAP) {
+            let confirmed = confirms.resolve_for_signer(req.signer_index, pq_count)?;
+            if confirmed != Some(ta_next) {
+                let gap = ta_next.saturating_sub(local_next);
+                let hint = if pq_count > 1 {
+                    format!("--confirm-xmss-leaf-jump {}:{ta_next}", req.signer_index)
+                } else {
+                    format!("--confirm-xmss-leaf-jump {ta_next}")
+                };
+                return Err(format!(
+                    "SECURITY ALERT: signer {} TA reported admin XMSS next leaf {ta_next} jumps {gap} leaves ahead of local journal next leaf {local_next} (max auto-sync gap = {MAX_AUTO_SYNC_GAP}); possible compromised REE leaf-poisoning DoS or stale host journal. Verify TA status out-of-band and re-run with {hint} if intentional",
+                    req.signer_index
+                ));
+            }
+        }
+        let leaf = local_next.max(ta_next);
+        let max_leaves = 1u64 << req.log_lifetime;
+        if u64::from(leaf) >= max_leaves {
+            return Err(format!(
+                "v25 admin XMSS leaf {leaf} exhausted tree capacity (2^{} = {max_leaves})",
+                req.log_lifetime
+            ));
+        }
+        if entry.used_leaves.contains_key(&leaf) {
+            return Err(format!("refusing to reuse v25 admin XMSS leaf {leaf}"));
+        }
+        entry.used_leaves.insert(leaf, hex::encode(req.message));
+        entry.last_used_leaf = Some(leaf);
+        reserved.insert(req.signer_index, leaf);
+
+        let remaining = max_leaves.saturating_sub(u64::from(leaf) + 1);
+        if remaining <= (max_leaves / 10).max(16) {
+            warnings.push((req.xmss_pk_hex.clone(), remaining, max_leaves, leaf));
         }
     }
 
-    let local_next = match entry.last_used_leaf {
-        Some(l) => l.checked_add(1).ok_or("v25 admin XMSS leaf space exhausted")?,
-        None => 0,
-    };
-    let ta_next = match ta_last_leaf {
-        Some(l) => l.checked_add(1).ok_or("v25 admin XMSS leaf space exhausted")?,
-        None => 0,
-    };
-    if ta_next > local_next.saturating_add(MAX_AUTO_SYNC_GAP)
-        && confirm_xmss_leaf_jump != Some(ta_next)
-    {
-        let gap = ta_next.saturating_sub(local_next);
-        return Err(format!(
-            "SECURITY ALERT: TA reported admin XMSS next leaf {ta_next} jumps {gap} leaves ahead of local journal next leaf {local_next} (max auto-sync gap = {MAX_AUTO_SYNC_GAP}); possible compromised REE leaf-poisoning DoS or stale host journal. Verify TA status out-of-band and re-run with --confirm-xmss-leaf-jump {ta_next} if intentional"
-        ));
+    // 3. All signers passed pre-check -> commit all modified journals atomically.
+    for (dir, journal) in &journals {
+        let serialized = serde_json::to_string_pretty(journal)
+            .map_err(|e| format!("serialize journal: {e}"))?;
+        write_private_file_atomic(&v25_journal_path(dir), serialized.as_bytes())?;
     }
-
-    let leaf = local_next.max(ta_next);
-    let max_leaves = 1u64 << log_lifetime;
-    if u64::from(leaf) >= max_leaves {
-        return Err(format!(
-            "v25 admin XMSS leaf {leaf} exhausted tree capacity (2^{log_lifetime} = {max_leaves})"
-        ));
-    }
-    if entry.used_leaves.contains_key(&leaf) {
-        return Err(format!("refusing to reuse v25 admin XMSS leaf {leaf}"));
-    }
-
-    entry.used_leaves.insert(leaf, hex::encode(message));
-    entry.last_used_leaf = Some(leaf);
-
-    let serialized =
-        serde_json::to_string_pretty(&journal).map_err(|e| format!("serialize journal: {e}"))?;
-    write_private_file_atomic(&journal_path, serialized.as_bytes())?;
-
-    let remaining = max_leaves.saturating_sub(u64::from(leaf) + 1);
-    let warn_threshold = (max_leaves / 10).max(16);
-    if remaining <= warn_threshold {
+    for (pk_hex, remaining, max_leaves, leaf) in warnings {
         let _ = writeln!(
             std::io::stderr(),
-            "WARNING: v25 PQ admin key {xmss_pk_hex} has only {remaining}/{max_leaves} leaves remaining (leaf {leaf} used); schedule admin key rotation via `v25-rotate-policy`"
+            "WARNING: v25 PQ admin key {pk_hex} has only {remaining}/{max_leaves} leaves remaining (leaf {leaf} used); schedule admin key rotation via `v25-rotate-policy`"
         );
     }
-    Ok(leaf)
+    Ok(reserved)
 }

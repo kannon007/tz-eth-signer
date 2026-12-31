@@ -95,7 +95,7 @@ fn init_board(dir: &Path, name: &str, rng: [u8; 32]) -> (CountingTransport, Admi
     let auth = AdminAuthArgs {
         signers: vec![format!("0:file:{}", kpath.display())],
         nonce: None,
-        confirm_xmss_leaf_jump: None,
+        confirm_xmss_leaf_jump: Vec::new(),
     };
     let tr = CountingTransport::new(rng);
     execute(
@@ -237,7 +237,7 @@ fn p0_1_attest_schema_version_strict_v2_parser_and_cli_zero_smc_zero_leaf() {
             slot_id: Some(0), freeze_for_handover: true, all_active_slots: false, reexport_frozen: false,
             target_device_pk: Some(pk_b), target_status_file: None, target_nonce: None,
             out: Some(out_a.clone()), signers: auth_a.signers, nonce: auth_a.nonce,
-            confirm_xmss_leaf_jump: auth_a.confirm_xmss_leaf_jump, transport: dummy_targs(),
+            confirm_xmss_leaf_jump: auth_a.confirm_xmss_leaf_jump.clone(), transport: dummy_targs(),
         }),
         Some(&tr_a),
     )
@@ -387,7 +387,7 @@ fn p0_2_target_status_file_guard_positive_negative_and_zero_smc_zero_leaf() {
         slot_id: Some(0), freeze_for_handover: freeze, all_active_slots: false, reexport_frozen: false,
         target_device_pk: tpk, target_status_file: tsf, target_nonce: tnonce, out: Some(out),
         signers: auth.signers.clone(), nonce: auth.nonce,
-        confirm_xmss_leaf_jump: auth.confirm_xmss_leaf_jump, transport: dummy_targs(),
+        confirm_xmss_leaf_jump: auth.confirm_xmss_leaf_jump.clone(), transport: dummy_targs(),
     };
     for (freeze, tpk, tsf, tnonce, needle) in local_neg_cases {
         tr_a.reset();

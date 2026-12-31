@@ -20,7 +20,7 @@ use crate::commands_v25::{
     dispatch_v25_admin, fetch_compat_status, fetch_v25_status, parse_erc8517_role, parse_v5_mode,
 };
 use crate::secret_input::{load_optional_secret_hex32, read_secret_hex32_file};
-use crate::v25_admin_signer::sign_v25_admin_action;
+use crate::v25_admin_signer::sign_v25_admin_action_confirmed;
 
 fn parse_skip_range(spec: &str) -> Result<Eip8559IntervalV25, String> {
     let (a, b) = spec
@@ -140,7 +140,7 @@ pub(crate) fn run_v25_import_validator(
         .iter()
         .map(|s| load_signer_spec(s))
         .collect::<Result<Vec<_>, _>>()?;
-    let frame = sign_v25_admin_action(
+    let frame = sign_v25_admin_action_confirmed(
         &device_attest_pk,
         &init_id,
         &compat.genesis_validators_root,
@@ -148,7 +148,7 @@ pub(crate) fn run_v25_import_validator(
         compat.network_class,
         nonce,
         &st_v25.admin_xmss_last_leaves,
-        args.auth.confirm_xmss_leaf_jump,
+        &args.auth.confirm_xmss_leaf_jump,
         &AdminActionV25::ImportValidator(req),
         &signers,
     )?;

@@ -225,8 +225,8 @@ pub struct V25ExportEip8559Args {
     pub signers: Vec<String>,
     #[arg(long)]
     pub nonce: Option<u64>,
-    #[arg(long)]
-    pub confirm_xmss_leaf_jump: Option<u32>,
+    #[arg(long = "confirm-xmss-leaf-jump")]
+    pub confirm_xmss_leaf_jump: Vec<String>,
     #[command(flatten)]
     pub transport: TransportArgs,
 }

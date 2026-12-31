@@ -48,7 +48,7 @@ fn init_single_pq_admin(
     let auth = AdminAuthArgs {
         signers: vec![signer.clone()],
         nonce: None,
-        confirm_xmss_leaf_jump: None,
+        confirm_xmss_leaf_jump: Vec::new(),
     };
     let eng = SignerEngine::open(
         MemoryStorage::new(),
@@ -217,7 +217,7 @@ fn dpa_lockout_not_auto_unlocked_by_eip8559_import_and_reset_by_v25_reset_dpa() 
             out: Some(h_path.clone()),
             signers: auth.signers.clone(),
             nonce: auth.nonce,
-            confirm_xmss_leaf_jump: auth.confirm_xmss_leaf_jump,
+            confirm_xmss_leaf_jump: auth.confirm_xmss_leaf_jump.clone(),
             transport: dummy_targs(),
         }),
         Some(&tr2),

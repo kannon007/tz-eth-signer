@@ -241,11 +241,10 @@ fn validate_skip_coverage(
             (Erc8517Role::Validator, _) => 1u64
                 .checked_add(min_epoch.max(min_target_epoch.map_or(0, |t| t.saturating_add(1))))
                 .ok_or(TaError::PolicyViolation)?,
-            (Erc8517Role::Builder, _) if min_epoch >= 1 => 1u64
+            (Erc8517Role::Builder, _) => 1u64
                 .checked_add(min_epoch)
                 .ok_or(TaError::PolicyViolation)?
                 .max(2),
-            (Erc8517Role::Builder, _) => 1,
         };
         if prefix_end < req_end {
             return Err(TaError::PolicyViolation);

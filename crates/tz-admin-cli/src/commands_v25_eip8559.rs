@@ -16,7 +16,7 @@ use tz_signer_wire::pq_v25::{
 };
 use tz_signer_wire::pq_v25_ext::{
     Eip8559ExportRequestV25, Eip8559ExportResponseV25, Eip8559ImportRequestV25,
-    Eip8559ImportResponseV25,
+    Eip8559ImportResponseV25, StatusResponseV25,
 };
 use tz_signer_wire::pq_v25_handover::SlotHandoverStateV25;
 use tz_signer_wire::{CMD_EIP8559_EXPORT_V25, CMD_EIP8559_IMPORT_V25};
@@ -280,21 +280,18 @@ pub(crate) fn run_v25_import_eip8559(
     Ok(out)
 }
 
-pub(crate) fn import_single_resolved_slot(
-    tr: &dyn TeeTransport,
+pub(crate) fn prepare_eip8559_import_request(
+    pre_status: &StatusResponseV25,
     args: &V25ImportEip8559Args,
     parsed: &ParsedEip8559DocumentV6,
     resolved: ResolvedEip8559Target,
-    nonce_override: Option<u64>,
-) -> Result<Value, String> {
-    let pre_status = fetch_v25_status(tr)?;
+) -> Result<Eip8559ImportRequestV25, String> {
     let target_slot = pre_status
         .slots
         .iter()
         .find(|s| s.slot_id == resolved.slot_id)
         .ok_or_else(|| format!("unknown validator slot_id {} on target TA", resolved.slot_id))?;
     let frozen = resolved.source_frozen;
-
     if target_slot.role == Erc8517Role::Builder
         && (resolved.highest_block_slot.is_some()
             || resolved.highest_source_epoch.is_some()
@@ -304,49 +301,29 @@ pub(crate) fn import_single_resolved_slot(
                     && (!e.signed_blocks.is_empty() || !e.signed_attestations.is_empty())
             }))
     {
-        return Err(format!(
-            "refusing to import non-empty signed_blocks or signed_attestations into Builder slot {}",
-            resolved.slot_id
-        ));
+        return Err(format!("refusing to import non-empty signed_blocks or signed_attestations into Builder slot {}", resolved.slot_id));
     }
     if target_slot.handover_state != SlotHandoverStateV25::HandoverLocked
         && !target_slot.tombstoned
         && !args.confirm_signer_stopped
     {
-        return Err(format!(
-            "refusing EIP-8559 import into active unlocked slot {} without --confirm-signer-stopped",
-            resolved.slot_id
-        ));
+        return Err(format!("refusing EIP-8559 import into active unlocked slot {} without --confirm-signer-stopped", resolved.slot_id));
     }
     if let Some(ref exp_hex) = args.expected_source_device_pk {
         let exp_pk = parse_hex_fixed::<32>(exp_hex, "expected-source-device-pk")?;
         if !frozen {
-            return Err(format!(
-                "{ERR_UNVERIFIABLE_UNFROZEN_WITH_PIN}: --expected-source-device-pk cannot be satisfied by an unfrozen EIP-8559 file"
-            ));
+            return Err(format!("{ERR_UNVERIFIABLE_UNFROZEN_WITH_PIN}: --expected-source-device-pk cannot be satisfied by an unfrozen EIP-8559 file"));
         }
-        let actual_pk = resolved
-            .handover_attestation
-            .as_ref()
-            .map(|h| h.source_device_pk)
-            .ok_or_else(|| {
-                "file has no handover_attestation.source_device_id matching --expected-source-device-pk"
-                    .to_string()
-            })?;
+        let actual_pk = resolved.handover_attestation.as_ref().map(|h| h.source_device_pk).ok_or_else(|| {
+            "file has no handover_attestation.source_device_id matching --expected-source-device-pk".to_string()
+        })?;
         if actual_pk != exp_pk {
-            return Err(format!(
-                "source_device_id mismatch: file has {}, expected {}",
-                encode_hex_0x(&actual_pk),
-                encode_hex_0x(&exp_pk)
-            ));
+            return Err(format!("source_device_id mismatch: file has {}, expected {}", encode_hex_0x(&actual_pk), encode_hex_0x(&exp_pk)));
         }
     }
     if !frozen {
         if args.require_tombstone {
-            return Err(
-                "--require-tombstone requires a frozen EIP-8559 handover file with revocation proof"
-                    .into(),
-            );
+            return Err("--require-tombstone requires a frozen EIP-8559 handover file with revocation proof".into());
         }
         if !args.allow_unfrozen_merge {
             return Err("refusing to import unfrozen EIP-8559 file without --allow-unfrozen-merge (frozen tombstone required for handover)".into());
@@ -395,7 +372,7 @@ pub(crate) fn import_single_resolved_slot(
         }
     };
 
-    let req = Eip8559ImportRequestV25 {
+    Ok(Eip8559ImportRequestV25 {
         format_version: 6, slot_id: resolved.slot_id,
         genesis_validators_root: resolved.genesis_validators_root,
         xmss_pk: LeanXmssV25PublicKey::from_bytes(resolved.pubkey),
@@ -408,11 +385,19 @@ pub(crate) fn import_single_resolved_slot(
         source_device_pk, handover_attestation_sig,
         require_verified_tombstone: args.require_tombstone, target_nonce,
         signed_blocks: resolved.signed_blocks, signed_attestations: resolved.signed_attestations,
-    };
+    })
+}
+
+pub(crate) fn execute_prepared_eip8559_import(
+    tr: &dyn TeeTransport,
+    args: &V25ImportEip8559Args,
+    req: Eip8559ImportRequestV25,
+    nonce_override: Option<u64>,
+) -> Result<Value, String> {
     let auth = AdminAuthArgs {
         signers: args.auth.signers.clone(),
         nonce: nonce_override,
-        confirm_xmss_leaf_jump: args.auth.confirm_xmss_leaf_jump,
+        confirm_xmss_leaf_jump: args.auth.confirm_xmss_leaf_jump.clone(),
     };
     let (frame, _, _, nonce) = build_v25_admin_frame(tr, &auth, &AdminActionV25::Eip8559Import(req))?;
     let raw = tr.invoke(CMD_EIP8559_IMPORT_V25, &frame).map_err(|e| e.to_string())?;
@@ -430,4 +415,16 @@ pub(crate) fn import_single_resolved_slot(
         "dpa_strikes": slot_summary.map(|s| s.dpa_strikes),
         "v25_admin_nonce": nonce,
     }))
+}
+
+pub(crate) fn import_single_resolved_slot(
+    tr: &dyn TeeTransport,
+    args: &V25ImportEip8559Args,
+    parsed: &ParsedEip8559DocumentV6,
+    resolved: ResolvedEip8559Target,
+    nonce_override: Option<u64>,
+) -> Result<Value, String> {
+    let pre_status = fetch_v25_status(tr)?;
+    let req = prepare_eip8559_import_request(&pre_status, args, parsed, resolved)?;
+    execute_prepared_eip8559_import(tr, args, req, nonce_override)
 }

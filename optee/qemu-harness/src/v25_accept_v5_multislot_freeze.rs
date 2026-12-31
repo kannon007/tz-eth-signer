@@ -26,7 +26,7 @@ use crate::v25_accept_v5_helpers::{
     make_exit_duty, make_hybrid_admin_env_v25, make_hybrid_init_v25_req, verify_v25_sig,
     HybridAdmin,
 };
-use crate::v25_accept_v5_ledger::AdminSigLedger;
+use crate::v25_accept_v5_ledger::{merge_into_global_ledger, AdminSigLedger};
 use crate::v25_harness::hex_prefixed;
 
 const MS_PREINIT_FILE: &str = "v5-multislot-board-b-preinit.json";
@@ -51,6 +51,8 @@ struct MsBundleState {
     init_id_a: [u8; 32],
     device_attest_pk_a: [u8; 32],
     device_attest_pk_b: [u8; 32],
+    admins_a_next_leaves: Vec<u32>,
+    ledger_a: AdminSigLedger,
     bundle: Eip8559BoardFreezeResponseV25,
     bundle_wire_bytes: Vec<u8>,
     cross_board_admin_env: tz_signer_wire::AdminCommandEnvelopeV25,
@@ -60,10 +62,10 @@ fn sibling_path(state_path: &str, name: &str) -> PathBuf {
     Path::new(state_path).parent().unwrap_or_else(|| Path::new(".")).join(name)
 }
 
-fn make_ms_admins(base: u8) -> Vec<HybridAdmin> {
+fn make_ms_admins(ed_base: u8, xmss_base: u8) -> Vec<HybridAdmin> {
     vec![
-        HybridAdmin::generate([base; 32], [base + 0x10; 32]),
-        HybridAdmin::generate([base + 1; 32], [base + 0x11; 32]),
+        HybridAdmin::generate([ed_base; 32], [xmss_base; 32]),
+        HybridAdmin::generate([ed_base + 1; 32], [xmss_base + 1; 32]),
     ]
 }
 
@@ -85,93 +87,62 @@ fn import_ms_slot(
     let vrf_seed = (role == Erc8517Role::Validator).then_some([0x80u8.wrapping_add(slot_id); 32]);
     let pt = postcard::to_allocvec(&V5KeyImportSecret { xmss_seed: seed, bls_sk: None, vrf_seed }).unwrap();
     let (eph_pk, ciphertext) = encrypt_pq_envelope(
-        IMPORT_KEY_V5_DOMAIN,
-        &[0x55u8.wrapping_add(slot_id); 32],
-        imp_pk,
-        init_id,
-        &pt,
-        &GVR,
-        CHAIN_ID,
-        NetworkClass::Mainnet,
-        nonce,
-    )
-    .expect("encrypt ms import");
+        IMPORT_KEY_V5_DOMAIN, &[0x55u8.wrapping_add(slot_id); 32], imp_pk, init_id,
+        &pt, &GVR, CHAIN_ID, NetworkClass::Mainnet, nonce,
+    ).expect("encrypt ms import");
     let env = make_hybrid_admin_env_v25(
-        dev_pk,
-        init_id,
-        admins,
-        &[0, 1],
-        nonce,
+        dev_pk, init_id, admins, &[0, 1], nonce,
         &AdminActionV25::ImportValidator(ImportValidatorV25 {
-            slot_id,
-            log_lifetime: 6,
-            mode,
-            role,
-            erc8517_account: None,
-            expected_source_device_pk: expected_src,
-            ephemeral_x25519_pk: eph_pk,
-            ciphertext,
+            slot_id, log_lifetime: 6, mode, role, erc8517_account: None,
+            expected_source_device_pk: expected_src, ephemeral_x25519_pk: eph_pk, ciphertext,
         }),
         ledger,
     );
     let AdminResponseV25::ValidatorGenerated(info) = tee.admin_v25(&env).expect("ms ImportValidator")
-    else {
-        panic!("expected ValidatorGenerated")
-    };
+    else { panic!("expected ValidatorGenerated") };
     info.xmss_pk.expect("40B xmss_pk")
 }
 
-fn slot_to_13059_import(
-    bundle: &Eip8559BoardFreezeResponseV25,
-    idx: usize,
-) -> Eip8559ImportRequestV25 {
+fn slot_to_13059_import(bundle: &Eip8559BoardFreezeResponseV25, idx: usize) -> Eip8559ImportRequestV25 {
     let s = &bundle.slots[idx];
     Eip8559ImportRequestV25 {
-        format_version: bundle.format_version,
-        slot_id: s.slot_id,
-        genesis_validators_root: bundle.genesis_validators_root,
-        xmss_pk: s.xmss_pk.clone(),
-        closed_intervals: s.closed_intervals.clone(),
-        highest_block_slot: s.highest_block_slot,
-        highest_source_epoch: s.highest_source_epoch,
-        highest_target_epoch: s.highest_target_epoch,
-        source_revocation_receipt: Some(bundle.revocation_receipt),
-        transfer_id: bundle.transfer_id,
-        frozen: true,
-        source_init_id: Some(bundle.source_init_id),
+        format_version: bundle.format_version, slot_id: s.slot_id,
+        genesis_validators_root: bundle.genesis_validators_root, xmss_pk: s.xmss_pk.clone(),
+        closed_intervals: s.closed_intervals.clone(), highest_block_slot: s.highest_block_slot,
+        highest_source_epoch: s.highest_source_epoch, highest_target_epoch: s.highest_target_epoch,
+        source_revocation_receipt: Some(bundle.revocation_receipt), transfer_id: bundle.transfer_id,
+        frozen: true, source_init_id: Some(bundle.source_init_id),
         source_anchor_gen: Some(bundle.source_anchor_gen),
         source_manifest_hash: Some(bundle.source_manifest_hash),
         source_device_pk: Some(bundle.source_device_pk),
         handover_attestation_sig: Some(s.handover_attestation_sig),
-        require_verified_tombstone: true,
-        target_nonce: Some(bundle.target_nonce),
-        signed_blocks: Vec::new(),
-        signed_attestations: Vec::new(),
+        require_verified_tombstone: true, target_nonce: Some(bundle.target_nonce),
+        signed_blocks: Vec::new(), signed_attestations: Vec::new(),
     }
 }
 
 pub fn run_v5_multislot_board_b_preinit(state_path: &str) {
     let mut tee = TeeClient::open();
     assert_eq!(tee.status_v25().expect("B2 B0").boot_state, BootStateV25::B0);
-    let mut admins_b = make_ms_admins(0x41);
+    let mut admins_b = make_ms_admins(0x41, 0x45);
     let mut ledger = AdminSigLedger::default();
     let req = make_hybrid_init_v25_req(
         &mut admins_b, &[0, 1], V5Mode::Orbit, 500, InitStageV25::FullBootstrap, None, true, &mut ledger,
     );
     assert_eq!(tee.init_v25(&req).expect("B2 init").boot_state, BootStateV25::P5Sealed);
+    let global_sigs = merge_into_global_ledger(state_path, "v5-multislot-board-b-preinit", &ledger);
     let st = tee.status_v25().expect("B2 status");
     let pre = MsBoardBPreinit {
-        init_id_b: st.init_id.unwrap(),
-        device_attest_pk_b: st.device_attest_pk.unwrap(),
-        import_x25519_pk_b: st.import_x25519_pk.unwrap(),
-        admins_b,
+        init_id_b: st.init_id.unwrap(), device_attest_pk_b: st.device_attest_pk.unwrap(),
+        import_x25519_pk_b: st.import_x25519_pk.unwrap(), admins_b,
     };
     fs::write(sibling_path(state_path, MS_PREINIT_FILE), serde_json::to_vec(&pre).unwrap()).unwrap();
     println!(
         "{}",
         serde_json::json!({
             "phase": "v5-multislot-board-b-preinit",
-            "device_attest_pk_b": hex_prefixed(&pre.device_attest_pk_b)
+            "device_attest_pk_b": hex_prefixed(&pre.device_attest_pk_b),
+            "global_unique_admin_xmss_sigs": global_sigs
         })
     );
 }
@@ -181,7 +152,7 @@ pub fn run_v5_multislot_board_a_freeze(state_path: &str) {
         serde_json::from_slice(&fs::read(sibling_path(state_path, MS_PREINIT_FILE)).unwrap()).unwrap();
     let mut tee = TeeClient::open();
     assert_eq!(tee.status_v25().expect("A2 B0").boot_state, BootStateV25::B0);
-    let mut admins_a = make_ms_admins(0x21);
+    let mut admins_a = make_ms_admins(0x21, 0x31);
     let mut ledger = AdminSigLedger::default();
     let init_req = make_hybrid_init_v25_req(
         &mut admins_a, &[0, 1], V5Mode::Orbit, 500, InitStageV25::FullBootstrap, None, true, &mut ledger,
@@ -264,26 +235,35 @@ pub fn run_v5_multislot_board_a_freeze(state_path: &str) {
     assert!(bundle.slots.windows(2).all(|w| w[0].xmss_pk.as_bytes() < w[1].xmss_pk.as_bytes()));
     assert_eq!(tee.status_v25().expect("A2 F3").boot_state, BootStateV25::F3);
 
+    let global_sigs = merge_into_global_ledger(state_path, "v5-multislot-board-a-freeze", &ledger);
     let json_13059 = serde_json::to_string_pretty(&bundle_to_13059_json(&bundle)).unwrap() + "\n";
     fs::write(sibling_path(state_path, "v5-multislot-13059.json"), json_13059.as_bytes()).unwrap();
     let bundle_wire_bytes = postcard::to_allocvec(&bundle).unwrap();
     let saved = MsBundleState {
-        init_id_a: id_a,
-        device_attest_pk_a: dev_a,
-        device_attest_pk_b: pre_b.device_attest_pk_b,
-        bundle,
-        bundle_wire_bytes,
-        cross_board_admin_env,
+        init_id_a: id_a, device_attest_pk_a: dev_a, device_attest_pk_b: pre_b.device_attest_pk_b,
+        admins_a_next_leaves: admins_a.iter().map(|a| a.next_leaf).collect(),
+        ledger_a: ledger, bundle, bundle_wire_bytes, cross_board_admin_env,
     };
     fs::write(sibling_path(state_path, MS_BUNDLE_FILE), serde_json::to_vec(&saved).unwrap()).unwrap();
     println!(
         "{}",
         serde_json::json!({
-            "phase": "v5-multislot-board-a-freeze",
-            "attest_schema_version": 1,
-            "active_slots_frozen": 3,
-            "boot_state": "F3"
+            "phase": "v5-multislot-board-a-freeze", "attest_schema_version": 1,
+            "active_slots_frozen": 3, "boot_state": "F3", "global_unique_admin_xmss_sigs": global_sigs
         })
+    );
+}
+
+/// Strictly read-only cold-boot mount check in F3 (calls ONLY CMD_STATUS_V25, ZERO re-exports)
+/// so host verifies mount overhead (0..=1) separately from 1st CMD_GET_FROZEN_BUNDLE_V25 (delta == 0).
+pub fn run_v5_multislot_f3_mount_check() {
+    let mut tee = TeeClient::open();
+    let st = tee.status_v25().expect("A2 cold reboot F3 mount status");
+    assert_eq!(st.boot_state, BootStateV25::F3);
+    assert_eq!(st.storage_fault, Some(StorageFaultV25::RevokedTombstone));
+    println!(
+        "{}",
+        serde_json::json!({"phase": "v5-multislot-f3-mount-check", "boot_state": "F3", "reexport_called": false})
     );
 }
 
@@ -315,10 +295,13 @@ pub fn run_v5_multislot_board_c_replay(state_path: &str) {
         serde_json::from_slice(&fs::read(sibling_path(state_path, MS_BUNDLE_FILE)).unwrap()).unwrap();
     let mut tee = TeeClient::open();
     assert_eq!(tee.status_v25().expect("C2 B0").boot_state, BootStateV25::B0);
-    // Use SAME admin keys as Board A (0x21) to prove TZ-SIGNER-ADMIN-V6 hardware binding blocks
-    // cross-board admin replay even when two boards share the EXACT SAME admin keys!
-    let mut admins_c = make_ms_admins(0x21);
-    let mut ledger = AdminSigLedger::default();
+    // Use SAME admin keys as Board A (0x21/0x31) to prove TZ-SIGNER-ADMIN-V6 hardware binding blocks
+    // cross-board admin replay, while allocating a strictly DISJOINT leaf range [32..64) vs A2 [0..32)!
+    let mut admins_c = make_ms_admins(0x21, 0x31);
+    for (i, a) in admins_c.iter_mut().enumerate() {
+        a.next_leaf = saved.admins_a_next_leaves[i].max(32);
+    }
+    let mut ledger = saved.ledger_a.clone();
     let init_req = make_hybrid_init_v25_req(
         &mut admins_c, &[0, 1], V5Mode::Orbit, 500, InitStageV25::FullBootstrap, None, true, &mut ledger,
     );
@@ -370,13 +353,13 @@ pub fn run_v5_multislot_board_c_replay(state_path: &str) {
     for (sid, _, _, _) in MS_SLOTS {
         assert_eq!(slot_handover_state(&mut tee, sid), SlotHandoverStateV25::HandoverLocked);
     }
+    let global_sigs = merge_into_global_ledger(state_path, "v5-multislot-board-c-replay", &ledger);
     println!(
         "{}",
         serde_json::json!({
-            "phase": "v5-multislot-board-c-replay",
-            "cross_board_v6_admin_replay_rejected": true,
-            "multislot_v3_3shot_replay_rejected": true,
-            "manifest_gen_unchanged": true
+            "phase": "v5-multislot-board-c-replay", "cross_board_v6_admin_replay_rejected": true,
+            "multislot_v3_3shot_replay_rejected": true, "manifest_gen_unchanged": true,
+            "global_unique_admin_xmss_sigs": global_sigs
         })
     );
 }
@@ -410,11 +393,12 @@ pub fn run_v5_multislot_board_b_unlock(state_path: &str) {
     for (sid, _, _, _) in MS_SLOTS {
         assert_eq!(slot_handover_state(&mut tee, sid), SlotHandoverStateV25::UnlockedByTombstone);
     }
+    let global_sigs = merge_into_global_ledger(state_path, "v5-multislot-board-b-unlock", &ledger);
     println!(
         "{}",
         serde_json::json!({
-            "phase": "v5-multislot-board-b-unlock",
-            "unlocked_slots": 3
+            "phase": "v5-multislot-board-b-unlock", "unlocked_slots": 3,
+            "global_unique_admin_xmss_sigs": global_sigs
         })
     );
 }
