@@ -120,7 +120,7 @@ State uses **3 logical `PrivateRpmb` slots across 6 A/B ping-pong objects** (`*_
 `magic`: `b"TZSD"`, `version: u8 = 4`, trailing `32 B` `SHA-256` tag. Maps `ValidatorSlotId(u16)` to `bls_pk: Option<Bytes48>` (`O(1)` lookup via in-RAM `bls_index`).
 
 ### 5.3 Hot Mutable Ledger (`tz_signer_swm_v4_{a,b}` — ONLY slot written on `CMD_SIGN_BATCH`)
-Fixed **`SWM_V4_RECORD_SIZE = 84 bytes`** per validator slot (`41 B` header `TZSW\x04` + GVR + count + `84 B × N` + `32 B` inner SHA-256 tag = `157 B` for 1 val, **`4,105 B`** for 48 vals [`+ 48 B` A/B envelope = `4,153 B`, **`18` RPMB frames**], `10,825 B` for 128 vals):
+Fixed **`SWM_V4_RECORD_SIZE = 84 bytes`** per validator slot (`41 B` header `TZSW\x04` + GVR + count + `84 B × N` + `32 B` inner SHA-256 tag = `157 B` for 1 val, **`4,105 B`** for 48 vals [`+ 48 B` A/B envelope = `4,153 B`, **`17` RPMB frames**], `10,825 B` for 128 vals):
 
 | Offset | Size | Field | Semantics |
 |---:|---:|---|---|
