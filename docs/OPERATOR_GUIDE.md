@@ -187,7 +187,7 @@ tz-admin-cli skip-ahead-recover \
 
 ---
 
-## 5. Experimental V5 (`v0.6.0-dev` M1+M2) Target-Board-Bound `#13059` Handover, `leanVRF` & Offline `.tzw5` Pipeline
+## 5. Experimental V5 `v0.6.0` (M1+M2+M3) Target-Board-Bound `#13059` Handover, `leanVRF` & Offline `.tzw5` Pipeline
 
 > Applies only to isolated non-default verification builds (`--features experimental-suites,v25-dev-unlocked`). Default production builds (`TA_FEATURES=""`) remain strictly BLS-only, and `V5_DATA_VERSION = 8` (`V25_CEREMONY_VERSION = 7`) fails closed on legacy `v5/v6/v7` RPMB disks (clean re-init required).
 
@@ -224,7 +224,7 @@ tz-admin-cli skip-ahead-recover \
        --pq-psk-file /run/secrets/tz_v5_pq_psk \
        --signer 0:file:./board_b_admin0.json --signer 1:file:./board_b_admin1.json
      ```
-   - **Step 3b — Production `b = 32` TA ceremony (`v25-finalize-tree` / `run_v25_ceremony_supervisor.sh`) & offline `.tzw5`/`.tzvr5` builder (`v25-build-witness`)**: Run `tz-admin-cli v25-finalize-tree --tee --slot-id 0 --out ./slot0.tzr5` (crash-resumable `.tzr5` journal with post-promotion read-only rebuild via `CMD_EXPORT_LEVEL10_ROOTS_V25` / `CMD_EXPORT_VRF_LEVEL10_ROOTS_V25`) or `optee/scripts/run_v25_ceremony_supervisor.sh`, then build sharded `544 B` `.tzw5` (and `.tzvr5` VRF) witness files offline via `tz-admin-cli v25-build-witness --tzr5 ./slot0.tzr5 --cache-dir /var/lib/tz-signer/witness-cache`. (Skip Steps 3b and 3c for pruned `--log-lifetime 0..=16` slots.)
+   - **Step 3b — Production `b = 32` TA ceremony (`v25-finalize-tree` / `run_v25_ceremony_supervisor.sh`) & offline `.tzw5`/`.tzvr5` builder (`v25-build-witness`)**: Run `tz-admin-cli v25-finalize-tree --tee --slot-id 0 --out ./slot0.tzr5` (crash-resumable `.tzr5` journal with post-promotion read-only rebuild via `CMD_EXPORT_LEVEL10_ROOTS_V25` / `CMD_EXPORT_VRF_LEVEL10_ROOTS_V25`) or `optee/scripts/run_v25_ceremony_supervisor.sh`, then build sharded `544 B` `.tzw5` (and `1,004 B` `.tzvr5` VRF) witness files offline via `tz-admin-cli v25-build-witness --tzr5 ./slot0.tzr5 --cache-dir /var/lib/tz-signer/witness-cache`. (Skip Steps 3b and 3c for pruned `--log-lifetime 0..=16` slots.)
    - **Step 3c — Promote finalized `b = 32` ceremony into `HandoverLocked`**:
      ```bash
      tz-admin-cli v25-promote \
@@ -242,7 +242,7 @@ tz-admin-cli skip-ahead-recover \
    ```
    CLI pre-checks validate the entire `#13059` batch (canonical sorting, per-row digests, shared fields, `target_binding.target_device_pk == local_device_pk`, and all target slot mappings) with `0` import SMCs before committing any slot. Inside Secure World, the TA verifies `transfer_id` against its own hardware `local_device_pk`, the 48-byte `AnchorV5` preimage, and the per-slot 64-byte `DeviceAttest` signature over `EIP-8559-HANDOVER-V1`. Any third **Board C** is cryptographically rejected (`0` RPMB writes, slot stays `HandoverLocked`).
 5. **Provision `b = 32` `.tzw5` / `.tzvr5` witness cache (if applicable) & start `tz-signer-http`**:
-   - **Scope**: Authenticated `544 B` `.tzw5` (XMSS) and `.tzvr5` (VRF) witness files are required **only for `--log-lifetime 32` (`2^32`) production trees** and are built offline via `tz-admin-cli v25-finalize-tree` + `tz-admin-cli v25-build-witness` into two-level sharded directories under `<cache-dir>/v25/` (and `<cache-dir>/v25_vrf/`). Pruned slots (`--log-lifetime 0..=16`) do **not** require witness files.
+   - **Scope**: Authenticated `544 B` `.tzw5` (XMSS) and `1,004 B` `.tzvr5` (VRF) witness files are required **only for `--log-lifetime 32` (`2^32`) production trees** and are built offline via `tz-admin-cli v25-finalize-tree` + `tz-admin-cli v25-build-witness` into two-level sharded directories under `<cache-dir>/v25/` (and `<cache-dir>/v25_vrf/`). Pruned slots (`--log-lifetime 0..=16`) do **not** require witness files.
    - **Remote Signing API & exact HTTP `503` vs `400` witness semantics**: Under `--enable-v25-dev-routes`, `tz-signer-http` exposes `GET /api/v1/eth2/publicKeys?scheme=bls|leanxmss` and `POST /api/v1/eth2/sign/{identifier}` (40 B leanXMSS pubkey supporting all 6 Izar consensus duties + `VOLUNTARY_EXIT` + `PQ_VRF_PROOF`, `Accept: text/plain` & `application/json`, and automatic `b=32` leaf prediction + `.tzw5`/`.tzvr5` resolution). Missing or corrupt `.tzw5`/`.tzvr5` files are auto-evicted locally with **`0` SMC calls and `0` DPA strikes**, returning **HTTP `503 Service Unavailable`** (cold-start uncached requests with `require_witness: false` forward `None` to the TA -> `InvalidWitness` **HTTP `400`**).
    - If you ever merge an EIP-8559 history into an **already-unlocked active slot**, stop `tz-signer-http` first and pass `--confirm-signer-stopped` (plus `--allow-unfrozen-merge` when importing a non-frozen standard v6 file).
 
