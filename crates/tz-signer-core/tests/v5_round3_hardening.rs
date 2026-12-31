@@ -41,6 +41,7 @@ fn p1_2a_zero_active_slot_freeze_rejected_zero_rpmb_writes_stays_p5sealed() {
     let admin = SigningKey::from_bytes(&[0x31; 32]);
     let lease = EpochLease { min_epoch: 0, max_epoch: 500 };
     let mut eng = init_v5_engine_with(MemoryStorage::new(), &admin, CHAIN_ID, V5Mode::Orbit, lease);
+    let ctx = board_ctx(&eng);
     let mut nonce = 0u64;
 
     for slot in [0u8, 1u8] {
@@ -61,6 +62,7 @@ fn p1_2a_zero_active_slot_freeze_rejected_zero_rpmb_writes_stays_p5sealed() {
     for slot in [0u8, 1u8] {
         nonce += 1;
         eng.handle_admin_v25(&make_v5_admin_frame(
+            ctx,
             &admin,
             nonce,
             &AdminActionV25::DisableValidator(DisableValidatorV25 { slot_id: slot }),
@@ -76,6 +78,7 @@ fn p1_2a_zero_active_slot_freeze_rejected_zero_rpmb_writes_stays_p5sealed() {
     // perform 0 RPMB writes (storage completely unchanged), and leave board P5Sealed!
     for slot in [0u8, 1u8] {
         let freeze_frame = make_v5_admin_frame(
+            ctx,
             &admin,
             nonce + 1,
             &AdminActionV25::Eip8559Export(Eip8559ExportRequestV25 {
@@ -108,6 +111,7 @@ fn p1_2a_zero_active_slot_freeze_rejected_zero_rpmb_writes_stays_p5sealed() {
     nonce += 1;
     let non_frozen = reopened
         .handle_eip8559_export_v25(&make_v5_admin_frame(
+            ctx,
             &admin,
             nonce,
             &AdminActionV25::Eip8559Export(Eip8559ExportRequestV25 {
@@ -145,7 +149,8 @@ fn p1_2a_valid_frozen_tombstone_from_active_source_never_auto_unlocks_disabled_t
         None,
     );
     eng_a.handle_init_v25(&init_a).unwrap();
-    let device_pk_a = eng_a.handle_status_v25().unwrap().device_attest_pk.unwrap();
+    let ctx_a = board_ctx(&eng_a);
+    let device_pk_a = ctx_a.0;
 
     let mut nonce_a = 1u64;
     eng_a
@@ -167,12 +172,13 @@ fn p1_2a_valid_frozen_tombstone_from_active_source_never_auto_unlocks_disabled_t
     assert!(matches!(
         eng_a
             .handle_admin_v25(&make_v5_admin_frame(
+                ctx_a,
                 &admin,
                 nonce_a,
                 &AdminActionV25::EmergencySkipAheadRecover(EmergencySkipAheadRecoverV25 {
                     slot_id: 0,
                     recovery_id: [0xA2; 32],
-                    skip_closed_intervals: vec![Eip8559IntervalV25 { first: 0, last: 0 }],
+                    skip_closed_intervals: vec![Eip8559IntervalV25 { first: 0, last: 2 }],
                     new_lease: lease,
                     min_block_slot: Some(10),
                     min_source_epoch: Some(0),
@@ -186,13 +192,13 @@ fn p1_2a_valid_frozen_tombstone_from_active_source_never_auto_unlocks_disabled_t
         eng_a
             .handle_sign_v25(&SignV25Request {
                 target: ValidatorTargetV25::Slot(0),
-                leaf_index: Some(1),
+                leaf_index: Some(3),
                 duty: make_block_duty(12, 0x12),
                 upper_path: None,
             })
             .unwrap()
             .leaf_index,
-        1
+        3
     );
 
     // Receiving Board B (distinct device_attest_pk): init first so Board A binds freeze to device_pk_b!
@@ -212,12 +218,14 @@ fn p1_2a_valid_frozen_tombstone_from_active_source_never_auto_unlocks_disabled_t
         None,
     );
     eng_b.handle_init_v25(&init_b).unwrap();
-    let device_pk_b = eng_b.handle_status_v25().unwrap().device_attest_pk.unwrap();
+    let ctx_b = board_ctx(&eng_b);
+    let device_pk_b = ctx_b.0;
     assert_ne!(device_pk_b, device_pk_a);
 
     nonce_a += 1;
     let frozen_bundle = eng_a
         .handle_eip8559_export_v25(&make_v5_admin_frame(
+            ctx_a,
             &admin,
             nonce_a,
             &AdminActionV25::Eip8559Export(Eip8559ExportRequestV25 {
@@ -254,6 +262,7 @@ fn p1_2a_valid_frozen_tombstone_from_active_source_never_auto_unlocks_disabled_t
     nonce_b += 1;
     eng_b
         .handle_admin_v25(&make_v5_admin_frame(
+            ctx_b,
             &admin,
             nonce_b,
             &AdminActionV25::DisableValidator(DisableValidatorV25 { slot_id: 0 }),
@@ -265,6 +274,7 @@ fn p1_2a_valid_frozen_tombstone_from_active_source_never_auto_unlocks_disabled_t
     let imp_req = export_to_import_req(&frozen_bundle, 0, true);
     let imp_resp = eng_b
         .handle_eip8559_import_v25(&make_v5_admin_frame(
+            ctx_b,
             &admin,
             nonce_b,
             &AdminActionV25::Eip8559Import(imp_req),
@@ -279,7 +289,7 @@ fn p1_2a_valid_frozen_tombstone_from_active_source_never_auto_unlocks_disabled_t
     assert_eq!(
         eng_b.handle_sign_v25(&SignV25Request {
             target: ValidatorTargetV25::Slot(0),
-            leaf_index: Some(2),
+            leaf_index: Some(4),
             duty: make_block_duty(13, 0x13),
             upper_path: None,
         }),

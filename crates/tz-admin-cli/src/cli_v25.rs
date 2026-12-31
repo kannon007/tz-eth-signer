@@ -197,10 +197,19 @@ pub struct V25RotatePolicyArgs {
 
 #[derive(Debug, Clone, Args)]
 pub struct V25ExportEip8559Args {
+    /// Target validator slot ID (omit or pass `--all-active-slots` with `--freeze-for-handover`
+    /// for whole-board atomic freeze; forbidden with `--reexport-frozen`).
     #[arg(long)]
-    pub slot_id: u8,
+    pub slot_id: Option<u8>,
     #[arg(long, default_value_t = false)]
     pub freeze_for_handover: bool,
+    /// Freeze ALL active (`!tombstoned`) slots atomically in one `attest_schema_version = 3` bundle.
+    #[arg(long, default_value_t = false)]
+    pub all_active_slots: bool,
+    /// Read-only F3 idempotent re-export of a previously persisted whole-board frozen bundle
+    /// (`CMD_GET_FROZEN_BUNDLE_V25`, requires `--out <path>`, requires NO `--signer`).
+    #[arg(long, default_value_t = false)]
+    pub reexport_frozen: bool,
     /// Target replacement board 32-byte Ed25519 `device_attest_pk` (`0x...` or 64 hex; allowed with `--freeze-for-handover`, forbidden otherwise).
     #[arg(long)]
     pub target_device_pk: Option<String>,
@@ -212,8 +221,12 @@ pub struct V25ExportEip8559Args {
     pub target_nonce: Option<String>,
     #[arg(long)]
     pub out: Option<PathBuf>,
-    #[command(flatten)]
-    pub auth: AdminAuthArgs,
+    #[arg(long = "signer")]
+    pub signers: Vec<String>,
+    #[arg(long)]
+    pub nonce: Option<u64>,
+    #[arg(long)]
+    pub confirm_xmss_leaf_jump: Option<u32>,
     #[command(flatten)]
     pub transport: TransportArgs,
 }
@@ -224,6 +237,9 @@ pub struct V25ImportEip8559Args {
     pub file: PathBuf,
     #[arg(long)]
     pub slot_id: Option<u8>,
+    /// Import all validator entries present in a whole-board (`attest_schema_version = 3`) JSON file.
+    #[arg(long, default_value_t = false)]
+    pub all_slots: bool,
     #[arg(long)]
     pub transfer_id: Option<String>,
     /// Optional expected 32-byte source board `device_attest_pk` (`0x...`) pre-checked before SMC.

@@ -221,6 +221,7 @@ fn boot_seal_t1_to_t5_and_f1_f2_f3_hard_stops_with_zero_stale_page_fallback() {
     // Tampering active side B MUST lock as F3 and NEVER fall back to gen 1 side A!
     let mut eng = init_v5_engine_with(MemoryStorage::new(), &admin, CHAIN_ID, V5Mode::Orbit, lease);
     let gen_frame = make_v5_admin_frame(
+        board_ctx(&eng),
         &admin,
         1,
         &AdminActionV25::GenerateValidator(GenerateValidatorRequestV25 {

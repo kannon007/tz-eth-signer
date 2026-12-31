@@ -9,8 +9,9 @@ use alloc::vec::Vec;
 use tz_signer_wire::admin_auth_v25::{AdminActionV25, AdminResponseV25, InitRequestV25, InitResponseV25};
 #[cfg(feature = "v25-dev-unlocked")]
 use tz_signer_wire::pq_v25::{
-    FinalizeBatchRequestV25, FinalizeBatchResponseV25, FinalizeTreeRequestV25,
-    FinalizeTreeResponseV25, GetPubkeysResponseV25, SignBatchRequestV25, SignBatchResponseV25,
+    ExportLevel10RootsRequestV25, ExportLevel10RootsResponseV25, FinalizeBatchRequestV25,
+    FinalizeBatchResponseV25, FinalizeTreeRequestV25, FinalizeTreeResponseV25,
+    GetPubkeysResponseV25, SignBatchRequestV25, SignBatchResponseV25,
 };
 #[cfg(feature = "v25-dev-unlocked")]
 use tz_signer_wire::pq_v25_ext::{
@@ -18,11 +19,13 @@ use tz_signer_wire::pq_v25_ext::{
     SignV25Response, StatusResponseV25, StorageFaultV25,
 };
 #[cfg(feature = "v25-dev-unlocked")]
+use tz_signer_wire::pq_v25_handover::Eip8559BoardFreezeResponseV25;
+#[cfg(feature = "v25-dev-unlocked")]
 use tz_signer_wire::{
     decode_frame, LeafRegionBounds, StatusResponse, CMD_ADMIN_V25, CMD_EIP8559_EXPORT_V25,
-    CMD_EIP8559_IMPORT_V25, CMD_FINALIZE_BATCH_V25, CMD_FINALIZE_TREE_V25,
-    CMD_GENERATE_VALIDATOR_V25, CMD_GET_PUBKEYS_V25, CMD_INIT_V25, CMD_SIGN_BATCH_V25,
-    CMD_SIGN_V25, CMD_STATUS_V25,
+    CMD_EIP8559_IMPORT_V25, CMD_EXPORT_LEVEL10_ROOTS_V25, CMD_FINALIZE_BATCH_V25,
+    CMD_FINALIZE_TREE_V25, CMD_GENERATE_VALIDATOR_V25, CMD_GET_FROZEN_BUNDLE_V25,
+    CMD_GET_PUBKEYS_V25, CMD_INIT_V25, CMD_SIGN_BATCH_V25, CMD_SIGN_V25, CMD_STATUS_V25,
 };
 use tz_signer_wire::TaError;
 
@@ -33,9 +36,13 @@ use crate::engine::EngineStore;
 use crate::engine::SignerEngine;
 use crate::ledger::storage::{EntropySource, MonotonicClock, SecureStorage};
 #[cfg(feature = "v25-dev-unlocked")]
-use crate::v5_ceremony::{execute_finalize_batch_v5, execute_finalize_tree_v5};
+use crate::v5_ceremony::{
+    execute_export_level10_roots_v5, execute_finalize_batch_v5, execute_finalize_tree_v5,
+};
 #[cfg(feature = "v25-dev-unlocked")]
 use crate::v5_handover::{execute_eip8559_export_v5, execute_eip8559_import_v5};
+#[cfg(feature = "v25-dev-unlocked")]
+use crate::v5_handover_freeze::execute_get_frozen_bundle_v5;
 #[cfg(feature = "v25-dev-unlocked")]
 use crate::v5_init::execute_init_v25;
 #[cfg(feature = "v25-dev-unlocked")]
@@ -135,6 +142,12 @@ impl<S: SecureStorage, E: EntropySource, C: MonotonicClock> SignerEngine<S, E, C
             ),
             CMD_EIP8559_EXPORT_V25 => Self::wrap_res(self.handle_eip8559_export_v25(input_frame)),
             CMD_EIP8559_IMPORT_V25 => Self::wrap_res(self.handle_eip8559_import_v25(input_frame)),
+            CMD_EXPORT_LEVEL10_ROOTS_V25 => Self::wrap_res(
+                decode_frame::<ExportLevel10RootsRequestV25>(input_frame)
+                    .map_err(|_| TaError::InvalidFrame)
+                    .and_then(|r| self.handle_export_level10_roots_v25(&r)),
+            ),
+            CMD_GET_FROZEN_BUNDLE_V25 => Self::wrap_res(self.handle_get_frozen_bundle_v25()),
             _ => Self::wrap_res::<()>(Err(TaError::InvalidFrame)),
         }
     }
@@ -244,5 +257,18 @@ impl<S: SecureStorage, E: EntropySource, C: MonotonicClock> SignerEngine<S, E, C
             }
             _ => Err(TaError::PolicyViolation),
         }
+    }
+
+    #[cfg(feature = "v25-dev-unlocked")]
+    pub fn handle_export_level10_roots_v25(
+        &self,
+        req: &ExportLevel10RootsRequestV25,
+    ) -> Result<ExportLevel10RootsResponseV25, TaError> {
+        execute_export_level10_roots_v5(self.v5_store(), req)
+    }
+
+    #[cfg(feature = "v25-dev-unlocked")]
+    pub fn handle_get_frozen_bundle_v25(&self) -> Result<Eip8559BoardFreezeResponseV25, TaError> {
+        execute_get_frozen_bundle_v5(self.v5_store())
     }
 }

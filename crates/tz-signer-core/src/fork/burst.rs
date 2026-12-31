@@ -1,19 +1,46 @@
-//! Intra-boot `CNTPCT_EL0` slot-advancement & sequential-duty burst limiter (Invariant I3, H2).
+//! Intra-boot `CNTPCT_EL0` capped token-bucket slot-advancement & sequential-duty burst limiter (Invariant I3, H2).
 
 use alloc::collections::BTreeMap;
 use tz_signer_wire::{TaError, ValidatorSlotId};
 
 #[derive(Debug, Clone, Copy)]
 struct SlotBurstState {
-    anchor_slot: u64,
     highest_slot: u64,
-    anchor_ms: u64,
+    slot_last_refill_ms: u64,
+    slot_credits: u64,
     catchup_available: bool,
     seq_last_refill_ms: u64,
     seq_tokens: u64,
 }
 
 impl SlotBurstState {
+    #[inline]
+    fn slot_cap(spe: u64) -> u64 {
+        spe.max(BOOT_SLOT_ALLOWANCE)
+    }
+
+    /// Refills slot-advancement credits at `+1` per `MS_PER_ADVANCED_SLOT`, strictly capped at
+    /// `spe.max(BOOT_SLOT_ALLOWANCE)` so idle uptime can never accrue unbounded slot jumps.
+    fn refilled_slot_credits(&self, spe: u64, now_ms: u64) -> (u64, u64) {
+        let cap = Self::slot_cap(spe);
+        if self.slot_credits >= cap {
+            return (cap, now_ms);
+        }
+        let elapsed = now_ms.saturating_sub(self.slot_last_refill_ms);
+        let added = elapsed / MS_PER_ADVANCED_SLOT;
+        if added == 0 {
+            return (self.slot_credits, self.slot_last_refill_ms);
+        }
+        let credits = self.slot_credits.saturating_add(added).min(cap);
+        let new_refill_ms = if credits >= cap {
+            now_ms
+        } else {
+            self.slot_last_refill_ms
+                .saturating_add(added.saturating_mul(MS_PER_ADVANCED_SLOT))
+        };
+        (credits, new_refill_ms)
+    }
+
     /// Refills sequential-duty tokens at `+1` per `MS_PER_SEQ_DUTY`, strictly capped at
     /// `SEQ_DUTY_BURST_ALLOWANCE` so idle uptime can never accrue unbounded burst credits.
     fn refilled_seq_tokens(&self, now_ms: u64) -> (u64, u64) {
@@ -40,7 +67,7 @@ pub struct IntraBootBurstGuard {
     per_slot: BTreeMap<ValidatorSlotId, SlotBurstState>,
 }
 
-pub const MS_PER_ADVANCED_SLOT: u64 = 10_000;
+pub const MS_PER_ADVANCED_SLOT: u64 = 12_000;
 pub const BOOT_SLOT_ALLOWANCE: u64 = 4;
 pub const INITIAL_ONBOARDING_EPOCHS: u64 = 16;
 pub const SEQ_DUTY_BURST_ALLOWANCE: u64 = 8;
@@ -67,10 +94,22 @@ impl IntraBootBurstGuard {
                     return Err(TaError::BurstRateExceeded);
                 }
             }
-            if slot <= st.highest_slot { return Ok(()); }
-            let allowance = if st.catchup_available { spe } else { BOOT_SLOT_ALLOWANCE };
-            let max_adv = allowance.saturating_add(now_ms.saturating_sub(st.anchor_ms) / MS_PER_ADVANCED_SLOT);
-            if slot.saturating_sub(st.anchor_slot) > max_adv { Err(TaError::BurstRateExceeded) } else { Ok(()) }
+            if slot <= st.highest_slot {
+                return Ok(());
+            }
+            let delta = slot.saturating_sub(st.highest_slot);
+            if st.catchup_available {
+                if delta > SlotBurstState::slot_cap(spe) {
+                    return Err(TaError::BurstRateExceeded);
+                }
+                return Ok(());
+            }
+            let (credits, _) = st.refilled_slot_credits(spe, now_ms);
+            if delta > credits {
+                Err(TaError::BurstRateExceeded)
+            } else {
+                Ok(())
+            }
         } else if let Some(p) = persisted_hi {
             let baseline = p.max(lease_min_slot);
             if slot > baseline && slot.saturating_sub(baseline) > spe {
@@ -85,23 +124,29 @@ impl IntraBootBurstGuard {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn commit(
         &mut self,
         slot_id: ValidatorSlotId,
         slot: u64,
         persisted_hi: Option<u64>,
         lease_min_slot: u64,
+        spe: u64,
         is_sequential: bool,
         now_ms: u64,
     ) {
         if let Some(st) = self.per_slot.get_mut(&slot_id) {
             if slot > st.highest_slot {
                 if st.catchup_available {
-                    st.anchor_slot = slot;
                     st.highest_slot = slot;
-                    st.anchor_ms = now_ms;
+                    st.slot_last_refill_ms = now_ms;
+                    st.slot_credits = BOOT_SLOT_ALLOWANCE.min(SlotBurstState::slot_cap(spe));
                     st.catchup_available = false;
                 } else {
+                    let delta = slot.saturating_sub(st.highest_slot);
+                    let (credits, new_refill_ms) = st.refilled_slot_credits(spe, now_ms);
+                    st.slot_credits = credits.saturating_sub(delta);
+                    st.slot_last_refill_ms = new_refill_ms;
                     st.highest_slot = slot;
                 }
             }
@@ -111,17 +156,17 @@ impl IntraBootBurstGuard {
                 st.seq_last_refill_ms = new_refill_ms;
             }
         } else {
-            let (anchor_slot, highest_slot, catchup_available) = match persisted_hi {
+            let (highest_slot, catchup_available) = match persisted_hi {
                 Some(p) => {
                     let base = p.max(lease_min_slot);
-                    if slot <= base { (base, base, true) } else { (slot, slot, false) }
+                    if slot <= base { (base, true) } else { (slot, false) }
                 }
-                None => (slot.max(lease_min_slot), slot, false),
+                None => (slot.max(lease_min_slot), false),
             };
             self.per_slot.insert(slot_id, SlotBurstState {
-                anchor_slot,
                 highest_slot,
-                anchor_ms: now_ms,
+                slot_last_refill_ms: now_ms,
+                slot_credits: BOOT_SLOT_ALLOWANCE.min(SlotBurstState::slot_cap(spe)),
                 catchup_available,
                 seq_last_refill_ms: now_ms,
                 seq_tokens: if is_sequential {

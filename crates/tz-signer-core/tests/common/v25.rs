@@ -4,7 +4,7 @@
 
 use ed25519_dalek::{Signer as _, SigningKey};
 use tz_signer_core::crypto::admin_auth_v25::{
-    compute_admin_signing_digest_v5, compute_init_id_v5_for_request, init_v25_xmss_message,
+    compute_admin_signing_digest_v6, compute_init_id_v5_for_request, init_v25_xmss_message,
 };
 use tz_signer_core::ledger::storage::test_harness::{
     DeterministicTestRng, MemoryStorage, TestMonotonicClock,
@@ -97,6 +97,7 @@ pub fn make_v5_init_req_full(
     req
 }
 
+#[allow(dead_code)]
 pub fn init_v5_engine_with(
     storage: MemoryStorage,
     admin: &SigningKey,
@@ -123,7 +124,18 @@ pub fn init_v5_engine_with(
     eng
 }
 
+pub type BoardCtx = ([u8; 32], [u8; 32]);
+
+#[allow(dead_code)]
+pub fn board_ctx<S: SecureStorage>(
+    eng: &SignerEngine<S, DeterministicTestRng, TestMonotonicClock>,
+) -> BoardCtx {
+    let st = eng.handle_status_v25().unwrap();
+    (st.device_attest_pk.unwrap(), st.init_id.unwrap())
+}
+
 pub fn make_v5_admin_frame_with_chain(
+    ctx: BoardCtx,
     admin: &SigningKey,
     chain_id: u64,
     nonce: u64,
@@ -131,7 +143,9 @@ pub fn make_v5_admin_frame_with_chain(
     action: &AdminActionV25,
 ) -> Vec<u8> {
     let raw_action = postcard::to_allocvec(action).unwrap();
-    let digest = compute_admin_signing_digest_v5(
+    let digest = compute_admin_signing_digest_v6(
+        &ctx.0,
+        &ctx.1,
         &GVR,
         chain_id,
         NetworkClass::Mainnet,
@@ -150,8 +164,13 @@ pub fn make_v5_admin_frame_with_chain(
     encode_frame(&env).unwrap()
 }
 
-pub fn make_v5_admin_frame(admin: &SigningKey, nonce: u64, action: &AdminActionV25) -> Vec<u8> {
-    make_v5_admin_frame_with_chain(admin, CHAIN_ID, nonce, None, action)
+pub fn make_v5_admin_frame(
+    ctx: BoardCtx,
+    admin: &SigningKey,
+    nonce: u64,
+    action: &AdminActionV25,
+) -> Vec<u8> {
+    make_v5_admin_frame_with_chain(ctx, admin, CHAIN_ID, nonce, None, action)
 }
 
 #[allow(dead_code)]
@@ -175,8 +194,10 @@ pub fn gen_pop_register_pruned<S: SecureStorage>(
     erc8517_account: Option<u32>,
     pop_leaf: Option<u32>,
 ) -> ValidatorPubkeyInfoV25 {
+    let ctx = board_ctx(eng);
     *nonce += 1;
     let gen_frame = make_v5_admin_frame(
+        ctx,
         admin,
         *nonce,
         &AdminActionV25::GenerateValidator(GenerateValidatorRequestV25 {
@@ -196,6 +217,7 @@ pub fn gen_pop_register_pruned<S: SecureStorage>(
 
     *nonce += 1;
     let pop_frame = make_v5_admin_frame(
+        ctx,
         admin,
         *nonce,
         &AdminActionV25::SignEip8483Pop(SignEip8483PopV25 {
@@ -219,6 +241,7 @@ pub fn gen_pop_register_pruned<S: SecureStorage>(
 
     *nonce += 1;
     let reg_frame = make_v5_admin_frame(
+        ctx,
         admin,
         *nonce,
         &AdminActionV25::RegisterValidator {
@@ -250,7 +273,12 @@ pub fn make_attestation_duty(slot: u64, source: u64, target: u64) -> V25Consensu
 pub fn make_block_duty(block_slot: u64, root_byte: u8) -> V25ConsensusDuty {
     V25ConsensusDuty::BlockProposal {
         fork_info: make_fork_info(GVR),
-        block_slot,
-        block_root: [root_byte; 32],
+        header: BeaconBlockHeader {
+            slot: block_slot,
+            proposer_index: 0,
+            parent_root: [0x11; 32],
+            state_root: [0x22; 32],
+            body_root: [root_byte; 32],
+        },
     }
 }

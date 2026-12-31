@@ -192,7 +192,7 @@ mod v25_unlocked_routes {
         Eip8559ImportRequestV25, Eip8559ImportResponseV25, Eip8559IntervalV25, SignEip8483PopV25,
         SignV25Request, SignV25Response, StatusResponseV25, ValidatorTargetV25,
     };
-    use tz_signer_wire::{encode_frame, Fork, ForkInfo};
+    use tz_signer_wire::{encode_frame, BeaconBlockHeader, Fork, ForkInfo};
 
     #[tokio::test]
     async fn v25_dual_tier_dev_routes_status_pubkeys_pruned_sign_and_eip8559_proxy() {
@@ -255,10 +255,12 @@ mod v25_unlocked_routes {
             init_frame, "application/octet-stream",
         ).await;
         assert_eq!(st, StatusCode::OK);
-        assert_eq!(decode_ta_result::<InitResponseV25>(&raw).unwrap().unwrap().boot_state, BootStateV25::P5Sealed);
+        let init_resp = decode_ta_result::<InitResponseV25>(&raw).unwrap().unwrap();
+        assert_eq!(init_resp.boot_state, BootStateV25::P5Sealed);
+        let dev_pk = init_resp.device_attest_pk.unwrap();
 
         // 2. Generate pruned b=4 validator via --admin-bind, sign PoP, and register.
-        let gen_f = sign_v5_admin(&admin, 1, &AdminActionV25::GenerateValidator(
+        let gen_f = sign_v5_admin(&dev_pk, &init_id, &admin, 1, &AdminActionV25::GenerateValidator(
             GenerateValidatorRequestV25 {
                 slot_id: 0, log_lifetime: 4, mode: V5Mode::Orbit,
                 role: Erc8517Role::Validator, erc8517_account: Some(0),
@@ -274,7 +276,7 @@ mod v25_unlocked_routes {
         else { panic!("expected ValidatorGenerated") };
         let pk = vinfo.xmss_pk.clone().unwrap();
 
-        let pop_f = sign_v5_admin(&admin, 2, &AdminActionV25::SignEip8483Pop(SignEip8483PopV25 {
+        let pop_f = sign_v5_admin(&dev_pk, &init_id, &admin, 2, &AdminActionV25::SignEip8483Pop(SignEip8483PopV25 {
             slot_id: 0, role: Erc8517Role::Validator,
             pq_data: make_v5_pq_data(Erc8517Role::Validator, &pk),
             pop_leaf: Some(0), chain_id: CHAIN_ID, genesis_validators_root: GVR,
@@ -289,7 +291,7 @@ mod v25_unlocked_routes {
             decode_ta_result::<AdminResponseV25>(&raw).unwrap().unwrap()
         else { panic!("expected Eip8483PopSigned") };
 
-        let reg_f = sign_v5_admin(&admin, 3, &AdminActionV25::RegisterValidator {
+        let reg_f = sign_v5_admin(&dev_pk, &init_id, &admin, 3, &AdminActionV25::RegisterValidator {
             validator: vinfo, proof_of_possession: pop_sig,
         });
         let (st, raw) = mtls_request_h1(
@@ -342,7 +344,13 @@ mod v25_unlocked_routes {
         // 4. POST /api/v1/v25/sign/{pubkey} on --bind (pruned b=4 BlockProposal at leaf 1).
         let sign_json = serde_json::to_vec(&json!({
             "type": "BLOCK_PROPOSAL", "fork_info": fork_info_json(),
-            "block_slot": "10", "block_root": encode_hex_0x(&[0xAB; 32]), "leaf_index": 1
+            "block_header": {
+                "slot": "10", "proposer_index": "0",
+                "parent_root": encode_hex_0x(&[0x11; 32]),
+                "state_root": encode_hex_0x(&[0x22; 32]),
+                "body_root": encode_hex_0x(&[0xAB; 32]),
+            },
+            "leaf_index": 1
         })).unwrap();
         let (st, body) = mtls_request_h1(
             cons_addr, Arc::clone(&cons_cli), Method::POST,
@@ -363,7 +371,9 @@ mod v25_unlocked_routes {
             target: ValidatorTargetV25::Slot(0), leaf_index: Some(2), upper_path: None,
             duty: V25ConsensusDuty::BlockProposal {
                 fork_info: ForkInfo { fork: Fork { previous_version: GFV, current_version: CAPELLA_FV, epoch: 0 }, genesis_validators_root: GVR },
-                block_slot: 11, block_root: [0xAC; 32],
+                header: BeaconBlockHeader {
+                    slot: 11, proposer_index: 0, parent_root: [0x11; 32], state_root: [0x22; 32], body_root: [0xAC; 32],
+                },
             },
         };
         let (st, raw) = mtls_request_h1(
@@ -373,7 +383,7 @@ mod v25_unlocked_routes {
         assert_eq!(st, StatusCode::OK);
         assert_eq!(decode_ta_result::<SignV25Response>(&raw).unwrap().unwrap().leaf_index, 2);
 
-        let imp_f = sign_v5_admin(&admin, 4, &AdminActionV25::Eip8559Import(Eip8559ImportRequestV25 {
+        let imp_f = sign_v5_admin(&dev_pk, &init_id, &admin, 4, &AdminActionV25::Eip8559Import(Eip8559ImportRequestV25 {
             format_version: 6, slot_id: 0, genesis_validators_root: GVR, xmss_pk: pk.clone(),
             closed_intervals: vec![Eip8559IntervalV25 { first: 3, last: 4 }],
             highest_block_slot: None, highest_source_epoch: None, highest_target_epoch: None,
@@ -381,6 +391,7 @@ mod v25_unlocked_routes {
             frozen: false, source_init_id: None, source_anchor_gen: None,
             source_manifest_hash: None, source_device_pk: None,
             handover_attestation_sig: None, require_verified_tombstone: false, target_nonce: None,
+            board_slot_digests: None,
         }));
         let (st, raw) = mtls_request_h1(
             admin_addr, Arc::clone(&admin_cli), Method::POST, "/api/v1/tz/v25/eip8559/import",
@@ -389,7 +400,7 @@ mod v25_unlocked_routes {
         assert_eq!(st, StatusCode::OK);
         assert_eq!(decode_ta_result::<Eip8559ImportResponseV25>(&raw).unwrap().unwrap().slot_id, 0);
 
-        let dis_f = sign_v5_admin(&admin, 5, &AdminActionV25::DisableValidator(DisableValidatorV25 { slot_id: 0 }));
+        let dis_f = sign_v5_admin(&dev_pk, &init_id, &admin, 5, &AdminActionV25::DisableValidator(DisableValidatorV25 { slot_id: 0 }));
         let (st, raw) = mtls_request_h1(
             admin_addr, Arc::clone(&admin_cli), Method::POST, "/api/v1/tz/v25/admin",
             dis_f, "application/octet-stream",
@@ -400,7 +411,7 @@ mod v25_unlocked_routes {
             Ok(AdminResponseV25::ValidatorDisabled { slot_id: 0 }),
         );
 
-        let exp_f = sign_v5_admin(&admin, 6, &AdminActionV25::Eip8559Export(Eip8559ExportRequestV25 {
+        let exp_f = sign_v5_admin(&dev_pk, &init_id, &admin, 6, &AdminActionV25::Eip8559Export(Eip8559ExportRequestV25 {
             slot_id: 0, freeze_for_handover: false, target_device_pk: None, target_nonce: None,
         }));
         let (st, raw) = mtls_request_h1(

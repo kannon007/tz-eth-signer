@@ -36,7 +36,7 @@ use tz_signer_http::api_types::{encode_hex_0x, parse_hex_fixed};
 use tz_signer_http::transport::{InProcessTransport, DEFAULT_TA_UUID};
 use tz_signer_wire::pq_v25::{LeanXmssV25PublicKey, V25ConsensusDuty};
 use tz_signer_wire::pq_v25_ext::{SignV25Request, ValidatorTargetV25};
-use tz_signer_wire::{Fork, ForkInfo};
+use tz_signer_wire::{BeaconBlockHeader, Fork, ForkInfo};
 use v25_eip8559_gen::{
     build_real_hoodi_vectors, HOODI_BOARD_B_RNG_SEED, HOODI_CHAIN_ID, HOODI_GFV, HOODI_GVR_HEX,
     HOODI_TARGET_NONCE,
@@ -186,7 +186,11 @@ fn real_hoodi_vectors_offline_verify_and_board_b_cli_handover_and_emergency_reco
     )
     .unwrap();
     let tr_b = InProcessTransport::new(eng_b);
-    let auth = AdminAuthArgs { signers: vec![format!("0:file:{}", admin_path.display())], nonce: None };
+    let auth = AdminAuthArgs {
+        signers: vec![format!("0:file:{}", admin_path.display())],
+        nonce: None,
+        confirm_xmss_leaf_jump: None,
+    };
     execute(
         Command::V25Init(V25InitArgs {
             gvr: HOODI_GVR_HEX.into(),
@@ -241,7 +245,7 @@ fn real_hoodi_vectors_offline_verify_and_board_b_cli_handover_and_emergency_reco
     for allow_unfrozen in [false, true] {
         assert!(execute(
             Command::V25ImportEip8559(V25ImportEip8559Args {
-                file: earlier_path.clone(), slot_id: Some(2), transfer_id: None,
+                file: earlier_path.clone(), slot_id: Some(2), all_slots: false, transfer_id: None,
                 expected_source_device_pk: Some(encode_hex_0x(&vecs.dev_pk)),
                 allow_unfrozen_merge: allow_unfrozen, require_tombstone: false,
                 confirm_signer_stopped: false,
@@ -253,7 +257,7 @@ fn real_hoodi_vectors_offline_verify_and_board_b_cli_handover_and_emergency_reco
 
     let imp_ok = execute(
         Command::V25ImportEip8559(V25ImportEip8559Args {
-            file: frozen_path, slot_id: Some(2), transfer_id: None,
+            file: frozen_path, slot_id: Some(2), all_slots: false, transfer_id: None,
             expected_source_device_pk: Some(encode_hex_0x(&vecs.dev_pk)),
             allow_unfrozen_merge: false, require_tombstone: true,
             confirm_signer_stopped: false,
@@ -276,8 +280,13 @@ fn real_hoodi_vectors_offline_verify_and_board_b_cli_handover_and_emergency_reco
                     fork: Fork { previous_version: HOODI_GFV, current_version: HOODI_GFV, epoch: 0 },
                     genesis_validators_root: gvr,
                 },
-                block_slot: 65,
-                block_root: [0x55; 32],
+                header: BeaconBlockHeader {
+                    slot: 65,
+                    proposer_index: 0,
+                    parent_root: [0x11; 32],
+                    state_root: [0x22; 32],
+                    body_root: [0x55; 32],
+                },
             },
             upper_path: None,
         })

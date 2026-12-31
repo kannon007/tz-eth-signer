@@ -9,9 +9,12 @@ use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::pq::{EpochLease, MAX_ENCRYPTED_KEY_BUNDLE_LEN};
-use crate::pq_v25::{Erc8517Role, V5Mode, V5_MAX_CLOSED_INTERVALS, V5_MAX_VALIDATORS_WIRE};
+use crate::pq_v25::{
+    Erc8517Role, LeanXmssV25PublicKey, V5Mode, V5_ANCHOR_LEN, V5_MAX_CLOSED_INTERVALS,
+    V5_MAX_VALIDATORS_WIRE,
+};
 use crate::pq_v25_ext::Eip8559IntervalV25;
-use crate::types::Bytes32;
+use crate::types::{Bytes32, Root};
 use crate::TaError;
 
 /// Per-slot V5 handover lock lifecycle state.
@@ -113,4 +116,49 @@ impl EmergencySkipAheadRecoverV25 {
         }
         Ok(())
     }
+}
+
+/// Whole-board multi-slot atomic freeze request (`AdminActionV25::Eip8559FreezeBoard`, discriminant 11).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Eip8559BoardFreezeRequestV25 {
+    pub target_device_pk: [u8; 32],
+    pub target_nonce: Bytes32,
+}
+
+/// Per-slot snapshot included inside a whole-board frozen bundle (`attest_schema_version = 3`).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Eip8559BoardFrozenSlotV25 {
+    pub slot_id: u8,
+    pub role: Erc8517Role,
+    pub xmss_pk: LeanXmssV25PublicKey,
+    pub mode: V5Mode,
+    #[serde(deserialize_with = "crate::bounded::deserialize_vec::<_, _, V5_MAX_CLOSED_INTERVALS>")]
+    pub closed_intervals: Vec<Eip8559IntervalV25>,
+    pub highest_block_slot: Option<u64>,
+    pub highest_source_epoch: Option<u64>,
+    pub highest_target_epoch: Option<u64>,
+    pub slot_digest: Bytes32,
+}
+
+/// Whole-board multi-slot frozen handover response (`attest_schema_version = 3`), returned by
+/// `AdminActionV25::Eip8559FreezeBoard` and idempotently re-exported by `CMD_GET_FROZEN_BUNDLE_V25`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Eip8559BoardFreezeResponseV25 {
+    pub format_version: u8,
+    pub attest_schema_version: u8,
+    pub genesis_validators_root: Root,
+    pub source_init_id: [u8; 32],
+    pub source_device_pk: [u8; 32],
+    pub source_anchor_gen: u64,
+    pub source_manifest_hash: [u8; 32],
+    pub target_device_pk: [u8; 32],
+    pub target_nonce: Bytes32,
+    pub transfer_id: Bytes32,
+    #[serde(with = "crate::codec::fixed_array")]
+    pub revocation_receipt: [u8; V5_ANCHOR_LEN],
+    pub board_slots_hash: Bytes32,
+    #[serde(with = "crate::codec::fixed_array")]
+    pub handover_attestation_sig: [u8; 64],
+    #[serde(deserialize_with = "crate::bounded::deserialize_vec::<_, _, V5_MAX_VALIDATORS_WIRE>")]
+    pub slots: Vec<Eip8559BoardFrozenSlotV25>,
 }

@@ -8,7 +8,7 @@
 mod v25;
 
 use ed25519_dalek::{Signer as _, SigningKey};
-use tz_signer_core::crypto::admin_auth_v25::compute_admin_signing_digest_v5;
+use tz_signer_core::crypto::admin_auth_v25::compute_admin_signing_digest_v6;
 use tz_signer_core::ledger::storage::test_harness::{
     DeterministicTestRng, MemoryStorage, TestMonotonicClock,
 };
@@ -32,10 +32,12 @@ fn forty_eight_slots_pcache_outside_vault_and_lifetime_bounds() {
     let admin = SigningKey::from_bytes(&[0x41; 32]);
     let lease = EpochLease { min_epoch: 0, max_epoch: 500 };
     let mut eng = init_v5_engine_with(MemoryStorage::new(), &admin, CHAIN_ID, V5Mode::Orbit, lease);
+    let ctx = board_ctx(&eng);
 
     // Reject b in 17..=31 (CapacityExceeded) and b > 32 (InvalidFrame).
     for (b, expected) in [(17, TaError::CapacityExceeded), (31, TaError::CapacityExceeded), (33, TaError::InvalidFrame)] {
         let f = make_v5_admin_frame(
+            ctx,
             &admin,
             1,
             &AdminActionV25::GenerateValidator(GenerateValidatorRequestV25 {
@@ -54,6 +56,7 @@ fn forty_eight_slots_pcache_outside_vault_and_lifetime_bounds() {
     for slot in 0..48u8 {
         nonce += 1;
         let f = make_v5_admin_frame(
+            ctx,
             &admin,
             nonce,
             &AdminActionV25::GenerateValidator(GenerateValidatorRequestV25 {
@@ -75,6 +78,7 @@ fn forty_eight_slots_pcache_outside_vault_and_lifetime_bounds() {
 
     // Slot 48 rejected with CapacityExceeded; occupied slot 0 rejected with AlreadyInitialized.
     let over = make_v5_admin_frame(
+        ctx,
         &admin,
         nonce + 1,
         &AdminActionV25::GenerateValidator(GenerateValidatorRequestV25 {
@@ -88,6 +92,7 @@ fn forty_eight_slots_pcache_outside_vault_and_lifetime_bounds() {
     assert_eq!(eng.handle_admin_v25(&over), Err(TaError::CapacityExceeded));
 
     let dup = make_v5_admin_frame(
+        ctx,
         &admin,
         nonce + 1,
         &AdminActionV25::GenerateValidator(GenerateValidatorRequestV25 {
@@ -111,7 +116,7 @@ fn forty_eight_slots_pcache_outside_vault_and_lifetime_bounds() {
     assert_eq!(status.active_slot_count, 48);
     assert_eq!(status.slots.len(), 48);
     assert_eq!(status.v25_admin_nonce, nonce);
-    assert!(status.telemetry.unwrap().last_batch_rpmb_write_delta > 0);
+    assert!(status.telemetry.unwrap().last_batch_est_rpmb_payload_frames > 0);
 }
 
 #[test]
@@ -137,7 +142,7 @@ fn bls_and_v5_pq_coexist_natively_on_v5_disk_sharing_84b_watermarks() {
     let xmss_pk = info.xmss_pk.unwrap();
     assert_eq!(eng.handle_get_pubkeys().unwrap().validators[0].bls_pk, Some(bls_pk));
 
-    // 1. Sign BLS block at slot 10, advance clock, and sign attestation (3 -> 7) natively via CMD_SIGN_BATCH.
+    // 1. Sign BLS block at slot 200, advance clock, and sign attestation (3 -> 7) natively via CMD_SIGN_BATCH.
     let bls_blk = eng
         .handle_sign_batch(&SignBatchRequest {
             items: vec![SignBatchItem::Bls {
@@ -146,7 +151,7 @@ fn bls_and_v5_pq_coexist_natively_on_v5_disk_sharing_84b_watermarks() {
                     fork_info: make_fork_info(GVR),
                     version: ForkName::Electra,
                     block: BlockV2Data::Header(BeaconBlockHeader {
-                        slot: 10,
+                        slot: 200,
                         proposer_index: 0,
                         parent_root: [0; 32],
                         state_root: [0; 32],
@@ -194,7 +199,7 @@ fn bls_and_v5_pq_coexist_natively_on_v5_disk_sharing_84b_watermarks() {
         eng.handle_sign_v25(&SignV25Request {
             target: ValidatorTargetV25::Pubkey(xmss_pk.clone()),
             leaf_index: Some(1),
-            duty: make_block_duty(10, 0x99),
+            duty: make_block_duty(200, 0x99),
             upper_path: None,
         }),
         Err(TaError::SlashingViolation)
@@ -257,12 +262,14 @@ fn erc8517_uniqueness_cross_chain_isolation_and_rotate_policy_fixed_orbit_and_xm
 
     // 1. ERC-8517 same-chain collision rejected, different role allowed, cross-chain distinct keys.
     let mut eng1 = init_v5_engine_with(MemoryStorage::new(), &admin, 1, V5Mode::Orbit, lease);
+    let ctx1 = board_ctx(&eng1);
     let mut n1 = 0u64;
     let v_chain1 = gen_pop_register_pruned(
         &mut eng1, &admin, &mut n1, 0, 4, V5Mode::Orbit, Erc8517Role::Validator, Some(7), Some(0),
     );
     // Same chain + same role + same account -> PolicyViolation!
     let dup_erc = make_v5_admin_frame(
+        ctx1,
         &admin,
         n1 + 1,
         &AdminActionV25::GenerateValidator(GenerateValidatorRequestV25 {
@@ -284,6 +291,7 @@ fn erc8517_uniqueness_cross_chain_isolation_and_rotate_policy_fixed_orbit_and_xm
     // Different chain_id with identical DeterministicTestRng master_seed -> distinct XMSS pubkey!
     let mut eng2 = init_v5_engine_with(MemoryStorage::new(), &admin, 17000, V5Mode::Orbit, lease);
     let f_c2 = make_v5_admin_frame_with_chain(
+        board_ctx(&eng2),
         &admin,
         17000,
         1,
@@ -318,6 +326,7 @@ fn erc8517_uniqueness_cross_chain_isolation_and_rotate_policy_fixed_orbit_and_xm
 
     n1 += 1;
     let rot1 = make_v5_admin_frame(
+        ctx1,
         &admin,
         n1,
         &AdminActionV25::RotatePolicy(RotatePolicyV25 {
@@ -353,7 +362,7 @@ fn erc8517_uniqueness_cross_chain_isolation_and_rotate_policy_fixed_orbit_and_xm
         directory_generation: 11,
     });
     let raw = postcard::to_allocvec(&rot2_action).unwrap();
-    let dig = compute_admin_signing_digest_v5(&GVR, 1, NetworkClass::Mainnet, n1, &raw);
+    let dig = compute_admin_signing_digest_v6(&ctx1.0, &ctx1.1, &GVR, 1, NetworkClass::Mainnet, n1, &raw);
     let mut msg40 = [0u8; 40];
     msg40[..32].copy_from_slice(&dig);
     msg40[32..].copy_from_slice(&n1.to_be_bytes());

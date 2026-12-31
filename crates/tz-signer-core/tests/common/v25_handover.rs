@@ -57,6 +57,7 @@ pub fn build_import_cmd(
     )
     .unwrap();
     make_v5_admin_frame(
+        board_ctx(eng),
         admin,
         nonce,
         &AdminActionV25::ImportValidator(ImportValidatorV25 {
@@ -97,6 +98,7 @@ pub fn export_to_import_req(
         handover_attestation_sig: exp.handover_attestation_sig,
         require_verified_tombstone,
         target_nonce: exp.target_nonce,
+        board_slot_digests: None,
     }
 }
 
@@ -156,7 +158,9 @@ pub fn assert_all_5_entrypoints_locked(
             vec![SignBatchItemResult::Error(TaError::ValidatorHandoverLocked)]
         );
     }
+    let ctx = board_ctx(eng);
     let pop_f = make_v5_admin_frame(
+        ctx,
         admin,
         nonce + 1,
         &AdminActionV25::SignEip8483Pop(SignEip8483PopV25 {
@@ -174,6 +178,7 @@ pub fn assert_all_5_entrypoints_locked(
     );
     assert_eq!(eng.handle_admin_v25(&pop_f), Err(TaError::ValidatorHandoverLocked));
     let exp_f = make_v5_admin_frame(
+        ctx,
         admin,
         nonce + 1,
         &AdminActionV25::Eip8559Export(Eip8559ExportRequestV25 {

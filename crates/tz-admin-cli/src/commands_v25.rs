@@ -23,6 +23,7 @@ use crate::ceremony::{load_signer_spec, parse_hex_fixed};
 use crate::cli::{AdminAuthArgs, Command};
 use crate::cli_v25::{V25InitArgs, V25PromoteArgs, V25RegisterArgs};
 use crate::commands::{open_if_none, parse_network, parse_preset};
+use crate::commands_v25_ceremony::{run_v25_build_witness, run_v25_finalize_tree};
 use crate::commands_v25_eip8559::{run_v25_export_eip8559, run_v25_import_eip8559};
 use crate::commands_v25_ops::{
     run_v25_disable, run_v25_generate, run_v25_reset_dpa, run_v25_rotate_policy, run_v25_sign_pop,
@@ -109,6 +110,12 @@ pub(crate) fn execute_v25(
             let tr = override_transport.unwrap_or_else(|| owned.as_deref().unwrap());
             run_v25_emergency_recover(tr, &args)
         }
+        Command::V25FinalizeTree(args) => {
+            let owned = open_if_none(&args.transport, override_transport)?;
+            let tr = override_transport.unwrap_or_else(|| owned.as_deref().unwrap());
+            run_v25_finalize_tree(tr, &args)
+        }
+        Command::V25BuildWitness(args) => run_v25_build_witness(&args),
         _ => Err("non-v25 command routed to execute_v25".into()),
     }
 }
@@ -144,6 +151,14 @@ pub(crate) fn build_v25_admin_frame(
             .checked_add(1)
             .ok_or_else(|| "v25_admin_nonce overflow".to_string())?,
     };
+    let device_attest_pk = st_v25
+        .device_attest_pk
+        .filter(|pk| *pk != [0u8; 32])
+        .ok_or_else(|| "V5 TA did not report non-zero device_attest_pk in CMD_STATUS_V25".to_string())?;
+    let init_id = st_v25
+        .init_id
+        .filter(|id| *id != [0u8; 32])
+        .ok_or_else(|| "V5 TA did not report non-zero init_id in CMD_STATUS_V25".to_string())?;
     let compat = fetch_compat_status(tr)?;
     let signers = auth
         .signers
@@ -151,11 +166,14 @@ pub(crate) fn build_v25_admin_frame(
         .map(|s| load_signer_spec(s))
         .collect::<Result<Vec<_>, _>>()?;
     let frame = sign_v25_admin_action(
+        &device_attest_pk,
+        &init_id,
         &compat.genesis_validators_root,
         compat.chain_id,
         compat.network_class,
         nonce,
         &st_v25.admin_xmss_last_leaves,
+        auth.confirm_xmss_leaf_jump,
         action,
         &signers,
     )?;
@@ -278,8 +296,12 @@ pub(crate) fn run_v25_init(tr: &dyn TeeTransport, args: &V25InitArgs) -> Result<
         .map(|z| *z),
     };
 
-    let init_id =
-        sign_v25_init_request(&mut req, &st_v25.admin_xmss_last_leaves, &loaded_signers)?;
+    let init_id = sign_v25_init_request(
+        &mut req,
+        &st_v25.admin_xmss_last_leaves,
+        args.auth.confirm_xmss_leaf_jump,
+        &loaded_signers,
+    )?;
     let resp: InitResponseV25 = invoke_ta_typed(tr, CMD_INIT_V25, &req)
         .map_err(|e| e.to_string())?
         .map_err(|e| format!("CMD_INIT_V25 failed: {e:?}"))?;

@@ -56,7 +56,8 @@ fn board_a_to_board_b_handover_lock_rejections_tombstone_unlock_and_no_auto_unlo
             &admin, None, CHAIN_ID, V5Mode::Orbit, lease, InitStageV25::FullBootstrap, None,
         ))
         .unwrap();
-    let pk_a_dev = eng_a.handle_status_v25().unwrap().device_attest_pk.unwrap();
+    let ctx_a = board_ctx(&eng_a);
+    let pk_a_dev = ctx_a.0;
     let mut nonce_a = 0u64;
     let info_a = gen_pop_register_pruned(
         &mut eng_a, &admin, &mut nonce_a, 0, 8, V5Mode::Orbit, Erc8517Role::Validator, Some(0), Some(0),
@@ -86,6 +87,7 @@ fn board_a_to_board_b_handover_lock_rejections_tombstone_unlock_and_no_auto_unlo
     .unwrap();
     eng_a_stopped
         .handle_admin_v25(&make_v5_admin_frame(
+            ctx_a,
             &admin,
             nonce_a + 1,
             &AdminActionV25::DisableValidator(DisableValidatorV25 { slot_id: 0 }),
@@ -104,10 +106,12 @@ fn board_a_to_board_b_handover_lock_rejections_tombstone_unlock_and_no_auto_unlo
     );
     init_b.pq_psk = Some(psk_b);
     eng_b.handle_init_v25(&init_b).unwrap();
-    let pk_b_dev = eng_b.handle_status_v25().unwrap().device_attest_pk.unwrap();
+    let ctx_b = board_ctx(&eng_b);
+    let pk_b_dev = ctx_b.0;
 
     let non_frozen_a = eng_a_stopped
         .handle_eip8559_export_v25(&make_v5_admin_frame(
+            ctx_a,
             &admin,
             nonce_a + 2,
             &AdminActionV25::Eip8559Export(Eip8559ExportRequestV25 {
@@ -121,6 +125,7 @@ fn board_a_to_board_b_handover_lock_rejections_tombstone_unlock_and_no_auto_unlo
     nonce_a += 1;
     let frozen_a = eng_a
         .handle_eip8559_export_v25(&make_v5_admin_frame(
+            ctx_a,
             &admin,
             nonce_a,
             &AdminActionV25::Eip8559Export(Eip8559ExportRequestV25 {
@@ -175,7 +180,7 @@ fn board_a_to_board_b_handover_lock_rejections_tombstone_unlock_and_no_auto_unlo
         (flipped_sig, TaError::InvalidSignature),
     ];
     for (req, expected_err) in neg_cases {
-        let f = make_v5_admin_frame(&admin, nonce_b + 1, &AdminActionV25::Eip8559Import(req));
+        let f = make_v5_admin_frame(ctx_b, &admin, nonce_b + 1, &AdminActionV25::Eip8559Import(req));
         assert_eq!(eng_b.handle_eip8559_import_v25(&f), Err(expected_err));
     }
     assert_eq!(eng_b.storage().raw_write_counter, writes_before);
@@ -183,16 +188,17 @@ fn board_a_to_board_b_handover_lock_rejections_tombstone_unlock_and_no_auto_unlo
 
     // Unpinned HandoverLocked slot rejects tombstone unlock!
     let mut eng_unp = init_v5_engine_with(MemoryStorage::new(), &admin, CHAIN_ID, V5Mode::Orbit, lease);
+    let ctx_unp = board_ctx(&eng_unp);
     eng_unp.handle_admin_v25(&build_import_cmd(
         &eng_unp, &admin, 1, 0, 8, V5Mode::Orbit, Erc8517Role::Validator, None, val_seed, None, None,
     )).unwrap();
-    let f_u = make_v5_admin_frame(&admin, 2, &AdminActionV25::Eip8559Import(export_to_import_req(&frozen_a, 0, true)));
+    let f_u = make_v5_admin_frame(ctx_unp, &admin, 2, &AdminActionV25::Eip8559Import(export_to_import_req(&frozen_a, 0, true)));
     assert_eq!(eng_unp.handle_eip8559_import_v25(&f_u), Err(TaError::PolicyViolation));
 
     // Board B accepts valid frozen tombstone -> UnlockedByTombstone, old leaf rejected, next signs!
     nonce_b += 1;
     let imp_ok = eng_b.handle_eip8559_import_v25(&make_v5_admin_frame(
-        &admin, nonce_b, &AdminActionV25::Eip8559Import(valid_imp),
+        ctx_b, &admin, nonce_b, &AdminActionV25::Eip8559Import(valid_imp),
     )).unwrap();
     assert!(imp_ok.unlocked_handover_lock && imp_ok.verified_tombstone);
     assert_eq!(eng_b.handle_status_v25().unwrap().slots[0].handover_state, SlotHandoverStateV25::UnlockedByTombstone);
@@ -224,10 +230,10 @@ fn board_a_to_board_b_handover_lock_rejections_tombstone_unlock_and_no_auto_unlo
         b_locked_snap.clone(), DeterministicTestRng::new([0x25; 32]), TestMonotonicClock::new(0),
     ).unwrap();
     eng_dis.handle_admin_v25(&make_v5_admin_frame(
-        &admin, 2, &AdminActionV25::DisableValidator(DisableValidatorV25 { slot_id: 3 }),
+        ctx_b, &admin, 2, &AdminActionV25::DisableValidator(DisableValidatorV25 { slot_id: 3 }),
     )).unwrap();
     eng_dis.handle_eip8559_import_v25(&make_v5_admin_frame(
-        &admin, 3, &AdminActionV25::Eip8559Import(export_to_import_req(&frozen_a, 3, true)),
+        ctx_b, &admin, 3, &AdminActionV25::Eip8559Import(export_to_import_req(&frozen_a, 3, true)),
     )).unwrap();
     assert_eq!(
         eng_dis.handle_sign_v25(&SignV25Request {
@@ -243,7 +249,7 @@ fn board_a_to_board_b_handover_lock_rejections_tombstone_unlock_and_no_auto_unlo
         st_dpa, DeterministicTestRng::new([0x24; 32]), TestMonotonicClock::new(0),
     ).unwrap();
     eng_dpa.handle_eip8559_import_v25(&make_v5_admin_frame(
-        &admin, 2, &AdminActionV25::Eip8559Import(export_to_import_req(&frozen_a, 3, true)),
+        ctx_b, &admin, 2, &AdminActionV25::Eip8559Import(export_to_import_req(&frozen_a, 3, true)),
     )).unwrap();
     assert_eq!(
         eng_dpa.handle_sign_v25(&SignV25Request {
@@ -259,6 +265,7 @@ fn imported_b32_ceremony_and_emergency_skip_ahead_fixed_orbit_and_dpa_guards() {
     let admin = SigningKey::from_bytes(&[0x63; 32]);
     let lease = EpochLease { min_epoch: 0, max_epoch: 500 };
     let mut eng = init_v5_engine_with(MemoryStorage::new(), &admin, CHAIN_ID, V5Mode::Fixed, lease);
+    let ctx_f = board_ctx(&eng);
     let src_dev = SigningKey::from_bytes(&[0x81; 32]).verifying_key().to_bytes();
     let bls_sk = BlsSecretKey::key_gen(&[0x5B; 32]).unwrap();
     let bls_pk = bls_sk.public_key().unwrap();
@@ -285,7 +292,7 @@ fn imported_b32_ceremony_and_emergency_skip_ahead_fixed_orbit_and_dpa_guards() {
         slot_id: ValidatorSlotId(2), chunk_index: 4095, start_subchunk: 4092, count: 4,
     }).unwrap().finalized);
     let AdminResponseV25::ValidatorGenerated(promoted) = eng.handle_admin_v25(&make_v5_admin_frame(
-        &admin, 2, &AdminActionV25::PromoteProductionCeremony(PromoteProductionCeremonyV25 { slot_id: 2 }),
+        ctx_f, &admin, 2, &AdminActionV25::PromoteProductionCeremony(PromoteProductionCeremonyV25 { slot_id: 2 }),
     )).unwrap() else { panic!("expected promoted") };
     assert_eq!(promoted.bls_pk, Some(bls_pk));
     assert_eq!(eng.handle_status_v25().unwrap().slots[0].handover_state, SlotHandoverStateV25::HandoverLocked);
@@ -329,7 +336,7 @@ fn imported_b32_ceremony_and_emergency_skip_ahead_fixed_orbit_and_dpa_guards() {
         },
     ];
     for r in bad_recovers {
-        let f = make_v5_admin_frame(&admin, 3, &AdminActionV25::EmergencySkipAheadRecover(r));
+        let f = make_v5_admin_frame(ctx_f, &admin, 3, &AdminActionV25::EmergencySkipAheadRecover(r));
         assert_eq!(eng.handle_admin_v25(&f), Err(TaError::PolicyViolation));
     }
     assert_eq!(eng.storage().raw_write_counter, writes_before);
@@ -339,13 +346,14 @@ fn imported_b32_ceremony_and_emergency_skip_ahead_fixed_orbit_and_dpa_guards() {
         new_lease, min_block_slot: Some(319), min_source_epoch: Some(8), min_target_epoch: Some(9),
     };
     assert!(matches!(
-        eng.handle_admin_v25(&make_v5_admin_frame(&admin, 3, &AdminActionV25::EmergencySkipAheadRecover(ok_fixed))).unwrap(),
+        eng.handle_admin_v25(&make_v5_admin_frame(ctx_f, &admin, 3, &AdminActionV25::EmergencySkipAheadRecover(ok_fixed))).unwrap(),
         AdminResponseV25::EmergencyRecovered { slot_id: 2, merged_interval_count: 3, .. }
     ));
     assert_eq!(eng.handle_status_v25().unwrap().slots[0].handover_state, SlotHandoverStateV25::UnlockedByEmergencySkip);
 
     // 3. Orbit pruned imported slot: reject non-[0,hi), succeed with valid skip, reload & sign next leaf!
     let mut eng_orb = init_v5_engine_with(MemoryStorage::new(), &admin, CHAIN_ID, V5Mode::Orbit, lease);
+    let ctx_orb = board_ctx(&eng_orb);
     let AdminResponseV25::ValidatorGenerated(orb_info) = eng_orb.handle_admin_v25(&build_import_cmd(
         &eng_orb, &admin, 1, 0, 8, V5Mode::Orbit, Erc8517Role::Validator,
         Some(src_dev), [0x91; 32], None, None,
@@ -357,7 +365,7 @@ fn imported_b32_ceremony_and_emergency_skip_ahead_fixed_orbit_and_dpa_guards() {
         new_lease, min_block_slot: Some(319), min_source_epoch: Some(8), min_target_epoch: Some(9),
     };
     assert_eq!(
-        eng_orb.handle_admin_v25(&make_v5_admin_frame(&admin, 2, &AdminActionV25::EmergencySkipAheadRecover(bad_orb))),
+        eng_orb.handle_admin_v25(&make_v5_admin_frame(ctx_orb, &admin, 2, &AdminActionV25::EmergencySkipAheadRecover(bad_orb))),
         Err(TaError::PolicyViolation)
     );
     let ok_orb = EmergencySkipAheadRecoverV25 {
@@ -366,13 +374,13 @@ fn imported_b32_ceremony_and_emergency_skip_ahead_fixed_orbit_and_dpa_guards() {
         new_lease, min_block_slot: Some(319), min_source_epoch: Some(8), min_target_epoch: Some(9),
     };
     let AdminResponseV25::EmergencyRecovered { skipped_leaf_count, .. } = eng_orb
-        .handle_admin_v25(&make_v5_admin_frame(&admin, 2, &AdminActionV25::EmergencySkipAheadRecover(ok_orb.clone())))
+        .handle_admin_v25(&make_v5_admin_frame(ctx_orb, &admin, 2, &AdminActionV25::EmergencySkipAheadRecover(ok_orb.clone())))
         .unwrap()
     else { panic!("expected EmergencyRecovered") };
     assert_eq!(skipped_leaf_count, 20);
     // Non-locked slot rejects emergency recovery.
     assert_eq!(
-        eng_orb.handle_admin_v25(&make_v5_admin_frame(&admin, 3, &AdminActionV25::EmergencySkipAheadRecover(ok_orb))),
+        eng_orb.handle_admin_v25(&make_v5_admin_frame(ctx_orb, &admin, 3, &AdminActionV25::EmergencySkipAheadRecover(ok_orb))),
         Err(TaError::PolicyViolation)
     );
     // Reload cold: audit persisted, skipped leaf 19 rejected, leaf 20 signs & passes lean_xmss_v25::verify!
@@ -404,19 +412,21 @@ fn imported_b32_ceremony_and_emergency_skip_ahead_fixed_orbit_and_dpa_guards() {
         new_lease, min_block_slot: Some(319), min_source_epoch: Some(8), min_target_epoch: Some(9),
     };
     let mut eng_tomb = init_v5_engine_with(MemoryStorage::new(), &admin, CHAIN_ID, V5Mode::Orbit, lease);
+    let ctx_tomb = board_ctx(&eng_tomb);
     eng_tomb.handle_admin_v25(&build_import_cmd(
         &eng_tomb, &admin, 1, 0, 8, V5Mode::Orbit, Erc8517Role::Validator,
         Some(src_dev), [0x92; 32], None, None,
     )).unwrap();
     eng_tomb.handle_admin_v25(&make_v5_admin_frame(
-        &admin, 2, &AdminActionV25::DisableValidator(DisableValidatorV25 { slot_id: 0 }),
+        ctx_tomb, &admin, 2, &AdminActionV25::DisableValidator(DisableValidatorV25 { slot_id: 0 }),
     )).unwrap();
     assert_eq!(
-        eng_tomb.handle_admin_v25(&make_v5_admin_frame(&admin, 3, &AdminActionV25::EmergencySkipAheadRecover(rec_req.clone()))),
+        eng_tomb.handle_admin_v25(&make_v5_admin_frame(ctx_tomb, &admin, 3, &AdminActionV25::EmergencySkipAheadRecover(rec_req.clone()))),
         Err(TaError::ValidatorDisabled)
     );
 
     let mut eng_dpa = init_v5_engine_with(MemoryStorage::new(), &admin, CHAIN_ID, V5Mode::Orbit, lease);
+    let ctx_dpa = board_ctx(&eng_dpa);
     eng_dpa.handle_admin_v25(&build_import_cmd(
         &eng_dpa, &admin, 1, 0, 8, V5Mode::Orbit, Erc8517Role::Validator,
         Some(src_dev), [0x93; 32], None, None,
@@ -427,7 +437,7 @@ fn imported_b32_ceremony_and_emergency_skip_ahead_fixed_orbit_and_dpa_guards() {
         st_dpa, DeterministicTestRng::new([0x67; 32]), TestMonotonicClock::new(0),
     ).unwrap();
     assert_eq!(
-        eng_dpa.handle_admin_v25(&make_v5_admin_frame(&admin, 2, &AdminActionV25::EmergencySkipAheadRecover(rec_req))),
+        eng_dpa.handle_admin_v25(&make_v5_admin_frame(ctx_dpa, &admin, 2, &AdminActionV25::EmergencySkipAheadRecover(rec_req))),
         Err(TaError::ValidatorLockedDpa)
     );
 }

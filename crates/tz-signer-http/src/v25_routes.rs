@@ -7,14 +7,16 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use subtle::ConstantTimeEq;
 use tz_signer_wire::pq_v25::GetPubkeysResponseV25;
 use tz_signer_wire::pq_v25_ext::{
     SignV25Request, SignV25Response, StatusResponseV25, ValidatorTargetV25,
 };
 use tz_signer_wire::{
     encode_frame, CMD_ADMIN_V25, CMD_EIP8559_EXPORT_V25, CMD_EIP8559_IMPORT_V25,
-    CMD_FINALIZE_BATCH_V25, CMD_FINALIZE_TREE_V25, CMD_GENERATE_VALIDATOR_V25, CMD_GET_PUBKEYS_V25,
-    CMD_INIT_V25, CMD_SIGN_BATCH_V25, CMD_SIGN_V25, CMD_STATUS_V25,
+    CMD_EXPORT_LEVEL10_ROOTS_V25, CMD_FINALIZE_BATCH_V25, CMD_FINALIZE_TREE_V25,
+    CMD_GENERATE_VALIDATOR_V25, CMD_GET_FROZEN_BUNDLE_V25, CMD_GET_PUBKEYS_V25, CMD_INIT_V25,
+    CMD_SIGN_BATCH_V25, CMD_SIGN_V25, CMD_STATUS_V25,
 };
 
 use crate::server::{json_err, proxy_cmd, ta_err_response, AppState};
@@ -103,6 +105,18 @@ pub(crate) fn mount_v25_admin_routes(router: Router<AppState>) -> Router<AppStat
                 proxy_cmd(&st, CMD_EIP8559_IMPORT_V25, b).await
             }),
         )
+        .route(
+            "/api/v1/tz/v25/export-level10-roots",
+            post(|State(st): State<AppState>, b: Bytes| async move {
+                proxy_cmd(&st, CMD_EXPORT_LEVEL10_ROOTS_V25, b).await
+            }),
+        )
+        .route(
+            "/api/v1/tz/v25/eip8559/frozen-bundle",
+            get(|State(st): State<AppState>| async move {
+                proxy_cmd(&st, CMD_GET_FROZEN_BUNDLE_V25, Bytes::new()).await
+            }),
+        )
 }
 
 async fn handle_v25_status(State(st): State<AppState>) -> Response {
@@ -153,18 +167,27 @@ async fn handle_v25_sign(
 
     let v25_cache = st.scheduler.witness_cache().v25();
     let upper_path: Option<Vec<[u8; 20]>> = if let Some(explicit_path) = parsed.upper_path {
-        if let Some(level10_root) = parsed.level10_root {
-            let Some(leaf) = parsed.leaf_index else {
-                return json_err(
-                    StatusCode::BAD_REQUEST,
-                    "leaf_index is required when level10_root is supplied".into(),
-                );
-            };
-            if let Err(e) = verify_v25_upper_path_fold(&pk, leaf, level10_root, &explicit_path) {
-                return json_err(StatusCode::BAD_REQUEST, e.to_string());
-            }
+        let Some(leaf) = parsed.leaf_index else {
+            return json_err(
+                StatusCode::BAD_REQUEST,
+                "leaf_index is required when upper_path is supplied".into(),
+            );
+        };
+        let Some(level10_root) = parsed.level10_root else {
+            return json_err(
+                StatusCode::BAD_REQUEST,
+                "level10_root is required when upper_path is supplied".into(),
+            );
+        };
+        if let Err(e) = verify_v25_upper_path_fold(&pk, leaf, level10_root, &explicit_path) {
+            return json_err(StatusCode::BAD_REQUEST, e.to_string());
         }
         Some(explicit_path.to_vec())
+    } else if parsed.level10_root.is_some() {
+        return json_err(
+            StatusCode::BAD_REQUEST,
+            "level10_root cannot be supplied without upper_path".into(),
+        );
     } else if let Some(leaf) = parsed.leaf_index {
         if parsed.require_witness || v25_cache.has_entry_or_known_b32(&pk_arr, leaf) {
             match v25_cache.load_verified_upper_path(&pk, leaf) {
@@ -183,12 +206,33 @@ async fn handle_v25_sign(
         None
     };
 
-    let target = match parsed.slot_id {
-        Some(slot_id) => ValidatorTargetV25::Slot(slot_id),
-        None => ValidatorTargetV25::Pubkey(pk),
-    };
+    if let Some(req_slot_id) = parsed.slot_id {
+        let raw_pks = match st.scheduler.invoke_raw(CMD_GET_PUBKEYS_V25, Vec::new()).await {
+            Ok(r) => r,
+            Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.0),
+        };
+        let pubkeys = match decode_ta_result::<GetPubkeysResponseV25>(&raw_pks) {
+            Ok(Ok(resp)) => resp,
+            Ok(Err(e)) => return ta_err_response(e),
+            Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.0),
+        };
+        let matched = pubkeys.validators.iter().any(|v| {
+            v.slot_id.0 == u16::from(req_slot_id)
+                && v.xmss_pk
+                    .as_ref()
+                    .and_then(|x| x.try_to_array().ok())
+                    .is_some_and(|arr| bool::from(arr.ct_eq(&pk_arr)))
+        });
+        if !matched {
+            return json_err(
+                StatusCode::BAD_REQUEST,
+                format!("slot_id {req_slot_id} does not match URL pubkey"),
+            );
+        }
+    }
+
     let req = SignV25Request {
-        target,
+        target: ValidatorTargetV25::Pubkey(pk),
         leaf_index: parsed.leaf_index,
         duty: parsed.duty,
         upper_path,

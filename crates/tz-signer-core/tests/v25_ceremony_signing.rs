@@ -38,10 +38,12 @@ fn ceremony_promote_power_loss_idempotency_seed_wipe_u32_max_and_dpa_recovery() 
     let admin = SigningKey::from_bytes(&[0x51; 32]);
     let lease = EpochLease { min_epoch: 0, max_epoch: 500 };
     let mut eng = init_v5_engine_with(MemoryStorage::new(), &admin, CHAIN_ID, V5Mode::Orbit, lease);
+    let ctx = board_ctx(&eng);
     let slot = 3u8;
 
     // 1. Start b=32 production ceremony on slot 3 -> 0 B pcache!
     let start_f = make_v5_admin_frame(
+        ctx,
         &admin,
         1,
         &AdminActionV25::GenerateValidator(GenerateValidatorRequestV25 {
@@ -111,6 +113,7 @@ fn ceremony_promote_power_loss_idempotency_seed_wipe_u32_max_and_dpa_recovery() 
     //    and BEFORE Ceremony_v5.seed wipe completes!
     eng.storage_mut().fail_next_raw_write = Some(V5_OBJ_CEREMONY_A.to_vec());
     let prom_n2 = make_v5_admin_frame(
+        ctx,
         &admin,
         2,
         &AdminActionV25::PromoteProductionCeremony(PromoteProductionCeremonyV25 { slot_id: slot }),
@@ -127,6 +130,7 @@ fn ceremony_promote_power_loss_idempotency_seed_wipe_u32_max_and_dpa_recovery() 
     )
     .unwrap();
     let prom_n3 = make_v5_admin_frame(
+        ctx,
         &admin,
         3,
         &AdminActionV25::PromoteProductionCeremony(PromoteProductionCeremonyV25 { slot_id: slot }),
@@ -147,6 +151,7 @@ fn ceremony_promote_power_loss_idempotency_seed_wipe_u32_max_and_dpa_recovery() 
     let pop_leaf = u32::MAX - 2;
     let pq_data = make_pq_data(Erc8517Role::Validator, &pk);
     let pop_f = make_v5_admin_frame(
+        ctx,
         &admin,
         4,
         &AdminActionV25::SignEip8483Pop(SignEip8483PopV25 {
@@ -168,6 +173,7 @@ fn ceremony_promote_power_loss_idempotency_seed_wipe_u32_max_and_dpa_recovery() 
         panic!("expected Eip8483PopSigned")
     };
     let reg_f = make_v5_admin_frame(
+        ctx,
         &admin,
         5,
         &AdminActionV25::RegisterValidator {
@@ -182,6 +188,7 @@ fn ceremony_promote_power_loss_idempotency_seed_wipe_u32_max_and_dpa_recovery() 
 
     // Import [0, u32::MAX - 2] via EIP-8559 so Orbit next advances directly to u32::MAX - 1!
     let imp_f = make_v5_admin_frame(
+        ctx,
         &admin,
         6,
         &AdminActionV25::Eip8559Import(tz_signer_wire::pq_v25_ext::Eip8559ImportRequestV25 {
@@ -206,6 +213,7 @@ fn ceremony_promote_power_loss_idempotency_seed_wipe_u32_max_and_dpa_recovery() 
             handover_attestation_sig: None,
             require_verified_tombstone: false,
             target_nonce: None,
+            board_slot_digests: None,
         }),
     );
     eng.handle_admin_v25(&imp_f).unwrap();
@@ -246,6 +254,7 @@ fn ceremony_promote_power_loss_idempotency_seed_wipe_u32_max_and_dpa_recovery() 
 
     // ResetDpaLockout clears strikes atomically.
     let reset_f = make_v5_admin_frame(
+        ctx,
         &admin,
         7,
         &AdminActionV25::ResetDpaLockout(ResetDpaLockoutV25 { slot_id: slot }),
@@ -288,6 +297,7 @@ fn ceremony_promote_power_loss_idempotency_seed_wipe_u32_max_and_dpa_recovery() 
 
     // DisableValidator tombstones slot permanently.
     let dis_f = make_v5_admin_frame(
+        ctx,
         &admin,
         8,
         &AdminActionV25::DisableValidator(DisableValidatorV25 { slot_id: slot }),
@@ -308,7 +318,7 @@ fn ceremony_promote_power_loss_idempotency_seed_wipe_u32_max_and_dpa_recovery() 
 }
 
 #[test]
-fn pruned_slot_3strike_dpa_lockout_persists_and_recovers_via_reset() {
+fn pruned_slot_upper_path_rejected_with_zero_dpa_strikes_and_zero_rpmb_writes() {
     let admin = SigningKey::from_bytes(&[0x59; 32]);
     let lease = EpochLease { min_epoch: 0, max_epoch: 500 };
     let mut eng = init_v5_engine_with(MemoryStorage::new(), &admin, CHAIN_ID, V5Mode::Orbit, lease);
@@ -345,9 +355,11 @@ fn pruned_slot_3strike_dpa_lockout_persists_and_recovers_via_reset() {
     assert_eq!(s1.leaf_index, 1);
     assert_eq!(eng.handle_status_v25().unwrap().slots[0].dpa_strikes, 0);
 
-    // 3 consecutive explicit invalid `upper_path` submissions record strikes 1 -> 2 -> 3.
+    // 3 consecutive `upper_path: Some(_)` submissions on a pruned slot MUST fail closed with
+    // `InvalidWitness`, 0 DPA strikes, and 0 RPMB writes (no lockout DoS on pruned slots!).
+    let writes_before = eng.storage().raw_write_counter;
     let bad_upper = Some(vec![[0xA5; 20]; tz_signer_wire::pq_v25::V25_UPPER_PATH_LEN]);
-    for expected in 1..=3u8 {
+    for _ in 0..3 {
         assert_eq!(
             eng.handle_sign_v25(&SignV25Request {
                 target: ValidatorTargetV25::Slot(slot),
@@ -357,43 +369,13 @@ fn pruned_slot_3strike_dpa_lockout_persists_and_recovers_via_reset() {
             }),
             Err(TaError::InvalidWitness)
         );
-        assert_eq!(eng.handle_status_v25().unwrap().slots[0].dpa_strikes, expected);
+        assert_eq!(eng.handle_status_v25().unwrap().slots[0].dpa_strikes, 0);
     }
-
-    // Cold reopen confirms DPA lockout persists via Anchor_v5 and rejects 4th valid call.
-    let mut eng = SignerEngine::open(
-        eng.storage().clone(),
-        DeterministicTestRng::new([0x5A; 32]),
-        TestMonotonicClock::new(0),
-    )
-    .unwrap();
-    assert_eq!(eng.handle_status_v25().unwrap().slots[0].dpa_strikes, 3);
-    assert_eq!(eng.handle_get_status().unwrap().locked_dpa_count, 1);
-    assert_eq!(
-        eng.handle_sign_v25(&SignV25Request {
-            target: ValidatorTargetV25::Slot(slot),
-            leaf_index: Some(2),
-            duty: exit_duty(1),
-            upper_path: None,
-        }),
-        Err(TaError::ValidatorLockedDpa)
-    );
-
-    // ResetDpaLockout clears strikes and allows 5th valid sign to succeed & verify.
-    nonce += 1;
-    let reset_f = make_v5_admin_frame(
-        &admin,
-        nonce,
-        &AdminActionV25::ResetDpaLockout(ResetDpaLockoutV25 { slot_id: slot }),
-    );
-    assert_eq!(
-        eng.handle_admin_v25(&reset_f).unwrap(),
-        AdminResponseV25::DpaLockoutReset { slot_id: slot }
-    );
-    assert_eq!(eng.handle_status_v25().unwrap().slots[0].dpa_strikes, 0);
+    assert_eq!(eng.storage().raw_write_counter, writes_before);
     assert_eq!(eng.handle_get_status().unwrap().locked_dpa_count, 0);
 
-    let recovered = eng
+    // Immediate valid sign succeeds without ResetDpaLockout and verifies cleanly.
+    let ok = eng
         .handle_sign_v25(&SignV25Request {
             target: ValidatorTargetV25::Slot(slot),
             leaf_index: Some(2),
@@ -401,11 +383,11 @@ fn pruned_slot_3strike_dpa_lockout_persists_and_recovers_via_reset() {
             upper_path: None,
         })
         .unwrap();
-    assert_eq!(recovered.leaf_index, 2);
+    assert_eq!(ok.leaf_index, 2);
     assert!(tz_signer_core::crypto::xmss_v25::verify(
         &pk,
-        &recovered.signing_message.try_to_array().unwrap(),
-        &recovered.signature
+        &ok.signing_message.try_to_array().unwrap(),
+        &ok.signature
     )
     .is_ok());
 }

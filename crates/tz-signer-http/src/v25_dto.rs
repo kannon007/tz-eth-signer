@@ -13,10 +13,10 @@ use tz_signer_wire::pq_v25_ext::{
     ValidatorSlotSummaryV25,
 };
 use tz_signer_wire::pq_v25_handover::SlotHandoverStateV25;
-use tz_signer_wire::{ForkInfo, Root};
+use tz_signer_wire::ForkInfo;
 
 use crate::api_types::{encode_hex_0x, eth_serde, parse_hex_fixed, ApiParseError};
-use crate::bls_dto::{AttDataDto, ExitDto, ForkInfoDto};
+use crate::bls_dto::{AttDataDto, ExitDto, ForkInfoDto, HeaderDto};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct V25CeremonyStatusDto {
@@ -50,7 +50,7 @@ pub struct V25TaTelemetryDto {
     pub resident_heap_bytes: u64,
     pub peak_heap_bytes: u64,
     pub peak_stack_bytes: u64,
-    pub last_batch_rpmb_write_delta: u64,
+    pub last_batch_est_rpmb_payload_frames: u64,
 }
 
 impl From<TaTelemetryV25> for V25TaTelemetryDto {
@@ -59,7 +59,7 @@ impl From<TaTelemetryV25> for V25TaTelemetryDto {
             resident_heap_bytes: t.resident_heap_bytes,
             peak_heap_bytes: t.peak_heap_bytes,
             peak_stack_bytes: t.peak_stack_bytes,
-            last_batch_rpmb_write_delta: t.last_batch_rpmb_write_delta,
+            last_batch_est_rpmb_payload_frames: t.last_batch_est_rpmb_payload_frames,
         }
     }
 }
@@ -231,11 +231,9 @@ pub fn parse_v25_pubkey(id: &str) -> Result<LeanXmssV25PublicKey, ApiParseError>
 }
 
 #[derive(Deserialize)]
-struct BlockProposalDto {
-    #[serde(alias = "slot", with = "eth_serde::u64_val")]
-    block_slot: u64,
-    #[serde(alias = "root", with = "eth_serde::hex_fixed")]
-    block_root: Root,
+struct V25BeaconBlockDto {
+    #[serde(default, alias = "blockHeader")]
+    block_header: Option<HeaderDto>,
 }
 
 #[derive(Deserialize)]
@@ -245,12 +243,16 @@ struct SignV25EnvelopeDto {
     fork_info: ForkInfoDto,
     #[serde(default)]
     attestation: Option<AttDataDto>,
+    #[serde(default, alias = "blockHeader")]
+    block_header: Option<HeaderDto>,
+    #[serde(default, alias = "beaconBlock")]
+    beacon_block: Option<V25BeaconBlockDto>,
     #[serde(default)]
-    block_proposal: Option<BlockProposalDto>,
+    block_proposal: Option<serde_json::Value>,
     #[serde(default)]
     block_slot: Option<serde_json::Value>,
-    #[serde(default, with = "eth_serde::opt_hex_fixed")]
-    block_root: Option<Root>,
+    #[serde(default)]
+    block_root: Option<serde_json::Value>,
     #[serde(default)]
     voluntary_exit: Option<ExitDto>,
     #[serde(default)]
@@ -291,21 +293,6 @@ fn parse_opt_u32(val: Option<serde_json::Value>, field: &str) -> Result<Option<u
     }
 }
 
-fn parse_opt_u64(val: Option<serde_json::Value>, field: &str) -> Result<Option<u64>, ApiParseError> {
-    let Some(v) = val else { return Ok(None) };
-    match v {
-        serde_json::Value::Number(n) => n
-            .as_u64()
-            .map(Some)
-            .ok_or_else(|| ApiParseError(format!("{field}: invalid u64"))),
-        serde_json::Value::String(s) => s
-            .parse::<u64>()
-            .map(Some)
-            .map_err(|e| ApiParseError(format!("{field}: invalid u64 string: {e}"))),
-        _ => Err(ApiParseError(format!("{field}: expected u64 or decimal string"))),
-    }
-}
-
 pub fn parse_v25_sign_request(body: &[u8]) -> Result<ParsedV25SignRequest, ApiParseError> {
     let env: SignV25EnvelopeDto =
         serde_json::from_slice(body).map_err(|e| ApiParseError(format!("invalid JSON: {e}")))?;
@@ -318,17 +305,23 @@ pub fn parse_v25_sign_request(body: &[u8]) -> Result<ParsedV25SignRequest, ApiPa
             V25ConsensusDuty::Attestation { fork_info, attestation: att.into() }
         }
         "BLOCK_PROPOSAL" | "BLOCK_V2" => {
-            let (block_slot, block_root) = if let Some(bp) = env.block_proposal {
-                (bp.block_slot, bp.block_root)
+            if env.block_proposal.is_some() || env.block_slot.is_some() || env.block_root.is_some()
+            {
+                return Err(ApiParseError(
+                    "raw block_root/block_slot blind signing is forbidden; supply full 5-field block_header"
+                        .into(),
+                ));
+            }
+            let header = if let Some(h) = env.block_header {
+                h.into()
+            } else if let Some(bb) = env.beacon_block {
+                bb.block_header
+                    .ok_or_else(|| ApiParseError("missing beacon_block.block_header".into()))?
+                    .into()
             } else {
-                let s = parse_opt_u64(env.block_slot, "block_slot")?
-                    .ok_or_else(|| ApiParseError("missing block_slot".into()))?;
-                let r = env
-                    .block_root
-                    .ok_or_else(|| ApiParseError("missing block_root".into()))?;
-                (s, r)
+                return Err(ApiParseError("missing block_header".into()));
             };
-            V25ConsensusDuty::BlockProposal { fork_info, block_slot, block_root }
+            V25ConsensusDuty::BlockProposal { fork_info, header }
         }
         "VOLUNTARY_EXIT" => {
             let exit = env

@@ -65,6 +65,7 @@ fn plain_import_req(
         handover_attestation_sig: None,
         require_verified_tombstone: false,
         target_nonce: None,
+        board_slot_digests: None,
     }
 }
 
@@ -76,6 +77,7 @@ fn eip8559_coalescing_anti_rollback_atomic_reject_no_auto_unlock_and_freeze_tomb
     let st0 = eng.handle_status_v25().unwrap();
     let board_device_pk = st0.device_attest_pk.unwrap();
     let board_init_id = st0.init_id.unwrap();
+    let ctx = (board_device_pk, board_init_id);
     let mut nonce = 0u64;
 
     let info = gen_pop_register_pruned(
@@ -99,7 +101,7 @@ fn eip8559_coalescing_anti_rollback_atomic_reject_no_auto_unlock_and_freeze_tomb
         stray_proof,
     ];
     for req in bad_cases {
-        let f = make_v5_admin_frame(&admin, nonce + 1, &AdminActionV25::Eip8559Import(req));
+        let f = make_v5_admin_frame(ctx, &admin, nonce + 1, &AdminActionV25::Eip8559Import(req));
         assert_eq!(eng.handle_eip8559_import_v25(&f), Err(TaError::PolicyViolation));
     }
     assert_eq!(eng.storage().raw_write_counter, writes_before);
@@ -108,6 +110,7 @@ fn eip8559_coalescing_anti_rollback_atomic_reject_no_auto_unlock_and_freeze_tomb
     nonce += 1;
     let imp1 = eng
         .handle_eip8559_import_v25(&make_v5_admin_frame(
+            ctx,
             &admin,
             nonce,
             &AdminActionV25::Eip8559Import(plain_import_req(
@@ -133,6 +136,7 @@ fn eip8559_coalescing_anti_rollback_atomic_reject_no_auto_unlock_and_freeze_tomb
     // Re-importing smaller range & lower block/FFG never shrinks closed set or watermarks!
     nonce += 1;
     eng.handle_eip8559_import_v25(&make_v5_admin_frame(
+        ctx,
         &admin,
         nonce,
         &AdminActionV25::Eip8559Import(plain_import_req(
@@ -145,6 +149,7 @@ fn eip8559_coalescing_anti_rollback_atomic_reject_no_auto_unlock_and_freeze_tomb
     let writes_before_exp = eng.storage().raw_write_counter;
     assert_eq!(
         eng.handle_eip8559_export_v25(&make_v5_admin_frame(
+            ctx,
             &admin,
             nonce + 1,
             &AdminActionV25::Eip8559Export(Eip8559ExportRequestV25 {
@@ -168,6 +173,7 @@ fn eip8559_coalescing_anti_rollback_atomic_reject_no_auto_unlock_and_freeze_tomb
     //    and subsequent EIP-8559 import MUST NEVER auto-unlock!
     nonce += 1;
     eng.handle_admin_v25(&make_v5_admin_frame(
+        ctx,
         &admin,
         nonce,
         &AdminActionV25::DisableValidator(DisableValidatorV25 { slot_id: 0 }),
@@ -176,6 +182,7 @@ fn eip8559_coalescing_anti_rollback_atomic_reject_no_auto_unlock_and_freeze_tomb
     nonce += 1;
     let exp = eng
         .handle_eip8559_export_v25(&make_v5_admin_frame(
+            ctx,
             &admin,
             nonce,
             &AdminActionV25::Eip8559Export(Eip8559ExportRequestV25 {
@@ -203,6 +210,7 @@ fn eip8559_coalescing_anti_rollback_atomic_reject_no_auto_unlock_and_freeze_tomb
 
     nonce += 1;
     eng.handle_eip8559_import_v25(&make_v5_admin_frame(
+        ctx,
         &admin,
         nonce,
         &AdminActionV25::Eip8559Import(plain_import_req(
@@ -233,6 +241,7 @@ fn eip8559_coalescing_anti_rollback_atomic_reject_no_auto_unlock_and_freeze_tomb
     let tx_id = compute_target_bound_transfer_id(&target_pk, &target_nonce).unwrap();
     let frozen = eng_active
         .handle_eip8559_export_v25(&make_v5_admin_frame(
+            ctx,
             &admin,
             nonce_before_disable + 1,
             &AdminActionV25::Eip8559Export(Eip8559ExportRequestV25 {
@@ -307,8 +316,8 @@ fn eip8559_coalescing_anti_rollback_atomic_reject_no_auto_unlock_and_freeze_tomb
 }
 
 #[test]
-fn vault_v5_unique_keys_s1_s5_resume_pq_psk_excluded_and_legacy_v5_disk_fail_closed() {
-    assert_eq!(V5_DATA_VERSION, 6);
+fn vault_v5_unique_keys_s1_s5_resume_pq_psk_excluded_and_legacy_v6_disk_fail_closed() {
+    assert_eq!(V5_DATA_VERSION, 7);
     let admin = SigningKey::from_bytes(&[0x71; 32]);
     let lease = EpochLease { min_epoch: 0, max_epoch: 200 };
 
@@ -372,10 +381,10 @@ fn vault_v5_unique_keys_s1_s5_resume_pq_psk_excluded_and_legacy_v5_disk_fail_clo
     assert_ne!(rb.device_attest_pk.unwrap(), pk_s2);
     assert_ne!(eng_b.handle_status_v25().unwrap().import_x25519_pk.unwrap(), x25519_p2);
 
-    // Legacy V5_DATA_VERSION=5 VaultV5 disk fails closed as F3 (PostSealCorruptOrRollback).
+    // Legacy V5_DATA_VERSION=6 VaultV5 disk fails closed as F3 (PostSealCorruptOrRollback).
     let mut legacy_storage = resumed.storage().clone();
     let mut raw_vault = legacy_storage.snapshot_raw(V5_OBJ_VAULT_A).unwrap();
-    raw_vault[4] = 5;
+    raw_vault[4] = 6;
     legacy_storage.write_raw_object(V5_OBJ_VAULT_A, &raw_vault).unwrap().unwrap();
     let _ = legacy_storage.write_raw_object(V5_OBJ_VAULT_B, &raw_vault);
     let failed = SignerEngine::open(

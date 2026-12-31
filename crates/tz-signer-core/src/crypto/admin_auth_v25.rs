@@ -1,11 +1,13 @@
-//! Panic-free V5 / v0.25 Hybrid Post-Quantum Admin Authentication (`TZ-SIGNER-ADMIN-V5`)
+//! Panic-free V5 / v0.25 Hybrid Post-Quantum Admin Authentication (`TZ-SIGNER-ADMIN-V6`)
 //! and Clean-Slate `CMD_INIT_V25` M-of-N self-signature verification over `TZ-INIT-ID-V5`.
 
 use alloc::vec;
 use alloc::vec::Vec;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
-use tz_signer_wire::commands::{AdminCommandEnvelopeV25, InitRequestV25, ADMIN_DOMAIN_PREFIX_V5};
+use tz_signer_wire::commands::{
+    AdminCommandEnvelopeV25, InitRequestV25, ADMIN_DOMAIN_PREFIX_V5, ADMIN_DOMAIN_PREFIX_V6,
+};
 use tz_signer_wire::pq_v25::{AdminKeyV25, AdminPolicyV25, AdminSignatureV25};
 use tz_signer_wire::{Bytes32, NetworkClass, Root, MAX_ADMIN_SIGNERS};
 
@@ -23,7 +25,7 @@ pub fn init_v25_xmss_message(init_id: &[u8; 32]) -> [u8; 40] {
     msg
 }
 
-/// Canonical 32-byte `TZ-SIGNER-ADMIN-V5` pre-hash binding `(gvr, chain_id, network_class, nonce, raw_action)`.
+/// Legacy 32-byte `TZ-SIGNER-ADMIN-V5` pre-hash (retained solely for legacy-domain rejection tests).
 pub fn compute_admin_signing_digest_v5(
     gvr: &Root,
     chain_id: u64,
@@ -33,6 +35,29 @@ pub fn compute_admin_signing_digest_v5(
 ) -> Bytes32 {
     let mut h = Sha256::new();
     h.update(ADMIN_DOMAIN_PREFIX_V5);
+    h.update(gvr);
+    h.update(chain_id.to_le_bytes());
+    h.update([network_class as u8]);
+    h.update(nonce.to_le_bytes());
+    h.update(raw_action);
+    h.finalize().into()
+}
+
+/// Canonical 32-byte hardware-bound `TZ-SIGNER-ADMIN-V6` pre-hash binding
+/// `(device_attest_pk, init_id, gvr, chain_id, network_class, nonce, raw_action)`.
+pub fn compute_admin_signing_digest_v6(
+    device_attest_pk: &[u8; 32],
+    init_id: &[u8; 32],
+    gvr: &Root,
+    chain_id: u64,
+    network_class: NetworkClass,
+    nonce: u64,
+    raw_action: &[u8],
+) -> Bytes32 {
+    let mut h = Sha256::new();
+    h.update(ADMIN_DOMAIN_PREFIX_V6);
+    h.update(device_attest_pk);
+    h.update(init_id);
     h.update(gvr);
     h.update(chain_id.to_le_bytes());
     h.update([network_class as u8]);
@@ -160,11 +185,13 @@ pub fn verify_init_v25_self_signatures(
     Ok(leaves)
 }
 
-/// Panic-free V5 M-of-N admin authentication over `TZ-SIGNER-ADMIN-V5`.
+/// Panic-free V5 M-of-N hardware-bound admin authentication over `TZ-SIGNER-ADMIN-V6`.
 #[allow(clippy::too_many_arguments)]
 pub fn verify_admin_signatures_v25(
     signers: &[AdminKeyV25],
     threshold: u8,
+    device_attest_pk: &[u8; 32],
+    init_id: &[u8; 32],
     gvr: &Root,
     chain_id: u64,
     network_class: NetworkClass,
@@ -174,6 +201,9 @@ pub fn verify_admin_signatures_v25(
     raw_action: &[u8],
     signatures: &[AdminSignatureV25],
 ) -> Result<(u64, Vec<Option<u32>>), CryptoError> {
+    if bool::from(device_attest_pk.ct_eq(&[0u8; 32])) || bool::from(init_id.ct_eq(&[0u8; 32])) {
+        return Err(CryptoError::InvalidPolicyConfig);
+    }
     let next_nonce = stored_nonce
         .checked_add(1)
         .ok_or(CryptoError::NonceOverflow)?;
@@ -187,7 +217,15 @@ pub fn verify_admin_signatures_v25(
     if threshold == 0 || signatures.len() < threshold || signatures.len() > signers.len() {
         return Err(CryptoError::UnauthorizedAdmin);
     }
-    let digest = compute_admin_signing_digest_v5(gvr, chain_id, network_class, nonce, raw_action);
+    let digest = compute_admin_signing_digest_v6(
+        device_attest_pk,
+        init_id,
+        gvr,
+        chain_id,
+        network_class,
+        nonce,
+        raw_action,
+    );
     let mut v25_message = [0u8; 40];
     v25_message[..32].copy_from_slice(&digest);
     v25_message[32..].copy_from_slice(&nonce.to_be_bytes());
@@ -230,6 +268,8 @@ pub fn verify_admin_signatures_v25(
 pub fn verify_admin_envelope_v25(
     signers: &[AdminKeyV25],
     threshold: u8,
+    device_attest_pk: &[u8; 32],
+    init_id: &[u8; 32],
     gvr: &Root,
     chain_id: u64,
     network_class: NetworkClass,
@@ -240,6 +280,8 @@ pub fn verify_admin_envelope_v25(
     verify_admin_signatures_v25(
         signers,
         threshold,
+        device_attest_pk,
+        init_id,
         gvr,
         chain_id,
         network_class,
@@ -302,9 +344,12 @@ mod tests {
     }
 
     #[test]
-    fn v25_envelope_uses_v5_domain_and_rejects_v4_domain_replay() {
+    fn v25_envelope_uses_v6_hardware_bound_domain_and_rejects_v4_v5_and_cross_board_replay() {
         let sk = SigningKey::from_bytes(&[7; 32]);
         let pubkey = sk.verifying_key().to_bytes();
+        let dev_a = pk(41);
+        let dev_b = pk(42);
+        let init_a = [0x22; 32];
         let action = vec![0x01, 0x02];
         let v4_digest = crate::crypto::admin_auth::compute_admin_signing_digest(
             &[0x11; 32], 1, NetworkClass::Mainnet, 1, &action,
@@ -312,34 +357,62 @@ mod tests {
         let v5_digest = compute_admin_signing_digest_v5(
             &[0x11; 32], 1, NetworkClass::Mainnet, 1, &action,
         );
-        assert_ne!(v4_digest, v5_digest);
+        let v6_digest = compute_admin_signing_digest_v6(
+            &dev_a, &init_a, &[0x11; 32], 1, NetworkClass::Mainnet, 1, &action,
+        );
+        assert_ne!(v4_digest, v6_digest);
+        assert_ne!(v5_digest, v6_digest);
 
         let signers = [AdminKeyV25 { ed25519_pk: pubkey, xmss: None }];
-        let v4_env = AdminCommandEnvelopeV25 {
-            nonce: 1,
-            raw_action: action.clone(),
-            signatures: vec![AdminSignatureV25 {
-                signer_index: 0,
-                ed25519_sig: sk.sign(&v4_digest).to_bytes(),
-                xmss_sig: None,
-            }],
-        };
-        assert_eq!(
-            verify_admin_envelope_v25(&signers, 1, &[0x11; 32], 1, NetworkClass::Mainnet, 0, &[None], &v4_env),
-            Err(CryptoError::UnauthorizedAdmin)
-        );
+        for legacy in [v4_digest, v5_digest] {
+            let env = AdminCommandEnvelopeV25 {
+                nonce: 1,
+                raw_action: action.clone(),
+                signatures: vec![AdminSignatureV25 {
+                    signer_index: 0,
+                    ed25519_sig: sk.sign(&legacy).to_bytes(),
+                    xmss_sig: None,
+                }],
+            };
+            assert_eq!(
+                verify_admin_envelope_v25(
+                    &signers, 1, &dev_a, &init_a, &[0x11; 32], 1, NetworkClass::Mainnet, 0, &[None], &env
+                ),
+                Err(CryptoError::UnauthorizedAdmin)
+            );
+        }
 
-        let v5_env = AdminCommandEnvelopeV25 {
+        let v6_env = AdminCommandEnvelopeV25 {
             nonce: 1,
             raw_action: action,
             signatures: vec![AdminSignatureV25 {
                 signer_index: 0,
-                ed25519_sig: sk.sign(&v5_digest).to_bytes(),
+                ed25519_sig: sk.sign(&v6_digest).to_bytes(),
                 xmss_sig: None,
             }],
         };
+        // Zero device_attest_pk or init_id fails closed with InvalidPolicyConfig.
+        assert_eq!(
+            verify_admin_envelope_v25(
+                &signers, 1, &[0; 32], &init_a, &[0x11; 32], 1, NetworkClass::Mainnet, 0, &[None], &v6_env
+            ),
+            Err(CryptoError::InvalidPolicyConfig)
+        );
+        assert_eq!(
+            verify_admin_envelope_v25(
+                &signers, 1, &dev_a, &[0; 32], &[0x11; 32], 1, NetworkClass::Mainnet, 0, &[None], &v6_env
+            ),
+            Err(CryptoError::InvalidPolicyConfig)
+        );
+        // Cross-board replay (Board B device_attest_pk) rejected.
+        assert_eq!(
+            verify_admin_envelope_v25(
+                &signers, 1, &dev_b, &init_a, &[0x11; 32], 1, NetworkClass::Mainnet, 0, &[None], &v6_env
+            ),
+            Err(CryptoError::UnauthorizedAdmin)
+        );
         let (next, leaves) = verify_admin_envelope_v25(
-            &signers, 1, &[0x11; 32], 1, NetworkClass::Mainnet, 0, &[None], &v5_env,
+            &signers, 1, &dev_a, &init_a, &[0x11; 32], 1, NetworkClass::Mainnet, 0, &[None], &v6_env,
         )
         .unwrap();
         assert_eq!(next, 1);

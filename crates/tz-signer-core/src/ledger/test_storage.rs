@@ -180,7 +180,7 @@ impl SecureStorage for MemoryStorage {
         Some(Ok(()))
     }
 
-    fn rpmb_write_counter(&self) -> Option<u64> {
+    fn estimated_rpmb_payload_frames(&self) -> Option<u64> {
         Some(self.raw_write_counter)
     }
 }

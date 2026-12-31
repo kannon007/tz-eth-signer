@@ -6,6 +6,7 @@ use tz_signer_core::crypto::admin_auth::validate_ed25519_pk;
 use tz_signer_core::offline_v5::handover::{
     compute_target_bound_transfer_id, HANDOVER_ATTEST_SCHEMA_VERSION,
 };
+use tz_signer_core::offline_v5::handover_board::HANDOVER_ATTEST_SCHEMA_VERSION_V3;
 use tz_signer_wire::pq_v25::{V25_PUBLIC_KEY_LEN, V5_ANCHOR_LEN};
 use tz_signer_wire::pq_v25_ext::Eip8559IntervalV25;
 
@@ -75,19 +76,22 @@ fn parse_tz_handover(val: &Value) -> Result<ParsedTzHandover, String> {
         .as_object()
         .ok_or_else(|| "tz_handover: must be a JSON object".to_string())?;
     let ver_val = obj.get("attest_schema_version").ok_or_else(|| {
-        "tz_handover.attest_schema_version: missing unsigned integer (expected 2; legacy v1 schema rejected)"
+        "tz_handover.attest_schema_version: missing unsigned integer (expected 2 or 3; legacy v1 schema rejected)"
             .to_string()
     })?;
     let Some(ver) = ver_val.as_u64() else {
         return Err(format!(
-            "tz_handover.attest_schema_version: unsupported {ver_val} (expected 2; legacy v1 schema rejected)"
+            "tz_handover.attest_schema_version: unsupported {ver_val} (expected 2 or 3; legacy v1 schema rejected)"
         ));
     };
-    if ver != u64::from(HANDOVER_ATTEST_SCHEMA_VERSION) {
+    if ver != u64::from(HANDOVER_ATTEST_SCHEMA_VERSION)
+        && ver != u64::from(HANDOVER_ATTEST_SCHEMA_VERSION_V3)
+    {
         return Err(format!(
-            "tz_handover.attest_schema_version: unsupported {ver} (expected 2; legacy v1 schema rejected)"
+            "tz_handover.attest_schema_version: unsupported {ver} (expected 2 or 3; legacy v1 schema rejected)"
         ));
     }
+    let attest_schema_version = ver as u8;
     let slot_id_u64 = obj
         .get("slot_id")
         .and_then(Value::as_u64)
@@ -108,6 +112,9 @@ fn parse_tz_handover(val: &Value) -> Result<ParsedTzHandover, String> {
         return Err("tz_handover: zero source_init_id or source_device_pk".into());
     }
     if !frozen {
+        if attest_schema_version == HANDOVER_ATTEST_SCHEMA_VERSION_V3 {
+            return Err("tz_handover.attest_schema_version=3 requires frozen == true".into());
+        }
         for k in [
             "source_anchor_gen",
             "source_manifest_hash",
@@ -116,12 +123,15 @@ fn parse_tz_handover(val: &Value) -> Result<ParsedTzHandover, String> {
             "transfer_id",
             "revocation_receipt",
             "handover_attestation_sig",
+            "board_slots_hash",
+            "slot_digest",
         ] {
             if obj.get(k).is_some_and(|v| !v.is_null()) {
                 return Err(format!("tz_handover.{k}: forbidden when frozen == false"));
             }
         }
         return Ok(ParsedTzHandover {
+            attest_schema_version,
             slot_id,
             mode,
             frozen: false,
@@ -134,6 +144,8 @@ fn parse_tz_handover(val: &Value) -> Result<ParsedTzHandover, String> {
             transfer_id: None,
             revocation_receipt: None,
             handover_attestation_sig: None,
+            board_slots_hash: None,
+            slot_digest: None,
         });
     }
     let gen_val = obj
@@ -178,7 +190,27 @@ fn parse_tz_handover(val: &Value) -> Result<ParsedTzHandover, String> {
         req_str(obj, "handover_attestation_sig")?,
         "handover_attestation_sig",
     )?;
+    let (board_slots_hash, slot_digest) = if attest_schema_version == HANDOVER_ATTEST_SCHEMA_VERSION_V3
+    {
+        let bsh = parse_hex_fixed::<32>(
+            req_str(obj, "board_slots_hash")?,
+            "tz_handover.board_slots_hash",
+        )?;
+        let sd = parse_hex_fixed::<32>(req_str(obj, "slot_digest")?, "tz_handover.slot_digest")?;
+        if bsh == [0u8; 32] || sd == [0u8; 32] {
+            return Err("tz_handover: zero board_slots_hash or slot_digest".into());
+        }
+        (Some(bsh), Some(sd))
+    } else {
+        for k in ["board_slots_hash", "slot_digest"] {
+            if obj.get(k).is_some_and(|v| !v.is_null()) {
+                return Err(format!("tz_handover.{k}: forbidden for attest_schema_version=2"));
+            }
+        }
+        (None, None)
+    };
     Ok(ParsedTzHandover {
+        attest_schema_version,
         slot_id,
         mode,
         frozen: true,
@@ -191,6 +223,8 @@ fn parse_tz_handover(val: &Value) -> Result<ParsedTzHandover, String> {
         transfer_id: Some(transfer_id),
         revocation_receipt: Some(revocation_receipt),
         handover_attestation_sig: Some(handover_attestation_sig),
+        board_slots_hash,
+        slot_digest,
     })
 }
 

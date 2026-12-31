@@ -11,6 +11,7 @@ use tz_v5::boot_seal::{
     ACTIVE_SIDE_SWM_BIT, ACTIVE_SIDE_VAULT_BIT, V4_PROBE_OBJECTS,
 };
 use tz_v5::swm_table::SwmTableV5;
+use zeroize::Zeroizing;
 
 use crate::fork::pq_consensus::IntraBootBurstGuard;
 use crate::ledger::storage::{
@@ -20,6 +21,7 @@ use crate::ledger::storage::{
     V5_OBJ_SWM_B, V5_OBJ_VAULT_A, V5_OBJ_VAULT_B,
 };
 use crate::v25_state::V25ProductionCeremony;
+use crate::v5_handover_freeze::{load_verified_revoked_freeze_bundle, FreezeBundleRecordV5};
 use crate::v5_types::{sha256_bytes, ColdV5, SDirV5, VaultV5};
 
 const LEGACY_PRE_CLEAN_V5_OBJECTS: &[&[u8]] = &[
@@ -166,8 +168,10 @@ pub struct V5CleanSlateStore {
     pub cold_hash: Option<[u8; 32]>,
     pub ceremony: Option<V25ProductionCeremony>,
     pub ceremony_side_is_b: bool,
+    pub revoked_freeze_bundle: Option<FreezeBundleRecordV5>,
+    pub revoked_device_attest_sk: Option<Zeroizing<[u8; 32]>>,
     pub burst: IntraBootBurstGuard,
-    pub last_batch_rpmb_write_delta: u64,
+    pub last_batch_est_rpmb_payload_frames: u64,
 }
 
 impl V5CleanSlateStore {
@@ -192,8 +196,10 @@ impl V5CleanSlateStore {
             cold_hash: None,
             ceremony: None,
             ceremony_side_is_b: false,
+            revoked_freeze_bundle: None,
+            revoked_device_attest_sk: None,
             burst: IntraBootBurstGuard::new(),
-            last_batch_rpmb_write_delta: 0,
+            last_batch_est_rpmb_payload_frames: 0,
         }
     }
 
@@ -233,7 +239,16 @@ impl V5CleanSlateStore {
 
         match probe.anchor {
             ObjProbe::Corrupt => Self::from_fault(classify_disk(&probe)),
-            ObjProbe::Valid(anchor) if anchor.is_revoked() => Self::from_fault(classify_disk(&probe)),
+            ObjProbe::Valid(anchor) if anchor.is_revoked() => {
+                let mut s = Self::from_fault(classify_disk(&probe));
+                s.anchor = Some(anchor);
+                if let Some((bundle, sk)) = load_verified_revoked_freeze_bundle(storage, &anchor) {
+                    s.init_id = Some(bundle.source_init_id);
+                    s.revoked_freeze_bundle = Some(bundle);
+                    s.revoked_device_attest_sk = Some(sk);
+                }
+                s
+            }
             ObjProbe::Valid(anchor) => Self::open_with_active_anchor(storage, probe, anchor),
             ObjProbe::Missing => Self::open_pre_seal(storage, probe),
         }
@@ -332,8 +347,10 @@ impl V5CleanSlateStore {
             cold_hash: Some(manifest.hashes.cold_hash),
             ceremony,
             ceremony_side_is_b,
+            revoked_freeze_bundle: None,
+            revoked_device_attest_sk: None,
             burst: IntraBootBurstGuard::new(),
-            last_batch_rpmb_write_delta: 0,
+            last_batch_est_rpmb_payload_frames: 0,
         }
     }
 
@@ -412,8 +429,10 @@ impl V5CleanSlateStore {
             cold_hash,
             ceremony: None,
             ceremony_side_is_b: false,
+            revoked_freeze_bundle: None,
+            revoked_device_attest_sk: None,
             burst: IntraBootBurstGuard::new(),
-            last_batch_rpmb_write_delta: 0,
+            last_batch_est_rpmb_payload_frames: 0,
         }
     }
 

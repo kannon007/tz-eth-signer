@@ -109,6 +109,8 @@ pub fn sign_and_verify_blk(
 
 #[allow(clippy::too_many_arguments)]
 pub fn make_import_validator_env(
+    dev_pk: &[u8; 32],
+    init_id: &[u8; 32],
     admins: &mut [HybridAdmin],
     quorum: &[usize],
     nonce: u64,
@@ -135,6 +137,8 @@ pub fn make_import_validator_env(
     )
     .expect("encrypt ImportValidatorV25 envelope");
     make_hybrid_admin_env_v25(
+        dev_pk,
+        init_id,
         admins,
         quorum,
         nonce,
@@ -176,6 +180,7 @@ pub fn export_to_import_req(
         handover_attestation_sig: exp.handover_attestation_sig,
         require_verified_tombstone,
         target_nonce: exp.target_nonce,
+        board_slot_digests: None,
     }
 }
 

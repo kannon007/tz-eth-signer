@@ -87,11 +87,12 @@ fn side_label(side: Option<Side>) -> &'static str {
 fn command_slot_count(engine: &TaEngine) -> usize {
     #[cfg(feature = "v25-dev-unlocked")]
     {
-        engine
-            .v5_store()
-            .sdir
+        let s = engine.v5_store();
+        s.sdir
             .as_ref()
-            .map_or(0, |sd| sd.entries.len())
+            .map(|sd| sd.entries.len())
+            .or_else(|| s.revoked_freeze_bundle.as_ref().map(|b| b.slots.len()))
+            .unwrap_or(0)
     }
     #[cfg(not(feature = "v25-dev-unlocked"))]
     {

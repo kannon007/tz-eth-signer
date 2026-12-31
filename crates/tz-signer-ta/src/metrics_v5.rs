@@ -92,22 +92,22 @@ pub fn snapshot() -> TaTelemetryV25 {
         resident_heap_bytes: RESIDENT_HEAP_BYTES.load(Ordering::Relaxed),
         peak_heap_bytes: PEAK_HEAP_BYTES.load(Ordering::Relaxed),
         peak_stack_bytes: PEAK_STACK_BYTES.load(Ordering::Relaxed),
-        last_batch_rpmb_write_delta: 0,
+        last_batch_est_rpmb_payload_frames: 0,
     }
 }
 
 /// Merges live S-EL0 heap & stack telemetry into `StatusResponseV25`, preserving the
-/// `last_batch_rpmb_write_delta` measured by `tz-signer-core` across RPMB commits.
+/// `last_batch_est_rpmb_payload_frames` estimated by `tz-signer-core` across RPMB commits.
 pub fn populate_telemetry(status: &mut StatusResponseV25) {
     let snap = snapshot();
     let rpmb_delta = status
         .telemetry
-        .map_or(0, |t| t.last_batch_rpmb_write_delta);
+        .map_or(0, |t| t.last_batch_est_rpmb_payload_frames);
     status.telemetry = Some(TaTelemetryV25 {
         resident_heap_bytes: snap.resident_heap_bytes,
         peak_heap_bytes: snap.peak_heap_bytes,
         peak_stack_bytes: snap.peak_stack_bytes,
-        last_batch_rpmb_write_delta: rpmb_delta,
+        last_batch_est_rpmb_payload_frames: rpmb_delta,
     });
 }
 

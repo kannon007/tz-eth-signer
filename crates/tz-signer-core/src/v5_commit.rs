@@ -113,7 +113,7 @@ impl V5CleanSlateStore {
         let cur_manifest = self.manifest.ok_or(TaError::StorageError)?;
         let init_id = cur_manifest.init_id;
         let next_gen = cur_manifest.gen.checked_add(1).ok_or(TaError::StorageError)?;
-        let before_writes = storage.rpmb_write_counter();
+        let before_writes = storage.estimated_rpmb_payload_frames();
 
         let mut next_mask = cur_manifest.active_sides_mask | ACTIVE_SIDE_BOOT_SEAL_BIT;
         let mut next_hashes = cur_manifest.hashes;
@@ -191,8 +191,8 @@ impl V5CleanSlateStore {
             return Err(e);
         }
 
-        if let (Some(b), Some(a)) = (before_writes, storage.rpmb_write_counter()) {
-            self.last_batch_rpmb_write_delta = a.saturating_sub(b);
+        if let (Some(b), Some(a)) = (before_writes, storage.estimated_rpmb_payload_frames()) {
+            self.last_batch_est_rpmb_payload_frames = a.saturating_sub(b);
         }
         if let Some(v) = staged_vault {
             self.vault = Some(v);
@@ -324,7 +324,7 @@ impl V5CleanSlateStore {
             resident_heap_bytes: 0,
             peak_heap_bytes: 0,
             peak_stack_bytes: 0,
-            last_batch_rpmb_write_delta: self.last_batch_rpmb_write_delta,
+            last_batch_est_rpmb_payload_frames: self.last_batch_est_rpmb_payload_frames,
         });
         StatusResponseV25 {
             boot_state: self.boot_state,

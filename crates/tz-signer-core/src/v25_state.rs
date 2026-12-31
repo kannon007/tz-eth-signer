@@ -114,11 +114,15 @@ impl V25ProductionCeremony {
         self.slot_id.0 as u8
     }
 
+    pub fn public_param(&self) -> [u8; 20] {
+        lean_xmss_v25::production_public_param(&self.seed)
+    }
+
     pub fn apply_subchunk(
         &mut self,
         chunk: u32,
         subchunk: u16,
-    ) -> Result<Option<[u8; 20]>, TaError> {
+    ) -> Result<(Option<[u8; 20]>, Option<(u32, [u8; 20])>), TaError> {
         if self.final_root.is_some()
             || self.promoted
             || chunk != self.next_chunk
@@ -132,14 +136,17 @@ impl V25ProductionCeremony {
             .ok_or(TaError::CryptoError)?;
         let pp = lean_xmss_v25::production_public_param(&self.seed);
         let global_base_index = chunk << 12;
-        if let Some(chunk_root) = lean_xmss_v25::push_frontier_node(
+        let (maybe_chunk, captured_l10) = lean_xmss_v25::push_frontier_node_capture_level(
             &pp,
             &mut self.subchunk_frontier,
             8,
             global_base_index,
             subchunk,
             micro_root,
-        ) {
+            2,
+        );
+        let level10 = captured_l10.map(|r| ((chunk << 10) | (u32::from(subchunk) >> 2), r));
+        if let Some(chunk_root) = maybe_chunk {
             self.subchunk_frontier = [[0u8; 20]; 12];
             self.next_subchunk = 0;
             let maybe_final = lean_xmss_v25::push_frontier_node(
@@ -153,12 +160,12 @@ impl V25ProductionCeremony {
             self.next_chunk += 1;
             if let Some(final_root) = maybe_final {
                 self.final_root = Some(final_root);
-                return Ok(Some(final_root));
+                return Ok((Some(final_root), level10));
             }
-            Ok(Some(chunk_root))
+            Ok((Some(chunk_root), level10))
         } else {
             self.next_subchunk += 1;
-            Ok(None)
+            Ok((None, level10))
         }
     }
 

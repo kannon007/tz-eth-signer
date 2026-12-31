@@ -235,18 +235,45 @@ impl V25WitnessCache {
         &self.cache_dir
     }
 
-    pub fn file_path(&self, pubkey: &[u8; V25_PUBLIC_KEY_LEN], leaf_index: u32) -> PathBuf {
+    /// Canonical two-level sharded `.tzw5` path:
+    /// `<cache_dir>/<pk_hex>/<b0:02x>/<b1:02x>/<subtree:07>.tzw5`
+    /// where `b0 = (subtree >> 14) & 0xff`, `b1 = (subtree >> 6) & 0xff`.
+    pub fn sharded_file_path(&self, pubkey: &[u8; V25_PUBLIC_KEY_LEN], leaf_index: u32) -> PathBuf {
+        let subtree = leaf_index >> TZW5_SUBTREE_SHIFT;
+        let b0 = (subtree >> 14) & 0xff;
+        let b1 = (subtree >> 6) & 0xff;
+        self.cache_dir
+            .join(hex::encode(pubkey))
+            .join(format!("{b0:02x}"))
+            .join(format!("{b1:02x}"))
+            .join(format!("{subtree:07}.tzw5"))
+    }
+
+    /// Legacy flat `.tzw5` path (`<cache_dir>/<pk_hex>_<subtree:07>.tzw5`), supported read-only
+    /// as a fallback and cleaned on eviction.
+    pub fn legacy_flat_file_path(
+        &self,
+        pubkey: &[u8; V25_PUBLIC_KEY_LEN],
+        leaf_index: u32,
+    ) -> PathBuf {
         let subtree = leaf_index >> TZW5_SUBTREE_SHIFT;
         self.cache_dir
             .join(format!("{}_{subtree:07}.tzw5", hex::encode(pubkey)))
     }
 
-    /// Stores a verified `.tzw5` file atomically on disk and caches it in RAM.
+    pub fn file_path(&self, pubkey: &[u8; V25_PUBLIC_KEY_LEN], leaf_index: u32) -> PathBuf {
+        self.sharded_file_path(pubkey, leaf_index)
+    }
+
+    /// Stores a verified `.tzw5` file atomically on disk (two-level sharded path) and caches it in RAM.
     pub fn store(&self, file: Tzw5WitnessFile) -> Result<PathBuf, WitnessError> {
         let pk = LeanXmssV25PublicKey::from_bytes(file.pubkey);
         let first_leaf = file.subtree_index << TZW5_SUBTREE_SHIFT;
         file.verify_for(&pk, first_leaf)?;
-        let path = self.file_path(&file.pubkey, first_leaf);
+        let path = self.sharded_file_path(&file.pubkey, first_leaf);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
         file.save_atomic(&path)?;
         let key = (file.pubkey, file.subtree_index);
         self.known_b32_pubkeys
@@ -260,14 +287,15 @@ impl V25WitnessCache {
         Ok(path)
     }
 
-    /// Evicts `(pubkey, subtree)` from RAM and unlinks the `.tzw5` file from disk.
+    /// Evicts `(pubkey, subtree)` from RAM and unlinks both sharded and legacy flat `.tzw5` files.
     pub fn evict(&self, pubkey: &[u8; V25_PUBLIC_KEY_LEN], leaf_index: u32) {
         let subtree = leaf_index >> TZW5_SUBTREE_SHIFT;
         self.entries
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&(*pubkey, subtree));
-        let _ = fs::remove_file(self.file_path(pubkey, leaf_index));
+        let _ = fs::remove_file(self.sharded_file_path(pubkey, leaf_index));
+        let _ = fs::remove_file(self.legacy_flat_file_path(pubkey, leaf_index));
         self.evictions.fetch_add(1, Ordering::Relaxed);
     }
 
@@ -291,11 +319,13 @@ impl V25WitnessCache {
         {
             return true;
         }
-        self.file_path(pubkey, leaf_index).exists()
+        self.sharded_file_path(pubkey, leaf_index).exists()
+            || self.legacy_flat_file_path(pubkey, leaf_index).exists()
     }
 
     /// Loads, verifies SHA-256 + upward Merkle fold, and returns the 22-node `upper_path` for
-    /// `(pk, leaf_index)`. Evicts and unlinks corrupt entries immediately with zero SMC calls.
+    /// `(pk, leaf_index)`. Prefers canonical two-level sharded path and falls back read-only
+    /// to legacy flat path. Evicts and unlinks corrupt entries immediately with zero SMC calls.
     pub fn load_verified_upper_path(
         &self,
         pk: &LeanXmssV25PublicKey,
@@ -326,16 +356,23 @@ impl V25WitnessCache {
             }
         }
 
-        let path = self.file_path(&pk_arr, leaf_index);
-        let bytes = fs::read(&path).map_err(|e| {
-            if e.kind() == ErrorKind::NotFound {
-                WitnessError::MissingTree(format!(
-                    "missing .tzw5 witness for subtree {subtree} (leaf {leaf_index})"
-                ))
-            } else {
-                WitnessError::Io(e)
+        let sharded = self.sharded_file_path(&pk_arr, leaf_index);
+        let bytes = match fs::read(&sharded) {
+            Ok(b) => b,
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                let legacy = self.legacy_flat_file_path(&pk_arr, leaf_index);
+                fs::read(&legacy).map_err(|e2| {
+                    if e2.kind() == ErrorKind::NotFound {
+                        WitnessError::MissingTree(format!(
+                            "missing .tzw5 witness for subtree {subtree} (leaf {leaf_index})"
+                        ))
+                    } else {
+                        WitnessError::Io(e2)
+                    }
+                })?
             }
-        })?;
+            Err(e) => return Err(WitnessError::Io(e)),
+        };
 
         let parsed = match Tzw5WitnessFile::from_bytes(&bytes)
             .and_then(|f| {

@@ -10,7 +10,7 @@ use tz_admin_cli::eip8559_v6_json::{
     build_eip8559_v6_document, build_eip8559_v6_document_for_role,
 };
 use tz_signer_core::crypto::admin_auth_v25::{
-    compute_admin_signing_digest_v5, compute_init_id_v5_for_request,
+    compute_admin_signing_digest_v6, compute_init_id_v5_for_request,
 };
 use tz_signer_core::ledger::storage::test_harness::{
     DeterministicTestRng, MemoryStorage, TestMonotonicClock,
@@ -29,8 +29,8 @@ use tz_signer_wire::pq_v25_ext::{
     SignEip8483PopV25, SignV25Request, ValidatorTargetV25,
 };
 use tz_signer_wire::{
-    encode_frame, AttestationData, Checkpoint, EpochLease, Fork, ForkInfo, NetworkClass,
-    NetworkPreset, PolicyConfig, PqConsensusMode, Root, Version, VoluntaryExit,
+    encode_frame, AttestationData, BeaconBlockHeader, Checkpoint, EpochLease, Fork, ForkInfo,
+    NetworkClass, NetworkPreset, PolicyConfig, PqConsensusMode, Root, Version, VoluntaryExit,
 };
 
 pub const HOODI_GVR_HEX: &str =
@@ -50,7 +50,10 @@ pub struct RealHoodiVectors {
     pub target_dev_pk: [u8; 32],
 }
 
+#[allow(clippy::too_many_arguments)]
 fn sign_admin_raw(
+    dev_pk: &[u8; 32],
+    init_id: &[u8; 32],
     admin: &SigningKey,
     gvr: &Root,
     chain_id: u64,
@@ -59,7 +62,8 @@ fn sign_admin_raw(
     action: &AdminActionV25,
 ) -> Vec<u8> {
     let raw_action = postcard::to_allocvec(action).unwrap();
-    let digest = compute_admin_signing_digest_v5(gvr, chain_id, net, nonce, &raw_action);
+    let digest =
+        compute_admin_signing_digest_v6(dev_pk, init_id, gvr, chain_id, net, nonce, &raw_action);
     encode_frame(&AdminCommandEnvelopeV25 {
         nonce,
         raw_action,
@@ -78,6 +82,7 @@ fn init_hoodi_engine(
     gvr: Root,
 ) -> (
     SignerEngine<MemoryStorage, DeterministicTestRng, TestMonotonicClock>,
+    [u8; 32],
     [u8; 32],
 ) {
     let mut eng = SignerEngine::open(
@@ -125,17 +130,21 @@ fn init_hoodi_engine(
         xmss_sig: None,
     });
     let dev_pk = eng.handle_init_v25(&init).unwrap().device_attest_pk.unwrap();
-    (eng, dev_pk)
+    (eng, dev_pk, init_id)
 }
 
 fn provision_slot0(
     eng: &mut SignerEngine<MemoryStorage, DeterministicTestRng, TestMonotonicClock>,
+    dev_pk: &[u8; 32],
+    init_id: &[u8; 32],
     admin: &SigningKey,
     gvr: Root,
     role: Erc8517Role,
 ) {
     let AdminResponseV25::ValidatorGenerated(info) = eng
         .handle_admin_v25(&sign_admin_raw(
+            dev_pk,
+            init_id,
             admin,
             &gvr,
             HOODI_CHAIN_ID,
@@ -160,6 +169,8 @@ fn provision_slot0(
     }
     let AdminResponseV25::Eip8483PopSigned { signature: pop_sig, .. } = eng
         .handle_admin_v25(&sign_admin_raw(
+            dev_pk,
+            init_id,
             admin,
             &gvr,
             HOODI_CHAIN_ID,
@@ -183,6 +194,8 @@ fn provision_slot0(
         panic!("expected PoP")
     };
     eng.handle_admin_v25(&sign_admin_raw(
+        dev_pk,
+        init_id,
         admin,
         &gvr,
         HOODI_CHAIN_ID,
@@ -197,17 +210,24 @@ fn provision_slot0(
 pub fn build_real_hoodi_vectors() -> RealHoodiVectors {
     let gvr = parse_hex_fixed::<32>(HOODI_GVR_HEX, "hoodi_gvr").unwrap();
     let admin = SigningKey::from_bytes(&[0x41; 32]);
-    let (mut eng, dev_pk) = init_hoodi_engine([0x59; 32], &admin, gvr);
-    provision_slot0(&mut eng, &admin, gvr, Erc8517Role::Validator);
+    let (mut eng, dev_pk, init_id) = init_hoodi_engine([0x59; 32], &admin, gvr);
+    provision_slot0(&mut eng, &dev_pk, &init_id, &admin, gvr, Erc8517Role::Validator);
 
     let fk = ForkInfo {
         fork: Fork { previous_version: HOODI_GFV, current_version: HOODI_GFV, epoch: 0 },
         genesis_validators_root: gvr,
     };
+    let mk_hdr = |slot: u64, body_b: u8| BeaconBlockHeader {
+        slot,
+        proposer_index: 0,
+        parent_root: [0x11; 32],
+        state_root: [0x22; 32],
+        body_root: [body_b; 32],
+    };
     eng.handle_sign_v25(&SignV25Request {
         target: ValidatorTargetV25::Slot(0),
         leaf_index: Some(1),
-        duty: V25ConsensusDuty::BlockProposal { fork_info: fk, block_slot: 32, block_root: [0x20; 32] },
+        duty: V25ConsensusDuty::BlockProposal { fork_info: fk, header: mk_hdr(32, 0x20) },
         upper_path: None,
     })
     .unwrap();
@@ -237,6 +257,8 @@ pub fn build_real_hoodi_vectors() -> RealHoodiVectors {
     .unwrap();
     eng_earlier
         .handle_admin_v25(&sign_admin_raw(
+            &dev_pk,
+            &init_id,
             &admin,
             &gvr,
             HOODI_CHAIN_ID,
@@ -247,6 +269,8 @@ pub fn build_real_hoodi_vectors() -> RealHoodiVectors {
         .unwrap();
     let earlier_resp: Eip8559ExportResponseV25 = eng_earlier
         .handle_eip8559_export_v25(&sign_admin_raw(
+            &dev_pk,
+            &init_id,
             &admin,
             &gvr,
             HOODI_CHAIN_ID,
@@ -262,14 +286,14 @@ pub fn build_real_hoodi_vectors() -> RealHoodiVectors {
         .unwrap();
 
     // Deterministic replacement Board B device_attest_pk bound into frozen_handover_v6.json.
-    let (_, target_dev_pk) = init_hoodi_engine(HOODI_BOARD_B_RNG_SEED, &admin, gvr);
+    let (_, target_dev_pk, _) = init_hoodi_engine(HOODI_BOARD_B_RNG_SEED, &admin, gvr);
 
     // Advance monotonic clock past 1 epoch (384s) before signing slot 64 & att (1 -> 2), then freeze.
     eng.clock().advance_ms(400_000);
     eng.handle_sign_v25(&SignV25Request {
         target: ValidatorTargetV25::Slot(0),
         leaf_index: Some(3),
-        duty: V25ConsensusDuty::BlockProposal { fork_info: fk, block_slot: 64, block_root: [0x40; 32] },
+        duty: V25ConsensusDuty::BlockProposal { fork_info: fk, header: mk_hdr(64, 0x40) },
         upper_path: None,
     })
     .unwrap();
@@ -291,6 +315,8 @@ pub fn build_real_hoodi_vectors() -> RealHoodiVectors {
     .unwrap();
     let frozen_resp: Eip8559ExportResponseV25 = eng
         .handle_eip8559_export_v25(&sign_admin_raw(
+            &dev_pk,
+            &init_id,
             &admin,
             &gvr,
             HOODI_CHAIN_ID,
@@ -306,8 +332,8 @@ pub fn build_real_hoodi_vectors() -> RealHoodiVectors {
         .unwrap();
 
     // Builder stopped-slot vector: PoP leaf 0 + 2 VoluntaryExit leaves (1, 2), empty blocks/atts.
-    let (mut eng_b, _) = init_hoodi_engine([0x5A; 32], &admin, gvr);
-    provision_slot0(&mut eng_b, &admin, gvr, Erc8517Role::Builder);
+    let (mut eng_b, dev_pk_b, init_id_b) = init_hoodi_engine([0x5A; 32], &admin, gvr);
+    provision_slot0(&mut eng_b, &dev_pk_b, &init_id_b, &admin, gvr, Erc8517Role::Builder);
     for (leaf, epoch) in [(1u32, 1u64), (2u32, 2u64)] {
         if leaf > 1 {
             eng_b.clock().advance_ms(400_000);
@@ -326,6 +352,8 @@ pub fn build_real_hoodi_vectors() -> RealHoodiVectors {
     }
     eng_b
         .handle_admin_v25(&sign_admin_raw(
+            &dev_pk_b,
+            &init_id_b,
             &admin,
             &gvr,
             HOODI_CHAIN_ID,
@@ -336,6 +364,8 @@ pub fn build_real_hoodi_vectors() -> RealHoodiVectors {
         .unwrap();
     let builder_resp: Eip8559ExportResponseV25 = eng_b
         .handle_eip8559_export_v25(&sign_admin_raw(
+            &dev_pk_b,
+            &init_id_b,
             &admin,
             &gvr,
             HOODI_CHAIN_ID,

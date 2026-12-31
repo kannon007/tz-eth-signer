@@ -34,7 +34,7 @@ use tz_signer_http::api_types::encode_hex_0x;
 use tz_signer_http::transport::{InProcessTransport, TeeError, TeeTransport};
 use tz_signer_wire::pq_v25::{LeanXmssV25PublicKey, V25ConsensusDuty};
 use tz_signer_wire::pq_v25_ext::{SignV25Request, ValidatorTargetV25};
-use tz_signer_wire::{Fork, ForkInfo, TaError, CMD_ADMIN_V25, CMD_EIP8559_EXPORT_V25};
+use tz_signer_wire::{BeaconBlockHeader, Fork, ForkInfo, TaError, CMD_ADMIN_V25, CMD_EIP8559_EXPORT_V25};
 
 const GVR_BYTES: [u8; 32] = [0x4b; 32];
 const GVR_HEX: &str = "0x4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b";
@@ -119,8 +119,13 @@ fn block_sign_req(slot_id: u8, leaf: u32, block_slot: u64, root_byte: u8) -> Sig
                 fork: Fork { previous_version: [0; 4], current_version: [0; 4], epoch: 0 },
                 genesis_validators_root: GVR_BYTES,
             },
-            block_slot,
-            block_root: [root_byte; 32],
+            header: BeaconBlockHeader {
+                slot: block_slot,
+                proposer_index: 0,
+                parent_root: [0x11; 32],
+                state_root: [0x22; 32],
+                body_root: [root_byte; 32],
+            },
         },
         upper_path: None,
     }
@@ -305,14 +310,14 @@ fn p1_7_e2e_empty_board_default_v25_init_normal_handover_and_emergency_recovery(
     run_cli(
         &tr_a,
         &[
-            "v25-emergency-recover", "--slot-id", "0", "--skip-range", "0:0",
+            "v25-emergency-recover", "--slot-id", "0", "--skip-range", "0:2",
             "--min-epoch", "0", "--max-epoch", "100000", "--min-block-slot", "10",
             "--min-source-epoch", "0", "--min-target-epoch", "1",
             "--confirm-dead-board-no-tombstone", "--signer", &signer_a, "--tee",
         ],
     )
     .unwrap();
-    sign_and_verify_block(&tr_a, &val_pk, 0, 1, 32, 0x11);
+    sign_and_verify_block(&tr_a, &val_pk, 0, 3, 32, 0x11);
 
     // --- Flow 1 setup: Init brand-new empty Board B first so Board A binds freeze to dev_pk_b ---
     let (tr_b, signer_b, st_b) = init_default_board(tmp.path(), "admin_b.json", 6, [0xB2; 32]);
@@ -363,10 +368,10 @@ fn p1_7_e2e_empty_board_default_v25_init_normal_handover_and_emergency_recovery(
     assert_eq!(unlock_b["verified_tombstone"], true);
     assert_eq!(unlock_b["handover_state"], "UnlockedByTombstone");
     assert_eq!(
-        tr_b.inner.with_engine(|e| e.handle_sign_v25(&block_sign_req(0, 1, 33, 0x12))),
+        tr_b.inner.with_engine(|e| e.handle_sign_v25(&block_sign_req(0, 3, 33, 0x12))),
         Err(TaError::LeafReuseViolation)
     );
-    sign_and_verify_block(&tr_b, &val_pk, 0, 2, 33, 0x13);
+    sign_and_verify_block(&tr_b, &val_pk, 0, 4, 33, 0x13);
 
     // --- Flow 2: Brand-new empty Board C emergency recovery with DEFAULT v25-init params ---
     let (tr_c, signer_c, st_c) = init_default_board(tmp.path(), "admin_c.json", 6, [0xC3; 32]);
@@ -401,21 +406,21 @@ fn p1_7_e2e_empty_board_default_v25_init_normal_handover_and_emergency_recovery(
         &tr_c,
         &[
             "v25-emergency-recover", "--slot-id", "0", "--skip-range", "0:7",
-            "--min-epoch", "100", "--max-epoch", "100000", "--min-block-slot", "3199",
-            "--min-source-epoch", "98", "--min-target-epoch", "99",
+            "--min-epoch", "5", "--max-epoch", "100000", "--min-block-slot", "159",
+            "--min-source-epoch", "3", "--min-target-epoch", "4",
             "--confirm-dead-board-no-tombstone", "--signer", &signer_c, "--tee",
         ],
     )
     .unwrap();
     assert_eq!(rec_c["skipped_leaf_count"], 8);
-    assert_eq!(rec_c["new_lease"]["min_epoch"], 100);
+    assert_eq!(rec_c["new_lease"]["min_epoch"], 5);
     assert_eq!(rec_c["new_lease"]["max_epoch"], 100_000);
     let st_c_post = run_cli(&tr_c, &["v25-status", "--tee"]).unwrap();
     assert_eq!(st_c_post["slots"][0]["handover_state"], "UnlockedByEmergencySkip");
     assert_eq!(
-        tr_c.inner.with_engine(|e| e.handle_sign_v25(&block_sign_req(0, 7, 3200, 0x20))),
+        tr_c.inner.with_engine(|e| e.handle_sign_v25(&block_sign_req(0, 7, 160, 0x20))),
         Err(TaError::LeafReuseViolation)
     );
-    sign_and_verify_block(&tr_c, &val_pk, 0, 8, 3200, 0x21);
+    sign_and_verify_block(&tr_c, &val_pk, 0, 8, 160, 0x21);
     assert!(fs::metadata(&frozen_path).is_ok());
 }

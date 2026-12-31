@@ -24,6 +24,7 @@ pub const V5_OBJ_COLD_B: &[u8] = b"tz_signer_cold_v5_b";
 pub const V5_OBJ_MANIFEST_A: &[u8] = b"tz_signer_manifest_v5_a";
 pub const V5_OBJ_MANIFEST_B: &[u8] = b"tz_signer_manifest_v5_b";
 pub const V5_OBJ_ANCHOR: &[u8] = b"tz_signer_v5_anchor";
+pub const V5_OBJ_FREEZE_BUNDLE: &[u8] = b"tz_signer_v5_freeze_bundle";
 pub const V5_OBJ_CEREMONY_A: &[u8] = b"tz_signer_v5_ceremony_a";
 pub const V5_OBJ_CEREMONY_B: &[u8] = b"tz_signer_v5_ceremony_b";
 pub const V5_PCACHE_SLOT_COUNT: u8 = 48;
@@ -43,6 +44,7 @@ pub const V5_F4_PROBE_OBJECTS: &[&[u8]] = &[
     V5_OBJ_MANIFEST_A,
     V5_OBJ_MANIFEST_B,
     V5_OBJ_ANCHOR,
+    V5_OBJ_FREEZE_BUNDLE,
     b"tz_signer_anchor_v5",
     V5_OBJ_CEREMONY_A,
     V5_OBJ_CEREMONY_B,
@@ -129,8 +131,9 @@ pub trait SecureStorage {
         None
     }
 
-    /// Optional monotonic RPMB write-counter telemetry hook (`TaTelemetryV25`).
-    fn rpmb_write_counter(&self) -> Option<u64> {
+    /// Optional software lower-bound estimate of 256-byte RPMB payload frames written
+    /// (`ceil(payload_bytes / 256)` per commit; NOT the physical JEDEC hardware write counter).
+    fn estimated_rpmb_payload_frames(&self) -> Option<u64> {
         None
     }
 }

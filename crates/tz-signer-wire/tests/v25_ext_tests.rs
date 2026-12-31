@@ -3,18 +3,21 @@
 
 use tz_signer_wire::{
     decode_frame, encode_frame, AdminActionV25, AdminKeyV25, AdminPolicyV25, AdminResponseV25,
-    BootStateV25, CeremonyStatusV25, DisableValidatorV25, Eip8483PqDataV25,
+    BeaconBlockHeader, BootStateV25, CeremonyStatusV25, DisableValidatorV25, Eip8483PqDataV25,
+    Eip8559BoardFreezeRequestV25, Eip8559BoardFreezeResponseV25, Eip8559BoardFrozenSlotV25,
     Eip8559ExportRequestV25, Eip8559ExportResponseV25, Eip8559ImportRequestV25,
     Eip8559ImportResponseV25, Eip8559IntervalV25, EmergencySkipAheadRecoverV25, EpochLease,
-    Erc8517Role, Fork, ForkInfo, GenerateValidatorRequestV25, ImportValidatorV25, InitResponseV25,
-    InitStageV25, LeanXmssV25Message, LeanXmssV25PublicKey, LeanXmssV25Signature,
-    PromoteProductionCeremonyV25, ResetDpaLockoutV25, RotatePolicyV25, SignEip8483PopV25,
-    SignV25Request, SignV25Response, SlotHandoverStateV25, StatusResponseV25, StorageFaultV25,
-    TaError, TaTelemetryV25, V25ConsensusDuty, V5KeyImportSecret, V5Mode, ValidatorPubkeyInfoV25,
-    ValidatorSlotId, ValidatorSlotSummaryV25, ValidatorTargetV25, WireError,
-    CMD_EIP8559_EXPORT_V25, CMD_EIP8559_IMPORT_V25, CMD_SIGN_V25, EIP8483_BUILDER_PQ_DATA_LEN,
-    EIP8483_VALIDATOR_PQ_DATA_LEN, V25_MESSAGE_LEN, V25_PUBLIC_KEY_LEN, V25_SIGNATURE_LEN,
-    V25_UPPER_PATH_LEN, V5_ANCHOR_LEN, V5_MAX_CLOSED_INTERVALS, V5_MAX_VALIDATORS_WIRE,
+    Erc8517Role, ExportLevel10RootsRequestV25, ExportLevel10RootsResponseV25, Fork, ForkInfo,
+    GenerateValidatorRequestV25, ImportValidatorV25, InitResponseV25, InitStageV25,
+    LeanXmssV25Message, LeanXmssV25PublicKey, LeanXmssV25Signature, PromoteProductionCeremonyV25,
+    ResetDpaLockoutV25, RotatePolicyV25, SignEip8483PopV25, SignV25Request, SignV25Response,
+    SlotHandoverStateV25, StatusResponseV25, StorageFaultV25, TaError, TaTelemetryV25,
+    V25ConsensusDuty, V5KeyImportSecret, V5Mode, ValidatorPubkeyInfoV25, ValidatorSlotId,
+    ValidatorSlotSummaryV25, ValidatorTargetV25, WireError, CMD_EIP8559_EXPORT_V25,
+    CMD_EIP8559_IMPORT_V25, CMD_EXPORT_LEVEL10_ROOTS_V25, CMD_GET_FROZEN_BUNDLE_V25, CMD_SIGN_V25,
+    EIP8483_BUILDER_PQ_DATA_LEN, EIP8483_VALIDATOR_PQ_DATA_LEN, V25_MESSAGE_LEN,
+    V25_PUBLIC_KEY_LEN, V25_SIGNATURE_LEN, V25_UPPER_PATH_LEN, V5_ANCHOR_LEN,
+    V5_MAX_CLOSED_INTERVALS, V5_MAX_VALIDATORS_WIRE,
 };
 use zeroize::Zeroize;
 
@@ -27,6 +30,8 @@ fn status_response_v25_roundtrip_and_bounds() {
     assert_eq!(CMD_SIGN_V25, 0x0011);
     assert_eq!(CMD_EIP8559_EXPORT_V25, 0x0012);
     assert_eq!(CMD_EIP8559_IMPORT_V25, 0x0013);
+    assert_eq!(CMD_EXPORT_LEVEL10_ROOTS_V25, 0x0014);
+    assert_eq!(CMD_GET_FROZEN_BUNDLE_V25, 0x0015);
     assert!(BootStateV25::P5Sealed.is_operational());
     assert!(!BootStateV25::P4AnchorPending.is_operational());
     assert!(BootStateV25::F4.is_hard_stop());
@@ -67,7 +72,7 @@ fn status_response_v25_roundtrip_and_bounds() {
             resident_heap_bytes: 98_304,
             peak_heap_bytes: 131_072,
             peak_stack_bytes: 28_672,
-            last_batch_rpmb_write_delta: 17,
+            last_batch_est_rpmb_payload_frames: 17,
         }),
         device_attest_pk: Some([0x44; 32]),
         import_x25519_pk: Some([0x55; 32]),
@@ -203,7 +208,7 @@ fn eip8559_handover_and_sign_v25_and_all_admin_actions_roundtrip() {
         frozen: true, source_init_id: Some([0x11; 32]), source_anchor_gen: Some(9),
         source_manifest_hash: Some([0x33; 32]), source_device_pk: Some([0x22; 32]),
         handover_attestation_sig: Some([0x44; 64]), require_verified_tombstone: true,
-        target_nonce: Some([0x66; 32]),
+        target_nonce: Some([0x66; 32]), board_slot_digests: None,
     };
     assert_eq!(decode_frame::<Eip8559ImportRequestV25>(&encode_frame(&import_req).unwrap()).unwrap(), import_req);
     let nf_import_req = Eip8559ImportRequestV25 {
@@ -244,8 +249,13 @@ fn eip8559_handover_and_sign_v25_and_all_admin_actions_roundtrip() {
                 },
                 genesis_validators_root: [0xbb; 32],
             },
-            block_slot: 320,
-            block_root: [0xdd; 32],
+            header: BeaconBlockHeader {
+                slot: 320,
+                proposer_index: 7,
+                parent_root: [0x11; 32],
+                state_root: [0x22; 32],
+                body_root: [0xdd; 32],
+            },
         },
         upper_path: Some(vec![[0xee; 20]; V25_UPPER_PATH_LEN]),
     };
@@ -323,6 +333,9 @@ fn eip8559_handover_and_sign_v25_and_all_admin_actions_roundtrip() {
             min_source_epoch: Some(8),
             min_target_epoch: Some(9),
         }),
+        AdminActionV25::Eip8559FreezeBoard(Eip8559BoardFreezeRequestV25 {
+            target_device_pk: [0x55; 32], target_nonce: [0x66; 32],
+        }),
     ];
     for (idx, action) in actions.into_iter().enumerate() {
         let raw = postcard::to_allocvec(&action).unwrap();
@@ -338,22 +351,34 @@ fn eip8559_handover_and_sign_v25_and_all_admin_actions_roundtrip() {
         AdminResponseV25::ValidatorDisabled { slot_id: 0 },
         AdminResponseV25::DpaLockoutReset { slot_id: 0 },
         AdminResponseV25::Eip8483PopSigned {
-            slot_id: 0,
-            pop_leaf: 0,
-            pq_data: bld_pq,
-            pop_message: msg,
-            signature: sig,
+            slot_id: 0, pop_leaf: 0, pq_data: bld_pq, pop_message: msg, signature: sig,
         },
         AdminResponseV25::Eip8559Exported(export_resp),
         AdminResponseV25::Eip8559Imported(import_resp),
         AdminResponseV25::EmergencyRecovered {
-            slot_id: 4,
-            skipped_leaf_count: 100,
-            merged_interval_count: 1,
-            new_lease: EpochLease { min_epoch: 10, max_epoch: 500 },
-            manifest_gen: 19,
+            slot_id: 4, skipped_leaf_count: 100, merged_interval_count: 1,
+            new_lease: EpochLease { min_epoch: 10, max_epoch: 500 }, manifest_gen: 19,
         },
+        AdminResponseV25::Eip8559BoardFrozen(Eip8559BoardFreezeResponseV25 {
+            format_version: 6, attest_schema_version: 3, genesis_validators_root: [0xbb; 32],
+            source_init_id: [0x11; 32], source_device_pk: [0x22; 32], source_anchor_gen: 9,
+            source_manifest_hash: [0x33; 32], target_device_pk: [0x55; 32], target_nonce: [0x66; 32],
+            transfer_id: [0xaa; 32], revocation_receipt: [0xcc; V5_ANCHOR_LEN],
+            board_slots_hash: [0x77; 32], handover_attestation_sig: [0x44; 64],
+            slots: vec![Eip8559BoardFrozenSlotV25 {
+                slot_id: 3, xmss_pk: pk, role: Erc8517Role::Validator, mode: V5Mode::Fixed,
+                closed_intervals: vec![Eip8559IntervalV25 { first: 0, last: 10 }],
+                highest_block_slot: Some(10), highest_source_epoch: Some(1),
+                highest_target_epoch: Some(2), slot_digest: [0x88; 32],
+            }],
+        }),
     ];
+    let l10_req = ExportLevel10RootsRequestV25 { slot_id: 0, start_subtree: 0, count: 4 };
+    assert_eq!(decode_frame::<ExportLevel10RootsRequestV25>(&encode_frame(&l10_req).unwrap()).unwrap(), l10_req);
+    let l10_resp = ExportLevel10RootsResponseV25 {
+        slot_id: 0, public_param: [0x11; 20], start_subtree: 0, roots: vec![[0x22; 20]; 4],
+    };
+    assert_eq!(decode_frame::<ExportLevel10RootsResponseV25>(&encode_frame(&l10_resp).unwrap()).unwrap(), l10_resp);
     for (idx, response) in responses.into_iter().enumerate() {
         let raw = postcard::to_allocvec(&response).unwrap();
         assert_eq!(raw[0], idx as u8);

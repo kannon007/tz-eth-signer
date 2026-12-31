@@ -92,7 +92,11 @@ impl TeeTransport for CountingTransport {
 fn init_board(dir: &Path, name: &str, rng: [u8; 32]) -> (CountingTransport, AdminAuthArgs, Value) {
     let kpath = dir.join(name);
     let key = generate_v25_admin_keyfile(&kpath, true, 6, false).unwrap();
-    let auth = AdminAuthArgs { signers: vec![format!("0:file:{}", kpath.display())], nonce: None };
+    let auth = AdminAuthArgs {
+        signers: vec![format!("0:file:{}", kpath.display())],
+        nonce: None,
+        confirm_xmss_leaf_jump: None,
+    };
     let tr = CountingTransport::new(rng);
     execute(
         Command::V25Init(V25InitArgs {
@@ -161,14 +165,15 @@ fn p0_1_attest_schema_version_strict_v2_parser_and_cli_zero_smc_zero_leaf() {
     assert!(parse_eip8559_v6_json(&build_handover_doc(true, Some(json!(2)), src_pk, tgt_pk).to_string()).is_ok());
     assert!(parse_eip8559_v6_json(&build_handover_doc(false, Some(json!(2)), src_pk, tgt_pk).to_string()).is_ok());
 
-    // Strict rejections for legacy v1 (frozen & unfrozen), 0, 3, >255, "2", null, missing, -1, 2.0.
-    let bad_uints: &[(bool, u64)] = &[(true, 1), (false, 1), (true, 0), (true, 3), (true, 256)];
+    // Strict rejections for legacy v1 (frozen & unfrozen), 0, 4, >255, "2", null, missing, -1, 2.0
+    // (schema v3 without board_slots_hash is also rejected separately).
+    let bad_uints: &[(bool, u64)] = &[(true, 1), (false, 1), (true, 0), (true, 4), (true, 256)];
     for &(frozen, ver) in bad_uints {
         let doc = build_handover_doc(frozen, Some(json!(ver)), src_pk, tgt_pk);
         let err = parse_eip8559_v6_json(&doc.to_string()).unwrap_err();
         assert_eq!(
             err,
-            format!("tz_handover.attest_schema_version: unsupported {ver} (expected 2; legacy v1 schema rejected)")
+            format!("tz_handover.attest_schema_version: unsupported {ver} (expected 2 or 3; legacy v1 schema rejected)")
         );
     }
     for (label, bad_val) in [
@@ -181,7 +186,7 @@ fn p0_1_attest_schema_version_strict_v2_parser_and_cli_zero_smc_zero_leaf() {
         let doc = build_handover_doc(true, bad_val, src_pk, tgt_pk);
         let err = parse_eip8559_v6_json(&doc.to_string()).unwrap_err();
         assert!(
-            err.starts_with("tz_handover.attest_schema_version:") && err.contains("expected 2; legacy v1 schema rejected"),
+            err.starts_with("tz_handover.attest_schema_version:") && err.contains("expected 2 or 3; legacy v1 schema rejected"),
             "unexpected err for {label}: {err}"
         );
     }
@@ -218,9 +223,10 @@ fn p0_1_attest_schema_version_strict_v2_parser_and_cli_zero_smc_zero_leaf() {
     let out_a = tmp.path().join("frozen_v2.json");
     let exp_res = execute(
         Command::V25ExportEip8559(V25ExportEip8559Args {
-            slot_id: 0, freeze_for_handover: true, target_device_pk: Some(pk_b),
-            target_status_file: None, target_nonce: None, out: Some(out_a.clone()),
-            auth: auth_a, transport: dummy_targs(),
+            slot_id: Some(0), freeze_for_handover: true, all_active_slots: false, reexport_frozen: false,
+            target_device_pk: Some(pk_b), target_status_file: None, target_nonce: None,
+            out: Some(out_a.clone()), signers: auth_a.signers, nonce: auth_a.nonce,
+            confirm_xmss_leaf_jump: auth_a.confirm_xmss_leaf_jump, transport: dummy_targs(),
         }),
         Some(&tr_a),
     )
@@ -232,7 +238,7 @@ fn p0_1_attest_schema_version_strict_v2_parser_and_cli_zero_smc_zero_leaf() {
 
     let leaf_b_before = admin_last_leaf(&tr_b);
     tr_b.reset();
-    for (idx, bad_ver) in [Some(json!(1)), Some(json!(0)), Some(json!(3)), Some(json!("2")), Some(Value::Null), None]
+    for (idx, bad_ver) in [Some(json!(1)), Some(json!(0)), Some(json!(4)), Some(json!("2")), Some(Value::Null), None]
         .into_iter()
         .enumerate()
     {
@@ -246,7 +252,7 @@ fn p0_1_attest_schema_version_strict_v2_parser_and_cli_zero_smc_zero_leaf() {
         fs::write(&fpath, serde_json::to_string_pretty(&mutated).unwrap()).unwrap();
         let err = execute(
             Command::V25ImportEip8559(V25ImportEip8559Args {
-                file: fpath, slot_id: Some(0), transfer_id: None,
+                file: fpath, slot_id: Some(0), all_slots: false, transfer_id: None,
                 expected_source_device_pk: Some(pk_a.clone()), allow_unfrozen_merge: false,
                 require_tombstone: true, confirm_signer_stopped: false,
                 auth: auth_b.clone(), transport: dummy_targs(),
@@ -254,7 +260,7 @@ fn p0_1_attest_schema_version_strict_v2_parser_and_cli_zero_smc_zero_leaf() {
             Some(&tr_b),
         )
         .unwrap_err();
-        assert!(err.contains("expected 2; legacy v1 schema rejected"), "unexpected: {err}");
+        assert!(err.contains("expected 2 or 3; legacy v1 schema rejected"), "unexpected: {err}");
         assert_eq!(tr_b.counts(), (0, 0, 0, 0), "bad schema {idx} must execute 0 SMC");
     }
     assert_eq!(admin_last_leaf(&tr_b), leaf_b_before);
@@ -367,14 +373,16 @@ fn p0_2_target_status_file_guard_positive_negative_and_zero_smc_zero_leaf() {
 
     let leaf_a_before = admin_last_leaf(&tr_a);
     let out_a = tmp.path().join("frozen_a1.json");
+    let mk_exp = |freeze, tpk, tsf, tnonce, out, auth: &AdminAuthArgs| V25ExportEip8559Args {
+        slot_id: Some(0), freeze_for_handover: freeze, all_active_slots: false, reexport_frozen: false,
+        target_device_pk: tpk, target_status_file: tsf, target_nonce: tnonce, out: Some(out),
+        signers: auth.signers.clone(), nonce: auth.nonce,
+        confirm_xmss_leaf_jump: auth.confirm_xmss_leaf_jump, transport: dummy_targs(),
+    };
     for (freeze, tpk, tsf, tnonce, needle) in local_neg_cases {
         tr_a.reset();
         let err = execute(
-            Command::V25ExportEip8559(V25ExportEip8559Args {
-                slot_id: 0, freeze_for_handover: freeze, target_device_pk: tpk,
-                target_status_file: tsf, target_nonce: tnonce, out: Some(out_a.clone()),
-                auth: auth_a.clone(), transport: dummy_targs(),
-            }),
+            Command::V25ExportEip8559(mk_exp(freeze, tpk, tsf, tnonce, out_a.clone(), &auth_a)),
             Some(&tr_a),
         )
         .unwrap_err();
@@ -386,11 +394,7 @@ fn p0_2_target_status_file_guard_positive_negative_and_zero_smc_zero_leaf() {
     // Self-binding rejection: MUST execute exactly 1 read-only CMD_STATUS_V25, 0 export SMC, 0 leaves.
     tr_a.reset();
     let self_err = execute(
-        Command::V25ExportEip8559(V25ExportEip8559Args {
-            slot_id: 0, freeze_for_handover: true, target_device_pk: None,
-            target_status_file: Some(p_self), target_nonce: None, out: Some(out_a.clone()),
-            auth: auth_a.clone(), transport: dummy_targs(),
-        }),
+        Command::V25ExportEip8559(mk_exp(true, None, Some(p_self), None, out_a.clone(), &auth_a)),
         Some(&tr_a),
     )
     .unwrap_err();
@@ -400,11 +404,7 @@ fn p0_2_target_status_file_guard_positive_negative_and_zero_smc_zero_leaf() {
 
     // Positive 1: --target-status-file ONLY (0644 on Unix).
     let res1 = execute(
-        Command::V25ExportEip8559(V25ExportEip8559Args {
-            slot_id: 0, freeze_for_handover: true, target_device_pk: None,
-            target_status_file: Some(valid_b_status.clone()), target_nonce: None,
-            out: Some(out_a), auth: auth_a, transport: dummy_targs(),
-        }),
+        Command::V25ExportEip8559(mk_exp(true, None, Some(valid_b_status.clone()), None, out_a, &auth_a)),
         Some(&tr_a),
     )
     .unwrap();
@@ -414,11 +414,9 @@ fn p0_2_target_status_file_guard_positive_negative_and_zero_smc_zero_leaf() {
 
     // Positive 2: BOTH --target-status-file AND matching --target-device-pk on Board A2.
     let res2 = execute(
-        Command::V25ExportEip8559(V25ExportEip8559Args {
-            slot_id: 0, freeze_for_handover: true, target_device_pk: Some(pk_b.clone()),
-            target_status_file: Some(valid_b_status), target_nonce: None,
-            out: Some(tmp.path().join("frozen_a2.json")), auth: auth_a2, transport: dummy_targs(),
-        }),
+        Command::V25ExportEip8559(mk_exp(
+            true, Some(pk_b.clone()), Some(valid_b_status), None, tmp.path().join("frozen_a2.json"), &auth_a2,
+        )),
         Some(&tr_a2),
     )
     .unwrap();

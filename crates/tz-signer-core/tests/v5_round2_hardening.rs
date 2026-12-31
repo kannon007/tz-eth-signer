@@ -92,7 +92,9 @@ impl SecureStorage for AnchorFaultStorage {
         }
         self.inner.write_raw_object(id, data).map(|r| r.map_err(|_| ()))
     }
-    fn rpmb_write_counter(&self) -> Option<u64> { self.inner.rpmb_write_counter() }
+    fn estimated_rpmb_payload_frames(&self) -> Option<u64> {
+        self.inner.estimated_rpmb_payload_frames()
+    }
 }
 
 fn exit_req(slot_id: u8, leaf_index: Option<u32>, epoch: u64) -> SignV25Request {
@@ -122,12 +124,13 @@ fn plain_import(
         source_revocation_receipt: None, transfer_id, frozen: false,
         source_init_id: None, source_anchor_gen: None, source_manifest_hash: None,
         source_device_pk: None, handover_attestation_sig: None, require_verified_tombstone: false,
-        target_nonce: None,
+        target_nonce: None, board_slot_digests: None,
     }
 }
 
 fn assert_all_ops_refused_f3<S: SecureStorage>(
     eng: &mut SignerEngine<S, DeterministicTestRng, TestMonotonicClock>,
+    ctx: BoardCtx,
     admin: &SigningKey,
     nonce: u64,
     expected_fault: StorageFaultV25,
@@ -151,7 +154,7 @@ fn assert_all_ops_refused_f3<S: SecureStorage>(
         Err(TaError::StorageError)
     );
     let f = make_v5_admin_frame(
-        admin, nonce + 1, &AdminActionV25::ResetDpaLockout(ResetDpaLockoutV25 { slot_id: 0 }),
+        ctx, admin, nonce + 1, &AdminActionV25::ResetDpaLockout(ResetDpaLockoutV25 { slot_id: 0 }),
     );
     assert_eq!(eng.handle_admin_v25(&f), Err(TaError::StorageError));
 }
@@ -167,6 +170,7 @@ fn p1_1_anchor_write_and_readback_failures_poison_f3_immediately() {
         (AnchorFaultMode::FailWrite, StorageFaultV25::PostSealCorruptOrRollback, false),
     ] {
         let mut base = init_v5_engine_with(MemoryStorage::new(), &admin, CHAIN_ID, V5Mode::Orbit, lease);
+        let ctx = board_ctx(&base);
         let mut nonce = 0u64;
         gen_pop_register_pruned(
             &mut base, &admin, &mut nonce, 0, 4, V5Mode::Orbit, Erc8517Role::Validator, Some(0), Some(0),
@@ -179,14 +183,14 @@ fn p1_1_anchor_write_and_readback_failures_poison_f3_immediately() {
         ).unwrap();
         let target_pk = SigningKey::from_bytes(&[0xD2; 32]).verifying_key().to_bytes();
         let freeze_f = make_v5_admin_frame(
-            &admin, nonce + 1,
+            ctx, &admin, nonce + 1,
             &AdminActionV25::Eip8559Export(Eip8559ExportRequestV25 {
                 slot_id: 0, freeze_for_handover: true,
                 target_device_pk: Some(target_pk), target_nonce: Some([0xD1; 32]),
             }),
         );
         assert_eq!(eng.handle_eip8559_export_v25(&freeze_f), Err(TaError::StorageError));
-        assert_all_ops_refused_f3(&mut eng, &admin, nonce + 1, expected_fault);
+        assert_all_ops_refused_f3(&mut eng, ctx, &admin, nonce + 1, expected_fault);
 
         let reopened = SignerEngine::open(
             eng.storage().inner.clone(), DeterministicTestRng::new([0xA3; 32]), TestMonotonicClock::new(0),
@@ -205,6 +209,7 @@ fn p1_2_multi_active_slot_freeze_rejected_until_others_disabled() {
     let admin = SigningKey::from_bytes(&[0xB1; 32]);
     let lease = EpochLease { min_epoch: 0, max_epoch: 500 };
     let mut eng = init_v5_engine_with(MemoryStorage::new(), &admin, CHAIN_ID, V5Mode::Orbit, lease);
+    let ctx = board_ctx(&eng);
     let mut nonce = 0u64;
     for slot in [0u8, 1u8] {
         gen_pop_register_pruned(
@@ -215,7 +220,7 @@ fn p1_2_multi_active_slot_freeze_rejected_until_others_disabled() {
     let target_pk = SigningKey::from_bytes(&[0x79; 32]).verifying_key().to_bytes();
     let w0 = eng.storage().raw_write_counter;
     let bad = make_v5_admin_frame(
-        &admin, nonce + 1,
+        ctx, &admin, nonce + 1,
         &AdminActionV25::Eip8559Export(Eip8559ExportRequestV25 {
             slot_id: 0, freeze_for_handover: true,
             target_device_pk: Some(target_pk), target_nonce: Some([0x77; 32]),
@@ -227,11 +232,11 @@ fn p1_2_multi_active_slot_freeze_rejected_until_others_disabled() {
 
     nonce += 1;
     eng.handle_admin_v25(&make_v5_admin_frame(
-        &admin, nonce, &AdminActionV25::DisableValidator(DisableValidatorV25 { slot_id: 1 }),
+        ctx, &admin, nonce, &AdminActionV25::DisableValidator(DisableValidatorV25 { slot_id: 1 }),
     )).unwrap();
     nonce += 1;
     let ok = eng.handle_eip8559_export_v25(&make_v5_admin_frame(
-        &admin, nonce,
+        ctx, &admin, nonce,
         &AdminActionV25::Eip8559Export(Eip8559ExportRequestV25 {
             slot_id: 0, freeze_for_handover: true,
             target_device_pk: Some(target_pk), target_nonce: Some([0x78; 32]),
@@ -248,6 +253,7 @@ fn p1_3_mode_fixed_cursor_advances_past_imported_closed_and_att_exhaustion() {
 
     // 1. [0, 0] -> Exit leaf 1 (leaf 0 -> LeafReuseViolation); then [0, 5] -> Exit leaf 6!
     let mut eng = init_v5_engine_with(MemoryStorage::new(), &admin, CHAIN_ID, V5Mode::Fixed, lease);
+    let ctx1 = board_ctx(&eng);
     let mut nonce = 0u64;
     let pk = gen_pop_register_pruned(
         &mut eng, &admin, &mut nonce, 0, 16, V5Mode::Fixed, Erc8517Role::Validator, Some(0), Some(15),
@@ -255,7 +261,7 @@ fn p1_3_mode_fixed_cursor_advances_past_imported_closed_and_att_exhaustion() {
 
     nonce += 1;
     eng.handle_eip8559_import_v25(&make_v5_admin_frame(
-        &admin, nonce,
+        ctx1, &admin, nonce,
         &AdminActionV25::Eip8559Import(plain_import(
             0, pk.clone(), vec![Eip8559IntervalV25 { first: 0, last: 0 }], None, None, None, [0x01; 32],
         )),
@@ -265,7 +271,7 @@ fn p1_3_mode_fixed_cursor_advances_past_imported_closed_and_att_exhaustion() {
 
     nonce += 1;
     eng.handle_eip8559_import_v25(&make_v5_admin_frame(
-        &admin, nonce,
+        ctx1, &admin, nonce,
         &AdminActionV25::Eip8559Import(plain_import(
             0, pk, vec![Eip8559IntervalV25 { first: 0, last: 5 }], None, None, None, [0x02; 32],
         )),
@@ -275,13 +281,14 @@ fn p1_3_mode_fixed_cursor_advances_past_imported_closed_and_att_exhaustion() {
 
     // 2. Sparse [0, 0], [2, 3] -> consecutive Exits sign leaf 1, then skip [2, 3] -> leaf 4!
     let mut eng2 = init_v5_engine_with(MemoryStorage::new(), &admin, CHAIN_ID, V5Mode::Fixed, lease);
+    let ctx2 = board_ctx(&eng2);
     let mut n2 = 0u64;
     let pk2 = gen_pop_register_pruned(
         &mut eng2, &admin, &mut n2, 0, 16, V5Mode::Fixed, Erc8517Role::Validator, Some(0), Some(15),
     ).xmss_pk.unwrap();
     n2 += 1;
     eng2.handle_eip8559_import_v25(&make_v5_admin_frame(
-        &admin, n2,
+        ctx2, &admin, n2,
         &AdminActionV25::Eip8559Import(plain_import(
             0, pk2.clone(),
             vec![Eip8559IntervalV25 { first: 0, last: 0 }, Eip8559IntervalV25 { first: 2, last: 3 }],
@@ -296,7 +303,7 @@ fn p1_3_mode_fixed_cursor_advances_past_imported_closed_and_att_exhaustion() {
     // 3. Exhausted [0, 32767] (0..ATT) -> general == ATT survives cold reboot; next Exit -> LeafReuseViolation!
     n2 += 1;
     eng2.handle_eip8559_import_v25(&make_v5_admin_frame(
-        &admin, n2,
+        ctx2, &admin, n2,
         &AdminActionV25::Eip8559Import(plain_import(
             0, pk2, vec![Eip8559IntervalV25 { first: 0, last: (ATT - 1) as u32 }], None, None, None, [0x04; 32],
         )),
@@ -313,6 +320,7 @@ fn p1_4_emergency_recover_monotonic_lease_and_per_slot_burst_reset() {
     let admin = SigningKey::from_bytes(&[0xD1; 32]);
     let init_lease = EpochLease { min_epoch: 10, max_epoch: 500 };
     let mut eng = init_v5_engine_with(MemoryStorage::new(), &admin, CHAIN_ID, V5Mode::Orbit, init_lease);
+    let ctx = board_ctx(&eng);
     let mut nonce = 0u64;
     gen_pop_register_pruned(
         &mut eng, &admin, &mut nonce, 0, 6, V5Mode::Orbit, Erc8517Role::Validator, Some(0), Some(0),
@@ -337,11 +345,11 @@ fn p1_4_emergency_recover_monotonic_lease_and_per_slot_burst_reset() {
     ] {
         let req = EmergencySkipAheadRecoverV25 {
             slot_id: 1, recovery_id: [0x11; 32],
-            skip_closed_intervals: vec![Eip8559IntervalV25 { first: 0, last: 3 }],
+            skip_closed_intervals: vec![Eip8559IntervalV25 { first: 0, last: 12 }],
             new_lease: bad_lease, min_block_slot: Some(320), min_source_epoch: Some(8), min_target_epoch: Some(9),
         };
         assert_eq!(
-            eng.handle_admin_v25(&make_v5_admin_frame(&admin, nonce + 1, &AdminActionV25::EmergencySkipAheadRecover(req))),
+            eng.handle_admin_v25(&make_v5_admin_frame(ctx, &admin, nonce + 1, &AdminActionV25::EmergencySkipAheadRecover(req))),
             Err(TaError::PolicyViolation)
         );
         assert_eq!(eng.v5_store().vault.as_ref().unwrap().epoch_lease, init_lease);
@@ -350,12 +358,12 @@ fn p1_4_emergency_recover_monotonic_lease_and_per_slot_burst_reset() {
     nonce += 1;
     let ok_req = EmergencySkipAheadRecoverV25 {
         slot_id: 1, recovery_id: [0x12; 32],
-        skip_closed_intervals: vec![Eip8559IntervalV25 { first: 0, last: 3 }],
+        skip_closed_intervals: vec![Eip8559IntervalV25 { first: 0, last: 12 }],
         new_lease: EpochLease { min_epoch: 12, max_epoch: 500 },
         min_block_slot: Some(383), min_source_epoch: Some(10), min_target_epoch: Some(11),
     };
     assert!(matches!(
-        eng.handle_admin_v25(&make_v5_admin_frame(&admin, nonce, &AdminActionV25::EmergencySkipAheadRecover(ok_req))).unwrap(),
+        eng.handle_admin_v25(&make_v5_admin_frame(ctx, &admin, nonce, &AdminActionV25::EmergencySkipAheadRecover(ok_req))).unwrap(),
         AdminResponseV25::EmergencyRecovered { slot_id: 1, .. }
     ));
 
@@ -374,6 +382,7 @@ fn p1_6_builder_duty_isolation_and_empty_watermarks_on_import_and_recover() {
     let admin = SigningKey::from_bytes(&[0xE1; 32]);
     let lease = EpochLease { min_epoch: 0, max_epoch: 500 };
     let mut eng = init_v5_engine_with(MemoryStorage::new(), &admin, CHAIN_ID, V5Mode::Orbit, lease);
+    let ctx = board_ctx(&eng);
     let mut nonce = 0u64;
     let pk = gen_pop_register_pruned(
         &mut eng, &admin, &mut nonce, 0, 4, V5Mode::Orbit, Erc8517Role::Builder, Some(0), Some(0),
@@ -393,7 +402,7 @@ fn p1_6_builder_duty_isolation_and_empty_watermarks_on_import_and_recover() {
     let w0 = eng.storage().raw_write_counter;
     for (blk, src, tgt) in [(Some(10), None, None), (None, Some(0), Some(1))] {
         let f = make_v5_admin_frame(
-            &admin, nonce + 1,
+            ctx, &admin, nonce + 1,
             &AdminActionV25::Eip8559Import(plain_import(
                 0, pk.clone(), vec![Eip8559IntervalV25 { first: 0, last: 1 }], blk, src, tgt, [0x55; 32],
             )),
@@ -415,7 +424,7 @@ fn p1_6_builder_duty_isolation_and_empty_watermarks_on_import_and_recover() {
         min_block_slot: Some(31), min_source_epoch: None, min_target_epoch: None,
     };
     assert_eq!(
-        eng.handle_admin_v25(&make_v5_admin_frame(&admin, nonce + 1, &AdminActionV25::EmergencySkipAheadRecover(bad_rec))),
+        eng.handle_admin_v25(&make_v5_admin_frame(ctx, &admin, nonce + 1, &AdminActionV25::EmergencySkipAheadRecover(bad_rec))),
         Err(TaError::PolicyViolation)
     );
     assert_eq!(eng.storage().raw_write_counter, w1);

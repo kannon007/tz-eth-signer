@@ -44,6 +44,25 @@ pub fn check_epoch_lease(lease: &EpochLease, epoch: u64) -> Result<(), TaError> 
     if epoch < lease.min_epoch || epoch > lease.max_epoch { Err(TaError::LeaseViolation) } else { Ok(()) }
 }
 
+/// Source-floor fencing for FFG attestations: requires both `source_epoch >= lease.min_epoch`
+/// and `lease.min_epoch <= target_epoch <= lease.max_epoch` (prevents surround-vote anchoring
+/// below a freshly rotated lease floor).
+#[inline]
+pub fn check_attestation_epoch_lease(
+    lease: &EpochLease,
+    source_epoch: u64,
+    target_epoch: u64,
+) -> Result<(), TaError> {
+    if source_epoch < lease.min_epoch
+        || target_epoch < lease.min_epoch
+        || target_epoch > lease.max_epoch
+    {
+        Err(TaError::LeaseViolation)
+    } else {
+        Ok(())
+    }
+}
+
 fn check_fee_and_gas(policy: &PolicyConfig, addr: &Bytes20, gas: u64) -> Result<(), TaError> {
     if !policy.allow_any_fee_recipient
         && !policy.fee_recipient_allowlist.iter().any(|a| bool::from(a.ct_eq(addr)))

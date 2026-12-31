@@ -9,6 +9,9 @@ use serde::{Deserialize, Serialize};
 use tz_signer_core::offline_v5::handover::{
     Closed, EIP8559_VERSION, HANDOVER_ATTEST_SCHEMA_VERSION,
 };
+use tz_signer_core::offline_v5::handover_board::{
+    compute_board_slots_hash, HANDOVER_ATTEST_SCHEMA_VERSION_V3,
+};
 use tz_signer_http::api_types::encode_hex_0x;
 use tz_signer_wire::pq_v25::{Erc8517Role, V25_PUBLIC_KEY_LEN, V5_ANCHOR_LEN};
 use tz_signer_wire::pq_v25_ext::{Eip8559ExportResponseV25, Eip8559IntervalV25};
@@ -70,6 +73,10 @@ pub struct TzHandoverExtensionJson {
     pub revocation_receipt: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handover_attestation_sig: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board_slots_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot_digest: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -90,6 +97,7 @@ pub struct Eip8559DocumentV6 {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedTzHandover {
+    pub attest_schema_version: u8,
     pub slot_id: u8,
     pub mode: String,
     pub frozen: bool,
@@ -102,6 +110,8 @@ pub struct ParsedTzHandover {
     pub transfer_id: Option<[u8; 32]>,
     pub revocation_receipt: Option<[u8; V5_ANCHOR_LEN]>,
     pub handover_attestation_sig: Option<[u8; 64]>,
+    pub board_slots_hash: Option<[u8; 32]>,
+    pub slot_digest: Option<[u8; 32]>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,6 +139,7 @@ pub struct ResolvedEip8559Target {
     pub highest_source_epoch: Option<u64>,
     pub highest_target_epoch: Option<u64>,
     pub tz_handover: Option<ParsedTzHandover>,
+    pub board_slot_digests: Option<Vec<[u8; 32]>>,
 }
 
 /// Converts a TA `Eip8559ExportResponseV25` into a canonical EIP-8559 Draft v6 JSON document.
@@ -179,6 +190,8 @@ pub fn build_eip8559_v6_document(resp: &Eip8559ExportResponseV25) -> Eip8559Docu
             .frozen
             .then(|| resp.handover_attestation_sig.map(|s| encode_hex_0x(&s)))
             .flatten(),
+        board_slots_hash: None,
+        slot_digest: None,
     };
     Eip8559DocumentV6 {
         metadata: Eip8559MetadataV6 {
@@ -212,6 +225,8 @@ pub fn build_eip8559_v6_document_for_role(
     }
     Ok(doc)
 }
+
+pub use crate::commands_v25_freeze::build_eip8559_v6_board_document;
 
 /// Persists serialized EIP-8559 v6 JSON via `write_fn`. If the TA is already frozen
 /// (`frozen == true`) and writing to disk fails, writes and flushes the complete JSON
@@ -360,6 +375,43 @@ pub fn resolve_eip8559_target(
     } else {
         None
     };
+    let board_slot_digests = if let Some(ref h) = tz_handover {
+        if h.attest_schema_version == HANDOVER_ATTEST_SCHEMA_VERSION_V3 {
+            let expected_hash = h.board_slots_hash.ok_or_else(|| {
+                "schema v3 tz_handover missing required board_slots_hash".to_string()
+            })?;
+            let mut digests = Vec::with_capacity(doc.entries.len());
+            for (idx, e) in doc.entries.iter().enumerate() {
+                let eh = e.tz_handover.as_ref().ok_or_else(|| {
+                    format!("schema v3 data[{idx}] missing tz_handover metadata")
+                })?;
+                if eh.attest_schema_version != HANDOVER_ATTEST_SCHEMA_VERSION_V3
+                    || !eh.frozen
+                    || eh.board_slots_hash != Some(expected_hash)
+                    || eh.transfer_id != h.transfer_id
+                    || eh.revocation_receipt != h.revocation_receipt
+                    || eh.handover_attestation_sig != h.handover_attestation_sig
+                {
+                    return Err(format!(
+                        "schema v3 data[{idx}] board-level tz_handover mismatch across slots"
+                    ));
+                }
+                digests.push(eh.slot_digest.ok_or_else(|| {
+                    format!("schema v3 data[{idx}] missing slot_digest")
+                })?);
+            }
+            let calc = compute_board_slots_hash(&digests)
+                .map_err(|e| format!("invalid schema v3 board_slot_digests: {e:?}"))?;
+            if calc != expected_hash {
+                return Err("schema v3 board_slots_hash does not match slot_digest list".into());
+            }
+            Some(digests)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     Ok(ResolvedEip8559Target {
         slot_id,
         genesis_validators_root: doc.genesis_validators_root,
@@ -369,5 +421,6 @@ pub fn resolve_eip8559_target(
         highest_source_epoch,
         highest_target_epoch,
         tz_handover,
+        board_slot_digests,
     })
 }

@@ -122,6 +122,7 @@ pub fn assert_board_a_export_target_negatives(
     st: &mut V5AcceptState,
     quorum: &[usize],
     device_attest_pk_a: [u8; 32],
+    init_id_a: [u8; 32],
     device_attest_pk_b: [u8; 32],
 ) {
     let pre = tee.status_v25().expect("Board A status before export negatives");
@@ -138,6 +139,8 @@ pub fn assert_board_a_export_target_negatives(
     ];
     for (target_device_pk, target_nonce) in neg_cases {
         let env = make_hybrid_admin_env_v25(
+            &device_attest_pk_a,
+            &init_id_a,
             &mut st.admins,
             quorum,
             st.v25_nonce + 1,
@@ -164,8 +167,11 @@ pub fn assert_board_a_export_target_negatives(
 
 /// Runs all 7 Board B Slot 0 negative import tests (unfrozen, bad_sig, bad_rcpt, plus 4
 /// target_nonce / transfer_id checks) and asserts `manifest_gen` unchanged & `HandoverLocked`.
+#[allow(clippy::too_many_arguments)]
 pub fn assert_board_b_import_negatives(
     tee: &mut TeeClient,
+    dev_pk_b: &[u8; 32],
+    init_id_b: &[u8; 32],
     admins: &mut [HybridAdmin],
     quorum: &[usize],
     nonce: u64,
@@ -209,6 +215,8 @@ pub fn assert_board_b_import_negatives(
         (tampered_tid, TaError::PolicyViolation),
     ] {
         let env = make_hybrid_admin_env_v25(
+            dev_pk_b,
+            init_id_b,
             admins,
             quorum,
             nonce + 1,
@@ -329,6 +337,7 @@ pub fn run_v5_board_c_replay(state_path: &str) {
     );
 
     let st_c = tee.status_v25().expect("Board C P5Sealed CMD_STATUS_V25");
+    let init_id_c = st_c.init_id.expect("Board C init_id");
     let device_attest_pk_c = st_c.device_attest_pk.expect("Board C device_attest_pk");
     let import_x25519_pk_c = st_c.import_x25519_pk.expect("Board C import_x25519_pk");
     assert_ne!(device_attest_pk_c, [0u8; 32]);
@@ -339,15 +348,8 @@ pub fn run_v5_board_c_replay(state_path: &str) {
 
     let nonce = 1u64;
     let imp0 = make_import_validator_env(
-        &mut admins,
-        &quorum,
-        nonce,
-        &import_x25519_pk_c,
-        &BOARD_C_PQ_PSK,
-        0,
-        Some(bundle.device_attest_pk_a),
-        bundle.xmss_seed,
-        [0x3D; 32],
+        &device_attest_pk_c, &init_id_c, &mut admins, &quorum, nonce, &import_x25519_pk_c,
+        &BOARD_C_PQ_PSK, 0, Some(bundle.device_attest_pk_a), bundle.xmss_seed, [0x3D; 32],
         &mut sig_ledger,
     );
     let AdminResponseV25::ValidatorGenerated(info0) =
@@ -363,7 +365,7 @@ pub fn run_v5_board_c_replay(state_path: &str) {
     // Shot (a): untouched Board A->B frozen bundle -> PolicyViolation.
     let shot_a = export_to_import_req(&bundle.frozen_export, 0, true);
     let env_a = make_hybrid_admin_env_v25(
-        &mut admins, &quorum, nonce + 1, &AdminActionV25::Eip8559Import(shot_a.clone()), &mut sig_ledger,
+        &device_attest_pk_c, &init_id_c, &mut admins, &quorum, nonce + 1, &AdminActionV25::Eip8559Import(shot_a.clone()), &mut sig_ledger,
     );
     assert_eq!(tee.eip8559_import_v25(&env_a), Err(TaError::PolicyViolation));
 
@@ -373,7 +375,7 @@ pub fn run_v5_board_c_replay(state_path: &str) {
     let mut shot_b = shot_a;
     shot_b.transfer_id = forged_tid_c;
     let env_b = make_hybrid_admin_env_v25(
-        &mut admins, &quorum, nonce + 1, &AdminActionV25::Eip8559Import(shot_b.clone()), &mut sig_ledger,
+        &device_attest_pk_c, &init_id_c, &mut admins, &quorum, nonce + 1, &AdminActionV25::Eip8559Import(shot_b.clone()), &mut sig_ledger,
     );
     assert_eq!(tee.eip8559_import_v25(&env_b), Err(TaError::PolicyViolation));
 
@@ -395,7 +397,7 @@ pub fn run_v5_board_c_replay(state_path: &str) {
     let mut shot_c = shot_b;
     shot_c.source_revocation_receipt = Some(forged_receipt_c);
     let env_c = make_hybrid_admin_env_v25(
-        &mut admins, &quorum, nonce + 1, &AdminActionV25::Eip8559Import(shot_c), &mut sig_ledger,
+        &device_attest_pk_c, &init_id_c, &mut admins, &quorum, nonce + 1, &AdminActionV25::Eip8559Import(shot_c), &mut sig_ledger,
     );
     assert_eq!(tee.eip8559_import_v25(&env_c), Err(TaError::InvalidSignature));
 

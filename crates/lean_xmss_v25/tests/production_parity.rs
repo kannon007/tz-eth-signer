@@ -358,3 +358,38 @@ fn verify_upper_path_lower_and_sign_with_auth_path_match_known_answer() {
     assert!(sign_from_seed_with_auth_path(&seed, &bad_pk, &auth_path, &message, KNOWN_LEAF_INDEX).is_none());
     assert!(sign_from_seed_with_auth_path(&seed, &pk, &auth_path, &message, sibling).is_none());
 }
+
+#[test]
+fn level10_root_capture_matches_production_level10_root_and_spec() {
+    let seed = [0x6Bu8; SECRET_KEY_LEN];
+    let pp = production_public_param(&seed);
+    assert!(production_level10_root(&seed, 1u32 << 22).is_none());
+    for (chunk, sub_start) in [(0u32, 0u16), (4095u32, 4092u16)] {
+        let base_sub = (chunk << 12) + u32::from(sub_start);
+        let subtree_idx = base_sub >> 2;
+        let mut frontier = [[0u8; N]; 12];
+        let mut captured = None;
+        for k in 0..4u16 {
+            let sub_root = production_subchunk_root(&seed, base_sub + u32::from(k)).unwrap();
+            let (full, cap) = push_frontier_node_capture_level(
+                &pp,
+                &mut frontier,
+                8,
+                chunk << 12,
+                sub_start + k,
+                sub_root,
+                2,
+            );
+            assert_eq!(full.is_some(), sub_start + k == 4095);
+            if k < 3 {
+                assert!(cap.is_none());
+            } else {
+                captured = cap;
+            }
+        }
+        let direct = production_level10_root(&seed, subtree_idx).unwrap();
+        let expected = by_the_rule_node(&pp, &seed, 10, subtree_idx);
+        assert_eq!(captured.unwrap(), direct);
+        assert_eq!(direct, expected);
+    }
+}

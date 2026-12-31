@@ -1,4 +1,4 @@
-//! Experimental V5 (`0x0009..=0x0013`) pre-commit `p1_out` capacity validation and Secure World
+//! Experimental V5 (`0x0009..=0x0015`) pre-commit `p1_out` capacity validation and Secure World
 //! UART1 public event attestation.
 //!
 //! Zero `unsafe`; NEVER logs private keys, seeds, or secrets.
@@ -8,17 +8,19 @@ use optee_utee::trace_println;
 #[cfg(feature = "v25-dev-unlocked")]
 use tz_signer_wire::pq_v25_ext::{Eip8559ExportResponseV25, Eip8559ImportResponseV25};
 #[cfg(feature = "v25-dev-unlocked")]
+use tz_signer_wire::pq_v25_handover::Eip8559BoardFreezeResponseV25;
+#[cfg(feature = "v25-dev-unlocked")]
 use tz_signer_wire::{
     decode_frame, AdminCommandEnvelopeV25, AdminResponseV25, FinalizeBatchResponseV25,
     FinalizeTreeResponseV25, InitResponseV25, SignBatchRequestV25, TaResult, CMD_ADMIN_V25,
-    CMD_EIP8559_EXPORT_V25, CMD_FINALIZE_BATCH_V25, CMD_FINALIZE_TREE_V25,
-    CMD_GENERATE_VALIDATOR_V25, CMD_GET_PUBKEYS_V25, CMD_SIGN_BATCH_V25, CMD_SIGN_V25,
-    CMD_STATUS_V25, MAX_WIRE_MESSAGE_SIZE,
+    CMD_EIP8559_EXPORT_V25, CMD_EIP8559_IMPORT_V25, CMD_EXPORT_LEVEL10_ROOTS_V25,
+    CMD_FINALIZE_BATCH_V25, CMD_FINALIZE_TREE_V25, CMD_GENERATE_VALIDATOR_V25,
+    CMD_GET_PUBKEYS_V25, CMD_SIGN_BATCH_V25, CMD_SIGN_V25, CMD_STATUS_V25, MAX_WIRE_MESSAGE_SIZE,
 };
-use tz_signer_wire::{CMD_EIP8559_IMPORT_V25, CMD_INIT_V25};
+use tz_signer_wire::{CMD_GET_FROZEN_BUNDLE_V25, CMD_INIT_V25};
 
 const fn is_v25_cmd(cmd_id: u32) -> bool {
-    matches!(cmd_id, CMD_INIT_V25..=CMD_EIP8559_IMPORT_V25)
+    matches!(cmd_id, CMD_INIT_V25..=CMD_GET_FROZEN_BUNDLE_V25)
 }
 
 #[cfg(feature = "v25-dev-unlocked")]
@@ -46,7 +48,7 @@ fn hex32(bytes: &[u8; 32]) -> [u8; 64] {
     out
 }
 
-/// Returns `Some(required_bytes)` for all 11 `CMD_*_V25` commands (`0x0009..=0x0013`) so
+/// Returns `Some(required_bytes)` for all 13 `CMD_*_V25` commands (`0x0009..=0x0015`) so
 /// undersized `p1_out` buffers are rejected BEFORE any mutating command touches RPMB state or
 /// burns one-time XMSS leaves.
 ///
@@ -80,14 +82,22 @@ pub fn min_output_capacity_v25(
                     Some(7) => 1536,
                     // 1: GenerateValidator | 2: PromoteProductionCeremony | 9: ImportValidator
                     Some(1 | 2 | 9) => 512,
+                    // 11: Eip8559FreezeBoard (whole-board multi-slot v3 frozen bundle)
+                    Some(11) => 512usize
+                        .saturating_add(slot_count.saturating_mul(512))
+                        .clamp(1536, MAX_WIRE_MESSAGE_SIZE),
                     // 10: EmergencySkipAheadRecover & other compact responses (0, 3, 4, 5, 8)
                     Some(_) => 256,
                     None => 64,
                 },
                 Err(_) => 64,
             },
-            CMD_GENERATE_VALIDATOR_V25 | CMD_FINALIZE_TREE_V25 | CMD_FINALIZE_BATCH_V25 => 512,
+            CMD_GENERATE_VALIDATOR_V25 | CMD_FINALIZE_TREE_V25 | CMD_EXPORT_LEVEL10_ROOTS_V25 => 512,
+            CMD_FINALIZE_BATCH_V25 => 1024,
             CMD_EIP8559_EXPORT_V25 => 1536,
+            CMD_GET_FROZEN_BUNDLE_V25 => 512usize
+                .saturating_add(slot_count.saturating_mul(512))
+                .clamp(1536, MAX_WIRE_MESSAGE_SIZE),
             CMD_SIGN_V25 => 2560,
             CMD_STATUS_V25 => 640usize
                 .saturating_add(slot_count.saturating_mul(128))
@@ -160,7 +170,7 @@ pub fn log_public_attestation_v25(
                     }
                 }
             }
-            CMD_ADMIN_V25 | CMD_GENERATE_VALIDATOR_V25 if output_framed.len() <= 4096 => {
+            CMD_ADMIN_V25 | CMD_GENERATE_VALIDATOR_V25 if output_framed.len() <= 32768 => {
                 if let Ok(TaResult::Ok(resp)) =
                     decode_frame::<TaResult<AdminResponseV25>>(output_framed)
                 {
@@ -246,7 +256,27 @@ pub fn log_public_attestation_v25(
                                 manifest_gen
                             );
                         }
+                        AdminResponseV25::Eip8559BoardFrozen(r) => {
+                            trace_println!(
+                                "[tz-signer-ta] AdminV25 Eip8559BoardFrozen OK schema={} slots={} anchor_gen={}",
+                                r.attest_schema_version,
+                                r.slots.len(),
+                                r.source_anchor_gen
+                            );
+                        }
                     }
+                }
+            }
+            CMD_GET_FROZEN_BUNDLE_V25 if output_framed.len() <= 32768 => {
+                if let Ok(TaResult::Ok(r)) =
+                    decode_frame::<TaResult<Eip8559BoardFreezeResponseV25>>(output_framed)
+                {
+                    trace_println!(
+                        "[tz-signer-ta] CMD_GET_FROZEN_BUNDLE_V25 OK schema={} slots={} anchor_gen={}",
+                        r.attest_schema_version,
+                        r.slots.len(),
+                        r.source_anchor_gen
+                    );
                 }
             }
             CMD_EIP8559_EXPORT_V25 if output_framed.len() <= 2048 => {
@@ -291,7 +321,7 @@ pub fn log_public_attestation_v25(
                                 finalized
                             );
                         }
-                        FinalizeTreeResponseV25::TopFinalized { xmss_pk } => {
+                        FinalizeTreeResponseV25::TopFinalized { xmss_pk, .. } => {
                             if let Some(buf) = hex40(xmss_pk.as_bytes()) {
                                 if let Ok(hex) = core::str::from_utf8(&buf) {
                                     trace_println!(
@@ -305,7 +335,7 @@ pub fn log_public_attestation_v25(
                     }
                 }
             }
-            CMD_FINALIZE_BATCH_V25 if output_framed.len() <= 512 => {
+            CMD_FINALIZE_BATCH_V25 if output_framed.len() <= 1024 => {
                 if let Ok(TaResult::Ok(resp)) =
                     decode_frame::<TaResult<FinalizeBatchResponseV25>>(output_framed)
                 {

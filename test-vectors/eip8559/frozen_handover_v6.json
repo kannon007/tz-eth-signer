@@ -31,12 +31,12 @@
         "source_init_id": "0xf597715c94f799fe3d9bb3e5b09b6c50d5b7a7a058acd24c968f96476975d3be",
         "source_device_pk": "0xfeefe9c682fd9275243c5095b0d1bba4e43512cd605c782f664cd6837205ed07",
         "source_anchor_gen": "9",
-        "source_manifest_hash": "0xb0b165b4b8c54a57e4cfbbef0270e7e3670a0ee6c8574375a89109e81e2ca928",
+        "source_manifest_hash": "0xfead428ff11a3b5e667a50ecc6a3aa3c958c5dfc66ff5c0f7f34b50b6e54c9be",
         "target_device_pk": "0xb84db2b6b08b1d7e74ddc7551dc26f4e2084feb02d9d7c8a95c932d9977f19db",
         "target_nonce": "0x8585858585858585858585858585858585858585858585858585858585858585",
         "transfer_id": "0xf76d7e134eb0ae97621a166b89870692532ac66c93a1ceff86fa23036bc557c1",
-        "revocation_receipt": "0x545a414e0000000000000000bb236988cca8ac5d83d8a03cb63bb5db421f7c8900393e2ec084d63fcdad734801000000",
-        "handover_attestation_sig": "0x195c22b127c4a0f187b851350a5333f47cbfae295d34e8883e0151e893c331b695e83cfcf8dd636438fa1210747efef4718fb173f6c07b1180db6795e31a7c01"
+        "revocation_receipt": "0x545a414e0000000000000000f5361844548a01c973b231feec18cda7512a5afa838cbdb384d5ce6e016dc7bf01000000",
+        "handover_attestation_sig": "0xcfc837545cb8ef6d204fb7a666e00ad451bc50ace2e3daa17a079df9b28755e260e6ea345e7fe5d4f1c1cecddecf141e593dceafca9aab41114cb18f8cc62709"
       }
     }
   ]

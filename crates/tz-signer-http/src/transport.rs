@@ -14,9 +14,10 @@ use tz_signer_wire::{
 };
 #[cfg(feature = "experimental-suites")]
 use tz_signer_wire::{
-    CMD_ADMIN_V25, CMD_EIP8559_EXPORT_V25, CMD_EIP8559_IMPORT_V25, CMD_FINALIZE_BATCH_V25,
-    CMD_FINALIZE_TREE_V25, CMD_GENERATE_VALIDATOR_V25, CMD_GET_PUBKEYS_V25, CMD_INIT_V25,
-    CMD_SIGN_BATCH_V25, CMD_SIGN_V25, CMD_STATUS_V25,
+    CMD_ADMIN_V25, CMD_EIP8559_EXPORT_V25, CMD_EIP8559_IMPORT_V25, CMD_EXPORT_LEVEL10_ROOTS_V25,
+    CMD_FINALIZE_BATCH_V25, CMD_FINALIZE_TREE_V25, CMD_GENERATE_VALIDATOR_V25,
+    CMD_GET_FROZEN_BUNDLE_V25, CMD_GET_PUBKEYS_V25, CMD_INIT_V25, CMD_SIGN_BATCH_V25,
+    CMD_SIGN_V25, CMD_STATUS_V25,
 };
 use zeroize::Zeroizing;
 
@@ -44,7 +45,10 @@ pub const fn is_read_only_cmd(cmd_id: u32) -> bool {
     match cmd_id {
         CMD_GET_STATUS | CMD_GET_PUBKEYS | CMD_EXPORT_PUBLIC_LEAVES | CMD_DERIVE_R0 => true,
         #[cfg(feature = "experimental-suites")]
-        CMD_STATUS_V25 | CMD_GET_PUBKEYS_V25 => true,
+        CMD_STATUS_V25
+        | CMD_GET_PUBKEYS_V25
+        | CMD_EXPORT_LEVEL10_ROOTS_V25
+        | CMD_GET_FROZEN_BUNDLE_V25 => true,
         _ => false,
     }
 }
@@ -84,6 +88,10 @@ pub const fn output_capacity_for_cmd(cmd_id: u32) -> usize {
         CMD_EIP8559_EXPORT_V25 => 16 * 1024,
         #[cfg(feature = "experimental-suites")]
         CMD_EIP8559_IMPORT_V25 => 8 * 1024,
+        #[cfg(feature = "experimental-suites")]
+        CMD_EXPORT_LEVEL10_ROOTS_V25 => 4 * 1024,
+        #[cfg(feature = "experimental-suites")]
+        CMD_GET_FROZEN_BUNDLE_V25 => 64 * 1024,
         _ => 64 * 1024,
     }
 }

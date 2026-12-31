@@ -343,7 +343,7 @@ jobs:
         run: bash ./optee/scripts/verify_v5_p0_qemu.sh --dry-run --isolated-rpmb /tmp/tz-v5-ci-dryrun/rpmb_state.bin --allow-reset-isolated
 
   linux-formal-tlc:
-    name: Linux Formal TLA+ / TLC Verification (2 Positive + 4 Planted Faults)
+    name: Linux Formal TLA+ / TLC Verification (2 Positive + 6 Planted Faults)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

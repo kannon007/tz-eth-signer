@@ -5,7 +5,7 @@
 
 use ed25519_dalek::{Signer as _, SigningKey};
 use tz_signer_core::crypto::admin_auth_v25::{
-    compute_admin_signing_digest_v5, compute_init_id_v5_for_request,
+    compute_admin_signing_digest_v6, compute_init_id_v5_for_request,
 };
 use tz_signer_wire::admin_auth_v25::{
     AdminActionV25, AdminCommandEnvelopeV25, AdminKeyV25, AdminPolicyV25, AdminSignatureV25,
@@ -65,9 +65,17 @@ pub fn make_v5_init_request(admin: &SigningKey) -> ([u8; 32], InitRequestV25) {
     (init_id, req)
 }
 
-pub fn sign_v5_admin(sk: &SigningKey, nonce: u64, action: &AdminActionV25) -> Vec<u8> {
+pub fn sign_v5_admin(
+    dev_pk: &[u8; 32],
+    init_id: &[u8; 32],
+    sk: &SigningKey,
+    nonce: u64,
+    action: &AdminActionV25,
+) -> Vec<u8> {
     let raw_action = postcard::to_allocvec(action).unwrap();
-    let digest = compute_admin_signing_digest_v5(
+    let digest = compute_admin_signing_digest_v6(
+        dev_pk,
+        init_id,
         &GVR,
         CHAIN_ID,
         NetworkClass::Mainnet,

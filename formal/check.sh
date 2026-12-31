@@ -138,5 +138,9 @@ run_negative "Fault3_SkipTargetOrV1Downgrade" "V5Handover.tla" \
   "faults/Fault3_SkipTargetOrV1Downgrade.cfg" "NoCrossBoardLeafReuse"
 run_negative "Fault4_UnlockLockedWithoutTombstone" "V5Handover.tla" \
   "faults/Fault4_UnlockLockedWithoutTombstone.cfg" "NoSigningWhileHandoverLocked"
+run_negative "Fault5_CrossBoardAdminReplay" "V5Handover.tla" \
+  "faults/Fault5_CrossBoardAdminReplay.cfg" "SingleTargetAdminEmergencyUnlock"
+run_negative "Fault6_ReexportBeforeRevoke" "V5SingleBoard.tla" \
+  "faults/Fault6_ReexportBeforeRevoke.cfg" "NoReexportBeforeRevoke"
 
-echo "[formal] ALL 6 TLC CHECKS PASSED (2 positive + 4 planted-fault negative)."
+echo "[formal] ALL 8 TLC CHECKS PASSED (2 positive + 6 planted-fault negative)."

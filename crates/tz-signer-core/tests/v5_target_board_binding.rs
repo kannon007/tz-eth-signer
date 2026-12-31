@@ -37,7 +37,7 @@ fn boot_board(
     rng_seed: [u8; 32],
     admin: &SigningKey,
     lease: EpochLease,
-) -> (SignerEngine<MemoryStorage, DeterministicTestRng, TestMonotonicClock>, [u8; 32]) {
+) -> (SignerEngine<MemoryStorage, DeterministicTestRng, TestMonotonicClock>, BoardCtx) {
     let mut eng = SignerEngine::open(
         MemoryStorage::new(),
         DeterministicTestRng::new(rng_seed),
@@ -48,8 +48,8 @@ fn boot_board(
         admin, None, CHAIN_ID, V5Mode::Orbit, lease, InitStageV25::FullBootstrap, None,
     ))
     .unwrap();
-    let pk = eng.handle_status_v25().unwrap().device_attest_pk.unwrap();
-    (eng, pk)
+    let ctx = board_ctx(&eng);
+    (eng, ctx)
 }
 
 fn exp_req(
@@ -66,7 +66,8 @@ fn export_target_board_binding_negative_checks_zero_rpmb_writes() {
     let admin = SigningKey::from_bytes(&[0x51; 32]);
     let lease = EpochLease { min_epoch: 0, max_epoch: 500 };
     let mut eng_a = init_v5_engine_with(MemoryStorage::new(), &admin, CHAIN_ID, V5Mode::Orbit, lease);
-    let pk_a = eng_a.handle_status_v25().unwrap().device_attest_pk.unwrap();
+    let ctx_a = board_ctx(&eng_a);
+    let pk_a = ctx_a.0;
     let pk_b = SigningKey::from_bytes(&[0x52; 32]).verifying_key().to_bytes();
     assert_ne!(pk_a, pk_b);
 
@@ -109,7 +110,7 @@ fn export_target_board_binding_negative_checks_zero_rpmb_writes() {
 
     let writes_active = eng_a.storage().raw_write_counter;
     for req in active_neg_cases {
-        let f = make_v5_admin_frame(&admin, nonce + 1, &AdminActionV25::Eip8559Export(req));
+        let f = make_v5_admin_frame(ctx_a, &admin, nonce + 1, &AdminActionV25::Eip8559Export(req));
         assert_eq!(eng_a.handle_eip8559_export_v25(&f), Err(TaError::PolicyViolation));
     }
     assert_eq!(eng_a.storage().raw_write_counter, writes_active);
@@ -120,7 +121,7 @@ fn export_target_board_binding_negative_checks_zero_rpmb_writes() {
     nonce += 1;
     eng_a
         .handle_admin_v25(&make_v5_admin_frame(
-            &admin, nonce, &AdminActionV25::DisableValidator(DisableValidatorV25 { slot_id: 0 }),
+            ctx_a, &admin, nonce, &AdminActionV25::DisableValidator(DisableValidatorV25 { slot_id: 0 }),
         ))
         .unwrap();
 
@@ -130,7 +131,7 @@ fn export_target_board_binding_negative_checks_zero_rpmb_writes() {
         exp_req(0, false, None, Some(valid_nonce)),
         exp_req(0, false, Some(pk_b), Some(valid_nonce)),
     ] {
-        let f = make_v5_admin_frame(&admin, nonce + 1, &AdminActionV25::Eip8559Export(req));
+        let f = make_v5_admin_frame(ctx_a, &admin, nonce + 1, &AdminActionV25::Eip8559Export(req));
         assert_eq!(eng_a.handle_eip8559_export_v25(&f), Err(TaError::PolicyViolation));
     }
     assert_eq!(eng_a.storage().raw_write_counter, writes_disabled);
@@ -143,9 +144,10 @@ fn board_c_cross_board_replay_attack_and_board_b_import_negatives_and_cold_reboo
     let lease = EpochLease { min_epoch: 0, max_epoch: 500 };
 
     // Boot 3 independent boards with distinct RNG seeds -> distinct hardware DeviceAttestKeys.
-    let (mut eng_a, pk_a) = boot_board([0x11; 32], &admin, lease);
-    let (mut eng_b, pk_b) = boot_board([0x22; 32], &admin, lease);
-    let (mut eng_c, pk_c) = boot_board([0x33; 32], &admin, lease);
+    let (mut eng_a, ctx_a) = boot_board([0x11; 32], &admin, lease);
+    let (mut eng_b, ctx_b) = boot_board([0x22; 32], &admin, lease);
+    let (mut eng_c, ctx_c) = boot_board([0x33; 32], &admin, lease);
+    let (pk_a, pk_b, pk_c) = (ctx_a.0, ctx_b.0, ctx_c.0);
     assert_ne!(pk_a, pk_b);
     assert_ne!(pk_a, pk_c);
     assert_ne!(pk_b, pk_c);
@@ -198,7 +200,7 @@ fn board_c_cross_board_replay_attack_and_board_b_import_negatives_and_cold_reboo
     nonce_a += 1;
     let frozen_a = eng_a
         .handle_eip8559_export_v25(&make_v5_admin_frame(
-            &admin, nonce_a, &AdminActionV25::Eip8559Export(exp_req(0, true, Some(pk_b), Some(target_nonce))),
+            ctx_a, &admin, nonce_a, &AdminActionV25::Eip8559Export(exp_req(0, true, Some(pk_b), Some(target_nonce))),
         ))
         .unwrap();
     assert!(frozen_a.frozen);
@@ -214,7 +216,7 @@ fn board_c_cross_board_replay_attack_and_board_b_import_negatives_and_cold_reboo
     let shot_a = export_to_import_req(&frozen_a, 5, true);
     assert_eq!(
         eng_c.handle_eip8559_import_v25(&make_v5_admin_frame(
-            &admin, nonce_c + 1, &AdminActionV25::Eip8559Import(shot_a.clone()),
+            ctx_c, &admin, nonce_c + 1, &AdminActionV25::Eip8559Import(shot_a.clone()),
         )),
         Err(TaError::PolicyViolation)
     );
@@ -225,7 +227,7 @@ fn board_c_cross_board_replay_attack_and_board_b_import_negatives_and_cold_reboo
     shot_b.transfer_id = forged_tid_c;
     assert_eq!(
         eng_c.handle_eip8559_import_v25(&make_v5_admin_frame(
-            &admin, nonce_c + 1, &AdminActionV25::Eip8559Import(shot_b.clone()),
+            ctx_c, &admin, nonce_c + 1, &AdminActionV25::Eip8559Import(shot_b.clone()),
         )),
         Err(TaError::PolicyViolation)
     );
@@ -245,7 +247,7 @@ fn board_c_cross_board_replay_attack_and_board_b_import_negatives_and_cold_reboo
     shot_c.source_revocation_receipt = Some(forged_receipt_c);
     assert_eq!(
         eng_c.handle_eip8559_import_v25(&make_v5_admin_frame(
-            &admin, nonce_c + 1, &AdminActionV25::Eip8559Import(shot_c),
+            ctx_c, &admin, nonce_c + 1, &AdminActionV25::Eip8559Import(shot_c),
         )),
         Err(TaError::InvalidSignature)
     );
@@ -281,10 +283,11 @@ fn board_c_cross_board_replay_attack_and_board_b_import_negatives_and_cold_reboo
         source_init_id: None, source_anchor_gen: None, source_manifest_hash: None,
         source_device_pk: None, handover_attestation_sig: None,
         require_verified_tombstone: false, target_nonce: Some(target_nonce),
+        board_slot_digests: None,
     };
 
     for bad_req in [missing_nonce, zero_nonce, tampered_nonce, tampered_tid, non_frozen_with_nonce.clone()] {
-        let f = make_v5_admin_frame(&admin, nonce_b + 1, &AdminActionV25::Eip8559Import(bad_req));
+        let f = make_v5_admin_frame(ctx_b, &admin, nonce_b + 1, &AdminActionV25::Eip8559Import(bad_req));
         assert_eq!(eng_b.handle_eip8559_import_v25(&f), Err(TaError::PolicyViolation));
     }
     assert_eq!(eng_b.storage().raw_write_counter, writes_b_before);
@@ -294,7 +297,7 @@ fn board_c_cross_board_replay_attack_and_board_b_import_negatives_and_cold_reboo
     nonce_b += 1;
     let imp_ok = eng_b
         .handle_eip8559_import_v25(&make_v5_admin_frame(
-            &admin, nonce_b, &AdminActionV25::Eip8559Import(valid_b),
+            ctx_b, &admin, nonce_b, &AdminActionV25::Eip8559Import(valid_b),
         ))
         .unwrap();
     assert!(imp_ok.unlocked_handover_lock && imp_ok.verified_tombstone);
@@ -304,7 +307,7 @@ fn board_c_cross_board_replay_attack_and_board_b_import_negatives_and_cold_reboo
     let writes_after_unlock = eng_b.storage().raw_write_counter;
     assert_eq!(
         eng_b.handle_eip8559_import_v25(&make_v5_admin_frame(
-            &admin, nonce_b + 1, &AdminActionV25::Eip8559Import(non_frozen_with_nonce),
+            ctx_b, &admin, nonce_b + 1, &AdminActionV25::Eip8559Import(non_frozen_with_nonce),
         )),
         Err(TaError::PolicyViolation)
     );
@@ -363,8 +366,9 @@ fn board_c_cross_board_replay_attack_and_board_b_import_negatives_and_cold_reboo
 fn v1_v2_handover_attestation_bidirectional_incompatibility() {
     let admin = SigningKey::from_bytes(&[0x71; 32]);
     let lease = EpochLease { min_epoch: 0, max_epoch: 500 };
-    let (mut eng_a, pk_a) = boot_board([0x41; 32], &admin, lease);
-    let (mut eng_b, pk_b) = boot_board([0x42; 32], &admin, lease);
+    let (mut eng_a, ctx_a) = boot_board([0x41; 32], &admin, lease);
+    let (mut eng_b, ctx_b) = boot_board([0x42; 32], &admin, lease);
+    let (pk_a, pk_b) = (ctx_a.0, ctx_b.0);
 
     let mut nonce_a = 0u64;
     let info_a = gen_pop_register_pruned(
@@ -386,7 +390,7 @@ fn v1_v2_handover_attestation_bidirectional_incompatibility() {
     nonce_a += 1;
     let frozen_a = eng_a
         .handle_eip8559_export_v25(&make_v5_admin_frame(
-            &admin, nonce_a, &AdminActionV25::Eip8559Export(exp_req(0, true, Some(pk_b), Some(target_nonce))),
+            ctx_a, &admin, nonce_a, &AdminActionV25::Eip8559Export(exp_req(0, true, Some(pk_b), Some(target_nonce))),
         ))
         .unwrap();
 
@@ -423,7 +427,7 @@ fn v1_v2_handover_attestation_bidirectional_incompatibility() {
     let writes_b = eng_b.storage().raw_write_counter;
     assert_eq!(
         eng_b.handle_eip8559_import_v25(&make_v5_admin_frame(
-            &admin, 2, &AdminActionV25::Eip8559Import(v1_req),
+            ctx_b, &admin, 2, &AdminActionV25::Eip8559Import(v1_req),
         )),
         Err(TaError::InvalidSignature)
     );

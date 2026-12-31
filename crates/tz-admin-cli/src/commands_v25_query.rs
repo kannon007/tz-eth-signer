@@ -220,7 +220,7 @@ pub(crate) fn run_v25_status(tr: &dyn TeeTransport) -> Result<Value, String> {
             "resident_heap_bytes": t.resident_heap_bytes,
             "peak_heap_bytes": t.peak_heap_bytes,
             "peak_stack_bytes": t.peak_stack_bytes,
-            "last_batch_rpmb_write_delta": t.last_batch_rpmb_write_delta,
+            "last_batch_est_rpmb_payload_frames": t.last_batch_est_rpmb_payload_frames,
         })
     });
     Ok(json!({

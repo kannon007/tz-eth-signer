@@ -82,7 +82,7 @@ fn make_init_args(
         expected_init_id,
         pq_psk_file: None,
         pq_psk_stdin: false,
-        auth: AdminAuthArgs { signers, nonce: None },
+        auth: AdminAuthArgs { signers, nonce: None, confirm_xmss_leaf_jump: None },
         transport: dummy_targs(),
     }
 }
@@ -103,7 +103,7 @@ fn v25_cli_full_12_subcommand_closed_loop_with_live_nonce() {
         format!("0:file:{}", k0_path.display()),
         format!("1:file:{}", k1_path.display()),
     ];
-    let auth = AdminAuthArgs { signers: signers.clone(), nonce: None };
+    let auth = AdminAuthArgs { signers: signers.clone(), nonce: None, confirm_xmss_leaf_jump: None };
     let tr = new_v5_transport(0x33);
 
     // 0. Fresh disk starts in B0.
@@ -305,13 +305,17 @@ fn v25_cli_full_12_subcommand_closed_loop_with_live_nonce() {
     let h1_path = tmp.path().join("handover_s1.json");
     let exp1 = execute(
         Command::V25ExportEip8559(V25ExportEip8559Args {
-            slot_id: 1,
+            slot_id: Some(1),
             freeze_for_handover: false,
+            all_active_slots: false,
+            reexport_frozen: false,
             target_device_pk: None,
             target_status_file: None,
             target_nonce: None,
             out: Some(h1_path.clone()),
-            auth: auth.clone(),
+            signers: auth.signers.clone(),
+            nonce: auth.nonce,
+            confirm_xmss_leaf_jump: auth.confirm_xmss_leaf_jump,
             transport: dummy_targs(),
         }),
         Some(&tr),
@@ -334,6 +338,7 @@ fn v25_cli_full_12_subcommand_closed_loop_with_live_nonce() {
         Command::V25ImportEip8559(V25ImportEip8559Args {
             file: h1_path,
             slot_id: None,
+            all_slots: false,
             transfer_id: None,
             expected_source_device_pk: None,
             allow_unfrozen_merge: true,
@@ -355,13 +360,17 @@ fn v25_cli_full_12_subcommand_closed_loop_with_live_nonce() {
     let target_pk_hex = encode_hex_0x(&SigningKey::from_bytes(&[0x9A; 32]).verifying_key().to_bytes());
     let exp_frozen = execute(
         Command::V25ExportEip8559(V25ExportEip8559Args {
-            slot_id: 0,
+            slot_id: Some(0),
             freeze_for_handover: true,
+            all_active_slots: false,
+            reexport_frozen: false,
             target_device_pk: Some(target_pk_hex.clone()),
             target_status_file: None,
             target_nonce: None,
             out: Some(frozen_path.clone()),
-            auth,
+            signers: auth.signers,
+            nonce: auth.nonce,
+            confirm_xmss_leaf_jump: auth.confirm_xmss_leaf_jump,
             transport: dummy_targs(),
         }),
         Some(&tr),

@@ -11,7 +11,7 @@ mod v25;
 mod v25_ceremony;
 
 use ed25519_dalek::{Signer as _, SigningKey};
-use tz_signer_core::crypto::admin_auth_v25::compute_admin_signing_digest_v5;
+use tz_signer_core::crypto::admin_auth_v25::compute_admin_signing_digest_v6;
 use tz_signer_core::ledger::storage::test_harness::{
     DeterministicTestRng, MemoryStorage, TestMonotonicClock,
 };
@@ -60,11 +60,14 @@ fn security_fix_2_pop_bad_upper_path_consumes_admin_nonce_and_xmss_leaf_atomical
         None,
     );
     eng.handle_init_v25(&init_req).unwrap();
+    let ctx = board_ctx(&eng);
     assert_eq!(eng.handle_status_v25().unwrap().admin_xmss_last_leaves, vec![Some(0)]);
 
     let sign_hybrid = |nonce: u64, admin_leaf: u32, action: &AdminActionV25| -> Vec<u8> {
         let raw = postcard::to_allocvec(action).unwrap();
-        let dig = compute_admin_signing_digest_v5(&GVR, CHAIN_ID, NetworkClass::Mainnet, nonce, &raw);
+        let dig = compute_admin_signing_digest_v6(
+            &ctx.0, &ctx.1, &GVR, CHAIN_ID, NetworkClass::Mainnet, nonce, &raw,
+        );
         let mut msg40 = [0u8; 40];
         msg40[..32].copy_from_slice(&dig);
         msg40[32..].copy_from_slice(&nonce.to_be_bytes());
@@ -181,12 +184,14 @@ fn eip8483_validator_80b_builder_40b_arbitrary_pop_leaf_burn_before_sign_and_ant
     let admin = SigningKey::from_bytes(&[0x66; 32]);
     let lease = EpochLease { min_epoch: 0, max_epoch: 500 };
     let mut eng = init_v5_engine_with(MemoryStorage::new(), &admin, CHAIN_ID, V5Mode::Orbit, lease);
+    let ctx = board_ctx(&eng);
     let mut nonce = 0u64;
 
     // 1. Validator slot 0 (80 B pq_data) with arbitrary unused pop_leaf = Some(5).
     nonce += 1;
     let AdminResponseV25::ValidatorGenerated(v_info) = eng
         .handle_admin_v25(&make_v5_admin_frame(
+            ctx,
             &admin,
             nonce,
             &AdminActionV25::GenerateValidator(GenerateValidatorRequestV25 {
@@ -207,6 +212,7 @@ fn eip8483_validator_80b_builder_40b_arbitrary_pop_leaf_burn_before_sign_and_ant
     let wrong_len_pq = Eip8483PqDataV25::try_from_slice(Erc8517Role::Builder, v_pk.as_bytes()).unwrap();
     assert_eq!(
         eng.handle_admin_v25(&make_v5_admin_frame(
+            ctx,
             &admin,
             nonce + 1,
             &AdminActionV25::SignEip8483Pop(SignEip8483PopV25 {
@@ -242,6 +248,7 @@ fn eip8483_validator_80b_builder_40b_arbitrary_pop_leaf_burn_before_sign_and_ant
     };
     assert_eq!(
         eng.handle_admin_v25(&make_v5_admin_frame(
+            ctx,
             &admin,
             nonce + 1,
             &AdminActionV25::SignEip8483Pop(pop_v_req.clone()),
@@ -269,6 +276,7 @@ fn eip8483_validator_80b_builder_40b_arbitrary_pop_leaf_burn_before_sign_and_ant
         ..
     } = eng
         .handle_admin_v25(&make_v5_admin_frame(
+            ctx,
             &admin,
             nonce,
             &AdminActionV25::SignEip8483Pop(pop_v_req),
@@ -288,6 +296,7 @@ fn eip8483_validator_80b_builder_40b_arbitrary_pop_leaf_burn_before_sign_and_ant
 
     nonce += 1;
     eng.handle_admin_v25(&make_v5_admin_frame(
+        ctx,
         &admin,
         nonce,
         &AdminActionV25::RegisterValidator {

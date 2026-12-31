@@ -10,7 +10,7 @@ use tz_v5::policy::Duty;
 
 use crate::crypto::{bls, bls::BlsSecretKey};
 use crate::fork::pq_consensus::{
-    bls_payload_lease_slot, check_epoch_lease, check_payload_policy,
+    bls_payload_lease_slot, check_attestation_epoch_lease, check_epoch_lease, check_payload_policy,
 };
 use crate::fork::ssz_root::compute_payload_signing_root;
 use crate::ledger::storage::SecureStorage;
@@ -58,12 +58,19 @@ pub fn execute_bls_batch_on_v5<S: SecureStorage>(
             if vslot.bls_sk.is_none() {
                 return Err(TaError::InvalidScheme);
             }
-            if sdir.entry(slot_id).is_none_or(|e| e.tombstoned) {
+            let entry = sdir.entry(slot_id).ok_or(TaError::UnknownValidator)?;
+            if entry.tombstoned {
                 return Err(TaError::ValidatorDisabled);
+            }
+            if !entry.registered {
+                return Err(TaError::UnknownValidator);
             }
             let cold_slot = cold.slot(slot_id).ok_or(TaError::UnknownValidator)?;
             if cold_slot.tombstoned {
                 return Err(TaError::ValidatorDisabled);
+            }
+            if cold_slot.is_dpa_locked() {
+                return Err(TaError::ValidatorLockedDpa);
             }
             if cold_slot.is_handover_locked() {
                 return Err(TaError::ValidatorHandoverLocked);
@@ -76,7 +83,13 @@ pub fn execute_bls_batch_on_v5<S: SecureStorage>(
                 payload,
             )?;
             let slot_epoch = bls_payload_lease_slot(payload, &vault.policy_config, spe)?;
-            if let Some((_, ep)) = slot_epoch {
+            if let SigningPayload::Attestation { attestation, .. } = payload {
+                check_attestation_epoch_lease(
+                    &vault.epoch_lease,
+                    attestation.source.epoch,
+                    attestation.target.epoch,
+                )?;
+            } else if let Some((_, ep)) = slot_epoch {
                 check_epoch_lease(&vault.epoch_lease, ep)?;
             }
             let signing_root =
@@ -111,7 +124,7 @@ pub fn execute_bls_batch_on_v5<S: SecureStorage>(
                 let vsid = ValidatorSlotId(u16::from(slot_id));
                 let persisted_hi = persisted_high_slot_v5(swm, slot_id, spe);
                 staged_burst.check(vsid, slot, persisted_hi, lease_min_slot, spe, false, now_ms)?;
-                staged_burst.commit(vsid, slot, persisted_hi, lease_min_slot, false, now_ms);
+                staged_burst.commit(vsid, slot, persisted_hi, lease_min_slot, spe, false, now_ms);
                 burst_dirty = true;
             }
             if mutated {
@@ -138,9 +151,14 @@ pub fn execute_bls_batch_on_v5<S: SecureStorage>(
         results.push(match entry {
             Err(e) => SignBatchItemResult::Error(e),
             Ok((slot_id, signing_root)) => {
-                let vslot = vault_ref.slot(slot_id).unwrap();
-                let sk_bytes = vslot.bls_sk.unwrap();
-                let pk_bytes = vslot.bls_pk.unwrap();
+                let Some(vslot) = vault_ref.slot(slot_id) else {
+                    results.push(SignBatchItemResult::Error(TaError::UnknownValidator));
+                    continue;
+                };
+                let (Some(sk_bytes), Some(pk_bytes)) = (vslot.bls_sk, vslot.bls_pk) else {
+                    results.push(SignBatchItemResult::Error(TaError::InvalidScheme));
+                    continue;
+                };
                 match BlsSecretKey::from_bytes(&sk_bytes)
                     .and_then(|sk| sk.sign(&signing_root))
                 {

@@ -98,6 +98,7 @@ fn setup_v5_cli(
     let auth = AdminAuthArgs {
         signers: vec![format!("0:file:{}", k0_path.display())],
         nonce: None,
+        confirm_xmss_leaf_jump: None,
     };
     let eng = SignerEngine::open(
         MemoryStorage::new(),
@@ -159,18 +160,18 @@ fn p1_2_freeze_requires_out_prechecks_writability_and_falls_back_to_stderr() {
     .unwrap();
 
     let target_pk = encode_hex_0x(&SigningKey::from_bytes(&[0xD2; 32]).verifying_key().to_bytes());
+    let mk_exp = |slot: u8, freeze: bool, tpk: Option<String>, out: Option<PathBuf>, a: &AdminAuthArgs| {
+        V25ExportEip8559Args {
+            slot_id: Some(slot), freeze_for_handover: freeze, all_active_slots: false, reexport_frozen: false,
+            target_device_pk: tpk, target_status_file: None, target_nonce: None, out,
+            signers: a.signers.clone(), nonce: a.nonce,
+            confirm_xmss_leaf_jump: a.confirm_xmss_leaf_jump, transport: dummy_targs(),
+        }
+    };
     // 1. --freeze-for-handover without --out -> 0 SMC sent!
     tr.reset_counts();
     let err = execute(
-        Command::V25ExportEip8559(V25ExportEip8559Args {
-            slot_id: 0,
-            freeze_for_handover: true,
-            target_device_pk: Some(target_pk.clone()), target_status_file: None,
-            target_nonce: None,
-            out: None,
-            auth: auth.clone(),
-            transport: dummy_targs(),
-        }),
+        Command::V25ExportEip8559(mk_exp(0, true, Some(target_pk.clone()), None, &auth)),
         Some(&tr),
     )
     .unwrap_err();
@@ -184,15 +185,7 @@ fn p1_2_freeze_requires_out_prechecks_writability_and_falls_back_to_stderr() {
     ] {
         tr.reset_counts();
         assert!(execute(
-            Command::V25ExportEip8559(V25ExportEip8559Args {
-                slot_id: 0,
-                freeze_for_handover: true,
-                target_device_pk: Some(target_pk.clone()), target_status_file: None,
-                target_nonce: None,
-                out: Some(bad_out),
-                auth: auth.clone(),
-                transport: dummy_targs(),
-            }),
+            Command::V25ExportEip8559(mk_exp(0, true, Some(target_pk.clone()), Some(bad_out), &auth)),
             Some(&tr),
         )
         .is_err());
@@ -236,15 +229,7 @@ fn p1_2_freeze_requires_out_prechecks_writability_and_falls_back_to_stderr() {
     let doomed_out = tmp.path().join("becomes_dir_after_freeze.json");
     *tr.sabotage_out_dir_after_export.lock().unwrap() = Some(doomed_out.clone());
     let post_err = execute(
-        Command::V25ExportEip8559(V25ExportEip8559Args {
-            slot_id: 0,
-            freeze_for_handover: true,
-            target_device_pk: Some(target_pk), target_status_file: None,
-            target_nonce: None,
-            out: Some(doomed_out),
-            auth,
-            transport: dummy_targs(),
-        }),
+        Command::V25ExportEip8559(mk_exp(0, true, Some(target_pk), Some(doomed_out), &auth)),
         Some(&tr),
     )
     .unwrap_err();
@@ -293,13 +278,11 @@ fn p1_6_cli_builder_watermarks_active_export_and_confirm_signer_stopped_gates() 
     tr.reset_counts();
     assert!(execute(
         Command::V25ExportEip8559(V25ExportEip8559Args {
-            slot_id: 0,
-            freeze_for_handover: false,
-            target_device_pk: None, target_status_file: None,
-            target_nonce: None,
+            slot_id: Some(0), freeze_for_handover: false, all_active_slots: false, reexport_frozen: false,
+            target_device_pk: None, target_status_file: None, target_nonce: None,
             out: Some(tmp.path().join("active_v.json")),
-            auth: auth.clone(),
-            transport: dummy_targs(),
+            signers: auth.signers.clone(), nonce: auth.nonce,
+            confirm_xmss_leaf_jump: auth.confirm_xmss_leaf_jump, transport: dummy_targs(),
         }),
         Some(&tr),
     )
@@ -325,15 +308,10 @@ fn p1_6_cli_builder_watermarks_active_export_and_confirm_signer_stopped_gates() 
     tr.reset_counts();
     let err_stop = execute(
         Command::V25ImportEip8559(V25ImportEip8559Args {
-            file: val_file.clone(),
-            slot_id: Some(0),
-            transfer_id: None,
-            expected_source_device_pk: None,
-            allow_unfrozen_merge: true,
-            require_tombstone: false,
-            confirm_signer_stopped: false,
-            auth: auth.clone(),
-            transport: dummy_targs(),
+            file: val_file.clone(), slot_id: Some(0), all_slots: false, transfer_id: None,
+            expected_source_device_pk: None, allow_unfrozen_merge: true,
+            require_tombstone: false, confirm_signer_stopped: false,
+            auth: auth.clone(), transport: dummy_targs(),
         }),
         Some(&tr),
     )
@@ -344,15 +322,10 @@ fn p1_6_cli_builder_watermarks_active_export_and_confirm_signer_stopped_gates() 
     // Succeeds once --confirm-signer-stopped is passed!
     let imp_ok = execute(
         Command::V25ImportEip8559(V25ImportEip8559Args {
-            file: val_file,
-            slot_id: Some(0),
-            transfer_id: None,
-            expected_source_device_pk: None,
-            allow_unfrozen_merge: true,
-            require_tombstone: false,
-            confirm_signer_stopped: true,
-            auth: auth.clone(),
-            transport: dummy_targs(),
+            file: val_file, slot_id: Some(0), all_slots: false, transfer_id: None,
+            expected_source_device_pk: None, allow_unfrozen_merge: true,
+            require_tombstone: false, confirm_signer_stopped: true,
+            auth: auth.clone(), transport: dummy_targs(),
         }),
         Some(&tr),
     )
@@ -382,15 +355,10 @@ fn p1_6_cli_builder_watermarks_active_export_and_confirm_signer_stopped_gates() 
         tr.reset_counts();
         let e = execute(
             Command::V25ImportEip8559(V25ImportEip8559Args {
-                file: p,
-                slot_id: Some(1),
-                transfer_id: None,
-                expected_source_device_pk: None,
-                allow_unfrozen_merge: true,
-                require_tombstone: false,
-                confirm_signer_stopped: true,
-                auth: auth.clone(),
-                transport: dummy_targs(),
+                file: p, slot_id: Some(1), all_slots: false, transfer_id: None,
+                expected_source_device_pk: None, allow_unfrozen_merge: true,
+                require_tombstone: false, confirm_signer_stopped: true,
+                auth: auth.clone(), transport: dummy_targs(),
             }),
             Some(&tr),
         )
@@ -412,13 +380,10 @@ fn p1_6_cli_builder_watermarks_active_export_and_confirm_signer_stopped_gates() 
     let b_out = tmp.path().join("builder_stopped.json");
     execute(
         Command::V25ExportEip8559(V25ExportEip8559Args {
-            slot_id: 1,
-            freeze_for_handover: false,
-            target_device_pk: None, target_status_file: None,
-            target_nonce: None,
-            out: Some(b_out.clone()),
-            auth,
-            transport: dummy_targs(),
+            slot_id: Some(1), freeze_for_handover: false, all_active_slots: false, reexport_frozen: false,
+            target_device_pk: None, target_status_file: None, target_nonce: None,
+            out: Some(b_out.clone()), signers: auth.signers, nonce: auth.nonce,
+            confirm_xmss_leaf_jump: auth.confirm_xmss_leaf_jump, transport: dummy_targs(),
         }),
         Some(&tr),
     )

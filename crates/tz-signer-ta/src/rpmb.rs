@@ -15,24 +15,24 @@ use crate::rpmb_ab::{
     RPMB_IO_CHUNK_BYTES,
 };
 use crate::rpmb_v5::{
-    delete_raw_object_optee, is_corrupt_kind, read_raw_object_optee, rpmb_frames_for_len,
-    write_all_chunked, write_raw_object_optee,
+    delete_raw_object_optee, estimated_payload_frames_for_len, is_corrupt_kind,
+    read_raw_object_optee, write_all_chunked, write_raw_object_optee,
 };
 
 /// Raw OP-TEE persistent-object backend strictly bound to `ObjectStorageConstants::PrivateRpmb`.
 pub struct OpteeRpmbBackend {
-    rpmb_frames_written: u64,
+    estimated_payload_frames_written: u64,
 }
 
 impl OpteeRpmbBackend {
     pub const fn new() -> Self {
         Self {
-            rpmb_frames_written: 0,
+            estimated_payload_frames_written: 0,
         }
     }
 
-    pub const fn rpmb_frames_written(&self) -> u64 {
-        self.rpmb_frames_written
+    pub const fn estimated_payload_frames_written(&self) -> u64 {
+        self.estimated_payload_frames_written
     }
 
     pub fn read_raw_v5(&self, object_id: &[u8]) -> core::result::Result<RawObjectState, ErrorKind> {
@@ -44,11 +44,11 @@ impl OpteeRpmbBackend {
         object_id: &[u8],
         data: &[u8],
     ) -> core::result::Result<(), ErrorKind> {
-        write_raw_object_optee(object_id, data, &mut self.rpmb_frames_written)
+        write_raw_object_optee(object_id, data, &mut self.estimated_payload_frames_written)
     }
 
     pub fn delete_raw_v5(&mut self, object_id: &[u8]) -> core::result::Result<(), ErrorKind> {
-        delete_raw_object_optee(object_id, &mut self.rpmb_frames_written)
+        delete_raw_object_optee(object_id, &mut self.estimated_payload_frames_written)
     }
 }
 
@@ -154,9 +154,9 @@ impl RawSlotBackend for OpteeRpmbBackend {
             Err(e) => return Err(e.kind()),
         }
 
-        self.rpmb_frames_written = self
-            .rpmb_frames_written
-            .saturating_add(rpmb_frames_for_len(data.len()));
+        self.estimated_payload_frames_written = self
+            .estimated_payload_frames_written
+            .saturating_add(estimated_payload_frames_for_len(data.len()));
         Ok(())
     }
 }
@@ -219,7 +219,7 @@ impl SecureStorage for RpmbStorage {
         Some(self.inner.backend_mut().delete_raw_v5(object_id))
     }
 
-    fn rpmb_write_counter(&self) -> Option<u64> {
-        Some(self.inner.backend().rpmb_frames_written())
+    fn estimated_rpmb_payload_frames(&self) -> Option<u64> {
+        Some(self.inner.backend().estimated_payload_frames_written())
     }
 }
