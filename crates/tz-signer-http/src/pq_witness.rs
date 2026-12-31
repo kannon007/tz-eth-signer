@@ -36,6 +36,8 @@ pub struct WitnessCache {
     vrf: RwLock<HashMap<(ValidatorSlotId, u64), Arc<VrfTreeFile>>>,
     #[cfg(feature = "experimental-suites")]
     v25: Arc<crate::v25_witness::V25WitnessCache>,
+    #[cfg(feature = "experimental-suites")]
+    v25_vrf: Arc<crate::v25_vrf_witness::V25VrfWitnessCache>,
     pub mem_hits: AtomicU64,
     pub disk_cold_loads: AtomicU64,
 }
@@ -46,12 +48,16 @@ impl WitnessCache {
         fs::create_dir_all(&dir)?;
         #[cfg(feature = "experimental-suites")]
         let v25 = Arc::new(crate::v25_witness::V25WitnessCache::new(dir.join("v25"))?);
+        #[cfg(feature = "experimental-suites")]
+        let v25_vrf = Arc::new(crate::v25_vrf_witness::V25VrfWitnessCache::new(dir.join("v25_vrf"))?);
         Ok(Self {
             cache_dir: dir,
             xmss: RwLock::new(HashMap::new()),
             vrf: RwLock::new(HashMap::new()),
             #[cfg(feature = "experimental-suites")]
             v25,
+            #[cfg(feature = "experimental-suites")]
+            v25_vrf,
             mem_hits: AtomicU64::new(0),
             disk_cold_loads: AtomicU64::new(0),
         })
@@ -60,6 +66,8 @@ impl WitnessCache {
     pub fn cache_dir(&self) -> &Path { &self.cache_dir }
     #[cfg(feature = "experimental-suites")]
     pub fn v25(&self) -> &Arc<crate::v25_witness::V25WitnessCache> { &self.v25 }
+    #[cfg(feature = "experimental-suites")]
+    pub fn v25_vrf(&self) -> &Arc<crate::v25_vrf_witness::V25VrfWitnessCache> { &self.v25_vrf }
     pub fn top_path(&self, slot_id: ValidatorSlotId) -> PathBuf {
         self.cache_dir.join(format!("slot_{:04}_top.tzwt", slot_id.0))
     }

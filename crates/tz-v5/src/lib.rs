@@ -23,8 +23,6 @@ pub mod boot_seal;
 #[cfg(feature = "experimental-suites")]
 pub mod handover;
 #[cfg(feature = "experimental-suites")]
-pub mod handover_board;
-#[cfg(feature = "experimental-suites")]
 pub mod journal;
 #[cfg(feature = "experimental-suites")]
 pub mod policy;

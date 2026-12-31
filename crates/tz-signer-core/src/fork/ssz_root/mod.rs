@@ -1,11 +1,13 @@
 pub mod bitfields;
 pub mod consensus;
 pub mod gloas;
+pub mod izar;
 pub mod merkle;
 
 pub use bitfields::*;
 pub use consensus::*;
 pub use gloas::*;
+pub use izar::*;
 pub use merkle::*;
 
 use tz_signer_wire::*;
@@ -135,7 +137,9 @@ pub fn compute_payload_signing_root(
                     | ForkName::Deneb
                     | ForkName::Electra
                     | ForkName::Fulu
-                    | ForkName::Gloas,
+                    | ForkName::Gloas
+                    | ForkName::Heze
+                    | ForkName::Izar,
                     BlockV2Data::Header(h),
                 ) => (h.slot, hash_tree_root_beacon_block_header(h)?),
                 _ => return Err(SszError::ForkVariantMismatch),

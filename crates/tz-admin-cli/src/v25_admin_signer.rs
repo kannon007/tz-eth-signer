@@ -17,8 +17,7 @@ use tz_signer_core::crypto::xmss_v25;
 use tz_signer_http::api_types::encode_hex_0x;
 use tz_signer_wire::commands::{AdminCommandEnvelopeV25, InitRequestV25};
 use tz_signer_wire::pq_v25::{
-    AdminActionV25, AdminKeyV25, AdminSignatureV25, LeanXmssV25PublicKey, LeanXmssV25Signature,
-    V25_PUBLIC_KEY_LEN,
+    AdminActionV25, AdminKeyV25, AdminSignatureV25, LeanXmssV25PublicKey, V25_PUBLIC_KEY_LEN,
 };
 use tz_signer_wire::{encode_frame, NetworkClass, Root, MAX_ADMIN_SIGNERS};
 use zeroize::Zeroizing;
@@ -26,10 +25,10 @@ use zeroize::Zeroizing;
 use crate::ceremony::{parse_hex_fixed, random_bytes_32, AdminKeyFile, LoadedAdminSigner};
 use crate::client::write_private_file_atomic;
 pub use crate::v25_admin_journal::{
-    v25_journal_lock_path, v25_journal_path, V25XmssJournalEntry, V25XmssJournalFile,
-    MAX_AUTO_SYNC_GAP,
+    v25_journal_lock_path, v25_journal_path, ConfirmLeafJumps, V25XmssJournalEntry,
+    V25XmssJournalFile, MAX_AUTO_SYNC_GAP,
 };
-use crate::v25_admin_journal::reserve_v25_admin_leaf;
+use crate::v25_admin_journal::{reserve_v25_admin_leaves_atomic, PendingSignerLeaf};
 
 /// Default pruned tree log-lifetime (`2^10 = 1,024` admin signatures) when omitted in `AdminKeyFile`.
 pub const DEFAULT_V25_ADMIN_LOG_LIFETIME: u8 = 10;
@@ -149,67 +148,64 @@ fn signer_key_dir(signer: &LoadedAdminSigner) -> Result<PathBuf, String> {
         .to_path_buf())
 }
 
-fn sign_xmss_v25_for_signer(
-    signer: &LoadedAdminSigner,
+fn sign_all_v25_signers(
+    signers: &[LoadedAdminSigner],
     gvr: &Root,
     chain_id: u64,
-    ta_last_leaf: Option<u32>,
-    confirm_xmss_leaf_jump: Option<u32>,
-    message: &[u8; 40],
-) -> Result<Option<LeanXmssV25Signature>, String> {
-    let Some(ref xseed) = signer.xmss_seed else {
-        return Ok(None);
-    };
-    let log_lifetime = signer.xmss_log_lifetime.unwrap_or(DEFAULT_V25_ADMIN_LOG_LIFETIME);
-    let key_dir = signer_key_dir(signer)?;
-    let (pk, cache) = derive_v25_admin_xmss(xseed, log_lifetime)?;
-    let xmss_pk_hex = hex::encode(pk.as_bytes());
-    let leaf = reserve_v25_admin_leaf(
-        &key_dir,
-        &xmss_pk_hex,
-        log_lifetime,
-        gvr,
-        chain_id,
-        ta_last_leaf,
-        confirm_xmss_leaf_jump,
-        message,
-    )?;
-    let sig = xmss_v25::sign_from_seed_cache(xseed, &pk, cache.as_slice(), message, leaf)
-        .map_err(|e| format!("v25 admin XMSS sign failed at leaf {leaf}: {e}"))?;
-    xmss_v25::verify(&pk, message, &sig)
-        .map_err(|e| format!("v25 admin XMSS local self-verify failed at leaf {leaf}: {e}"))?;
-    Ok(Some(sig))
-}
-
-/// Populates M-of-N self-signatures over `TZ-INIT-ID-V5` on `req` (Ed25519 + optional v25 XMSS)
-/// and returns the computed `init_id`.
-pub fn sign_v25_init_request(
-    req: &mut InitRequestV25,
     ta_admin_xmss_last_leaves: &[Option<u32>],
-    confirm_xmss_leaf_jump: Option<u32>,
-    signers: &[LoadedAdminSigner],
-) -> Result<[u8; 32], String> {
+    confirms: &ConfirmLeafJumps,
+    ed_msg: &[u8; 32],
+    xmss_msg: &[u8; 40],
+) -> Result<Vec<AdminSignatureV25>, String> {
     validate_v25_signers(signers)?;
-    let init_id =
-        compute_init_id_v5_for_request(req).map_err(|e| format!("compute init_id_v5: {e}"))?;
-    let xmss_msg = init_v25_xmss_message(&init_id);
 
+    // Phase 1: Derive PQ keys/caches and build pre-reservation list for ALL PQ signers (0 disk writes, 0 sigs).
+    let mut derived: std::collections::BTreeMap<u8, (LeanXmssV25PublicKey, Zeroizing<Vec<u8>>)> =
+        std::collections::BTreeMap::new();
+    let mut pending: Vec<PendingSignerLeaf<'_>> = Vec::new();
+    for s in signers {
+        if let Some(ref xseed) = s.xmss_seed {
+            let log_lifetime = s.xmss_log_lifetime.unwrap_or(DEFAULT_V25_ADMIN_LOG_LIFETIME);
+            let key_dir = signer_key_dir(s)?;
+            let (pk, cache) = derive_v25_admin_xmss(xseed, log_lifetime)?;
+            let xmss_pk_hex = hex::encode(pk.as_bytes());
+            let ta_last_leaf = ta_admin_xmss_last_leaves
+                .get(usize::from(s.signer_index))
+                .copied()
+                .flatten();
+            derived.insert(s.signer_index, (pk, cache));
+            pending.push(PendingSignerLeaf {
+                signer_index: s.signer_index,
+                key_dir,
+                xmss_pk_hex,
+                log_lifetime,
+                ta_last_leaf,
+                message: xmss_msg,
+            });
+        }
+    }
+
+    // Phase 2: Lock all key dirs in fixed order, pre-check ALL signers, commit journals ONLY if ALL pass.
+    let reserved_leaves = reserve_v25_admin_leaves_atomic(&pending, gvr, chain_id, confirms)?;
+
+    // Phase 3: Compute Ed25519 + XMSS signatures only after every journal reservation succeeded.
     let mut signatures = Vec::with_capacity(signers.len());
     for s in signers {
         let ed_sk = SigningKey::from_bytes(&s.ed25519_seed);
-        let ed25519_sig = ed_sk.sign(&init_id).to_bytes();
-        let ta_last = ta_admin_xmss_last_leaves
-            .get(usize::from(s.signer_index))
-            .copied()
-            .flatten();
-        let xmss_sig = sign_xmss_v25_for_signer(
-            s,
-            &req.genesis_validators_root,
-            req.chain_id,
-            ta_last,
-            confirm_xmss_leaf_jump,
-            &xmss_msg,
-        )?;
+        let ed25519_sig = ed_sk.sign(ed_msg).to_bytes();
+        let xmss_sig = if let Some(ref xseed) = s.xmss_seed {
+            let leaf = *reserved_leaves
+                .get(&s.signer_index)
+                .ok_or_else(|| format!("missing reserved XMSS leaf for signer {}", s.signer_index))?;
+            let (pk, cache) = derived.get(&s.signer_index).unwrap();
+            let sig = xmss_v25::sign_from_seed_cache(xseed, pk, cache.as_slice(), xmss_msg, leaf)
+                .map_err(|e| format!("v25 admin XMSS sign failed at leaf {leaf}: {e}"))?;
+            xmss_v25::verify(pk, xmss_msg, &sig)
+                .map_err(|e| format!("v25 admin XMSS local self-verify failed at leaf {leaf}: {e}"))?;
+            Some(sig)
+        } else {
+            None
+        };
         signatures.push(AdminSignatureV25 {
             signer_index: s.signer_index,
             ed25519_sig,
@@ -217,14 +213,48 @@ pub fn sign_v25_init_request(
         });
     }
     signatures.sort_by_key(|s| s.signer_index);
-    req.admin_signatures = signatures;
+    Ok(signatures)
+}
+
+/// Populates M-of-N self-signatures over `TZ-INIT-ID-V5` on `req` (Ed25519 + optional v25 XMSS)
+/// with atomic multi-signer jump pre-checks and returns the computed `init_id`.
+pub fn sign_v25_init_request_confirmed(
+    req: &mut InitRequestV25,
+    ta_admin_xmss_last_leaves: &[Option<u32>],
+    confirm_xmss_leaf_jumps: &[String],
+    signers: &[LoadedAdminSigner],
+) -> Result<[u8; 32], String> {
+    let confirms = ConfirmLeafJumps::parse(confirm_xmss_leaf_jumps)?;
+    let init_id =
+        compute_init_id_v5_for_request(req).map_err(|e| format!("compute init_id_v5: {e}"))?;
+    let xmss_msg = init_v25_xmss_message(&init_id);
+    req.admin_signatures = sign_all_v25_signers(
+        signers,
+        &req.genesis_validators_root,
+        req.chain_id,
+        ta_admin_xmss_last_leaves,
+        &confirms,
+        &init_id,
+        &xmss_msg,
+    )?;
     Ok(init_id)
 }
 
+/// Single-signer-compatible wrapper over [`sign_v25_init_request_confirmed`].
+pub fn sign_v25_init_request(
+    req: &mut InitRequestV25,
+    ta_admin_xmss_last_leaves: &[Option<u32>],
+    confirm_xmss_leaf_jump: Option<u32>,
+    signers: &[LoadedAdminSigner],
+) -> Result<[u8; 32], String> {
+    let specs: Vec<String> = confirm_xmss_leaf_jump.into_iter().map(|v| v.to_string()).collect();
+    sign_v25_init_request_confirmed(req, ta_admin_xmss_last_leaves, &specs, signers)
+}
+
 /// Builds a canonical M-of-N hardware-bound `TZ-SIGNER-ADMIN-V6`-signed `AdminCommandEnvelopeV25`
-/// wire frame supporting hybrid `Ed25519 + leanXMSS v0.25` admin keys with atomic persistent journaling.
+/// wire frame with atomic multi-signer leaf-jump pre-check before touching any journal or signing.
 #[allow(clippy::too_many_arguments)]
-pub fn sign_v25_admin_action(
+pub fn sign_v25_admin_action_confirmed(
     device_attest_pk: &[u8; 32],
     init_id: &[u8; 32],
     gvr: &Root,
@@ -232,7 +262,7 @@ pub fn sign_v25_admin_action(
     network_class: NetworkClass,
     nonce: u64,
     ta_admin_xmss_last_leaves: &[Option<u32>],
-    confirm_xmss_leaf_jump: Option<u32>,
+    confirm_xmss_leaf_jumps: &[String],
     action: &AdminActionV25,
     signers: &[LoadedAdminSigner],
 ) -> Result<Vec<u8>, String> {
@@ -242,7 +272,7 @@ pub fn sign_v25_admin_action(
                 .into(),
         );
     }
-    validate_v25_signers(signers)?;
+    let confirms = ConfirmLeafJumps::parse(confirm_xmss_leaf_jumps)?;
     let raw_action =
         postcard::to_allocvec(action).map_err(|e| format!("encode v25 action: {e}"))?;
     let digest = compute_admin_signing_digest_v6(
@@ -257,30 +287,44 @@ pub fn sign_v25_admin_action(
     let mut xmss_msg = [0u8; 40];
     xmss_msg[..32].copy_from_slice(&digest);
     xmss_msg[32..].copy_from_slice(&nonce.to_be_bytes());
-
-    let mut signatures = Vec::with_capacity(signers.len());
-    for s in signers {
-        let ed_sk = SigningKey::from_bytes(&s.ed25519_seed);
-        let ed25519_sig = ed_sk.sign(&digest).to_bytes();
-        let ta_last = ta_admin_xmss_last_leaves
-            .get(usize::from(s.signer_index))
-            .copied()
-            .flatten();
-        let xmss_sig = sign_xmss_v25_for_signer(
-            s,
-            gvr,
-            chain_id,
-            ta_last,
-            confirm_xmss_leaf_jump,
-            &xmss_msg,
-        )?;
-        signatures.push(AdminSignatureV25 {
-            signer_index: s.signer_index,
-            ed25519_sig,
-            xmss_sig,
-        });
-    }
-    signatures.sort_by_key(|s| s.signer_index);
+    let signatures = sign_all_v25_signers(
+        signers,
+        gvr,
+        chain_id,
+        ta_admin_xmss_last_leaves,
+        &confirms,
+        &digest,
+        &xmss_msg,
+    )?;
     let env = AdminCommandEnvelopeV25 { nonce, raw_action, signatures };
     encode_frame(&env).map_err(|e| format!("encode AdminCommandEnvelopeV25: {e}"))
+}
+
+/// Single-signer-compatible wrapper over [`sign_v25_admin_action_confirmed`].
+#[allow(clippy::too_many_arguments)]
+pub fn sign_v25_admin_action(
+    device_attest_pk: &[u8; 32],
+    init_id: &[u8; 32],
+    gvr: &Root,
+    chain_id: u64,
+    network_class: NetworkClass,
+    nonce: u64,
+    ta_admin_xmss_last_leaves: &[Option<u32>],
+    confirm_xmss_leaf_jump: Option<u32>,
+    action: &AdminActionV25,
+    signers: &[LoadedAdminSigner],
+) -> Result<Vec<u8>, String> {
+    let specs: Vec<String> = confirm_xmss_leaf_jump.into_iter().map(|v| v.to_string()).collect();
+    sign_v25_admin_action_confirmed(
+        device_attest_pk,
+        init_id,
+        gvr,
+        chain_id,
+        network_class,
+        nonce,
+        ta_admin_xmss_last_leaves,
+        &specs,
+        action,
+        signers,
+    )
 }

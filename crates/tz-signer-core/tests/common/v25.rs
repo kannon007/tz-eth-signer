@@ -24,7 +24,6 @@ use tz_signer_wire::*;
 pub const GVR: Root = [0x11; 32];
 pub const FORK_VER: Version = [0x01, 0x00, 0x00, 0x00];
 pub const CHAIN_ID: u64 = 1;
-pub const CONTRACT_DOMAIN: Bytes32 = [0x5A; 32];
 
 pub fn make_fork_info(gvr: Root) -> ForkInfo {
     ForkInfo {
@@ -174,6 +173,16 @@ pub fn make_v5_admin_frame(
 }
 
 #[allow(dead_code)]
+pub fn valid_test_bls_pk(seed_byte: u8) -> [u8; 48] {
+    let mut sk = [seed_byte; 32];
+    sk[0] |= 1;
+    tz_signer_core::crypto::bls::BlsSecretKey::from_bytes(&sk)
+        .expect("valid test bls sk")
+        .public_key()
+        .expect("valid test bls pk")
+}
+
+#[allow(dead_code)]
 pub fn make_pq_data(role: Erc8517Role, pk: &LeanXmssV25PublicKey) -> Eip8483PqDataV25 {
     let mut bytes = pk.as_bytes().to_vec();
     if role == Erc8517Role::Validator {
@@ -212,8 +221,7 @@ pub fn gen_pop_register_pruned<S: SecureStorage>(
     else {
         panic!("expected ValidatorGenerated")
     };
-    let pk = info.xmss_pk.clone().unwrap();
-    let pq_data = make_pq_data(role, &pk);
+    let bls_pk = info.bls_pk.unwrap_or_else(|| valid_test_bls_pk(slot_id.wrapping_add(11)));
 
     *nonce += 1;
     let pop_frame = make_v5_admin_frame(
@@ -222,14 +230,10 @@ pub fn gen_pop_register_pruned<S: SecureStorage>(
         *nonce,
         &AdminActionV25::SignEip8483Pop(SignEip8483PopV25 {
             slot_id,
-            role,
-            pq_data,
+            bls_pk,
             pop_leaf,
             chain_id: CHAIN_ID,
             genesis_validators_root: GVR,
-            contract_domain: CONTRACT_DOMAIN,
-            bls_pk: info.bls_pk,
-            erc8517_account,
             upper_path: None,
         }),
     );

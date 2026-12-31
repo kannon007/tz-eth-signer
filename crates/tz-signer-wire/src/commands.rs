@@ -55,6 +55,10 @@ pub const CMD_EIP8559_IMPORT_V25: u32 = 0x0013;
 pub const CMD_EXPORT_LEVEL10_ROOTS_V25: u32 = 0x0014;
 #[cfg(feature = "experimental-suites")]
 pub const CMD_GET_FROZEN_BUNDLE_V25: u32 = 0x0015;
+#[cfg(feature = "experimental-suites")]
+pub const CMD_REVEAL_VRF_V25: u32 = 0x0016;
+#[cfg(feature = "experimental-suites")]
+pub const CMD_EXPORT_VRF_LEVEL10_ROOTS_V25: u32 = 0x0017;
 
 // Domain separation prefixes
 pub const ADMIN_DOMAIN_PREFIX: &[u8] = b"TZ-SIGNER-ADMIN-V4";
@@ -68,8 +72,8 @@ pub const IMPORT_KEY_DOMAIN_PREFIX: &[u8] = b"TZ-SIGNER-IMPORT-V4";
 pub const IMPORT_KEY_V5_DOMAIN: &[u8] = b"TZ-SIGNER-IMPORT-V5";
 pub const BACKUP_DOMAIN_PREFIX: &[u8] = b"TZ-SIGNER-BACKUP-V4";
 pub const EIP8483_POP_DOMAIN: &[u8] = b"EIP-8483-PQ-POP-V1";
-pub const EIP8483_V25_POP_DOMAIN: &[u8] = b"EIP-8483-V25-POP-V1";
-pub const EIP8559_V5_HANDOVER_DOMAIN: &[u8] = b"TZ-EIP8559-HANDOVER-V5";
+pub const EIP8559_V5_HANDOVER_DOMAIN: &[u8] = b"EIP-8559-HANDOVER-V1";
+pub const EIP8559_TARGET_BIND_DOMAIN: &[u8] = b"EIP-8559-TARGET-BIND-V1";
 
 // ---------------------------------------------------------------------------
 // Unified TA Result & Errors

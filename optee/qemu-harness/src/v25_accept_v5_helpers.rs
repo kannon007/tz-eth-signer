@@ -1,15 +1,13 @@
 use ed25519_dalek::SigningKey;
 use serde::{Deserialize, Serialize};
 use tz_signer_core::crypto::xmss_v25;
-use tz_signer_core::fork::eip8483::compute_eip8483_v5_pop_message;
+use tz_signer_core::fork::eip8483::compute_eip8483_pop_message;
 use tz_signer_wire::admin_auth_v25::{AdminActionV25, AdminKeyV25, AdminResponseV25};
 use tz_signer_wire::pq_v25::{
     Erc8517Role, GenerateValidatorRequestV25, LeanXmssV25PublicKey, V25ConsensusDuty, V5Mode,
     ValidatorPubkeyInfoV25, V25_MESSAGE_LEN, V25_SIGNATURE_LEN, V25_UPPER_PATH_LEN,
 };
-use tz_signer_wire::pq_v25_ext::{
-    Eip8483PqDataV25, SignEip8483PopV25, SignV25Request, ValidatorTargetV25,
-};
+use tz_signer_wire::pq_v25_ext::{SignEip8483PopV25, SignV25Request, ValidatorTargetV25};
 use tz_signer_wire::*;
 
 use crate::att_data;
@@ -19,7 +17,12 @@ pub use crate::v25_accept_v5_ledger::{
     AdminSigLedger,
 };
 
-pub const CONTRACT_DOMAIN: Bytes32 = [0x5A; 32];
+/// Canonical BLS12-381 G1 generator (valid non-zero G1 pubkey for Builder EIP-8483 PoP tests).
+pub const BLS_G1_GEN: Bytes48 = [
+    0x97, 0xf1, 0xd3, 0xa7, 0x31, 0x97, 0xd7, 0x94, 0x26, 0x95, 0x63, 0x8c, 0x4f, 0xa9, 0xac, 0x0f,
+    0xc3, 0x68, 0x8c, 0x4f, 0x97, 0x74, 0xb9, 0x05, 0xa1, 0x4e, 0x3a, 0x3f, 0x17, 0x1b, 0xac, 0x58,
+    0x6c, 0x55, 0xe8, 0x3f, 0xf9, 0x7a, 0x1a, 0xef, 0xfb, 0x3a, 0xf0, 0x0a, 0xdb, 0x22, 0xc6, 0xbb,
+];
 
 /// Hybrid PQ (`Ed25519 + leanXMSS v0.25 b=6`) admin identity persisted across cold reboots.
 #[derive(Clone, Serialize, Deserialize)]
@@ -107,14 +110,6 @@ pub fn record_accepted_leaves(
     }
 }
 
-pub fn make_pq_data(role: Erc8517Role, pk: &LeanXmssV25PublicKey) -> Eip8483PqDataV25 {
-    let mut bytes = pk.as_bytes().to_vec();
-    if role == Erc8517Role::Validator {
-        bytes.extend_from_slice(&[0xD1; 40]);
-    }
-    Eip8483PqDataV25::try_from_slice(role, &bytes).expect("valid pq_data")
-}
-
 pub fn make_att_duty(slot: u64, src: u64, tgt: u64, root_byte: u8) -> V25ConsensusDuty {
     V25ConsensusDuty::Attestation {
         fork_info: make_fork_info(),
@@ -197,7 +192,13 @@ pub fn provision_pruned_slot(
         other => panic!("expected ValidatorGenerated for slot {slot_id}, got {other:?}"),
     };
     let pk = info.xmss_pk.clone().expect("40B xmss_pk");
-    let pq_data = make_pq_data(role, &pk);
+    let bls_pk = info.bls_pk.unwrap_or(BLS_G1_GEN);
+    if role == Erc8517Role::Validator {
+        let vr = info.vrf_root.expect("Validator slot must derive non-zero vrf_root");
+        assert_ne!(vr, [0u8; 40]);
+    } else {
+        assert!(info.vrf_root.is_none());
+    }
 
     *nonce += 1;
     let pop_env = make_hybrid_admin_env_v25(
@@ -208,14 +209,10 @@ pub fn provision_pruned_slot(
         *nonce,
         &AdminActionV25::SignEip8483Pop(SignEip8483PopV25 {
             slot_id,
-            role,
-            pq_data: pq_data.clone(),
+            bls_pk,
             pop_leaf,
             chain_id: CHAIN_ID,
             genesis_validators_root: GVR,
-            contract_domain: CONTRACT_DOMAIN,
-            bls_pk: info.bls_pk,
-            erc8517_account,
             upper_path: None,
         }),
         ledger,
@@ -224,6 +221,7 @@ pub fn provision_pruned_slot(
         AdminResponseV25::Eip8483PopSigned {
             slot_id: sid,
             pop_leaf: pl,
+            pq_data,
             pop_message,
             signature,
             ..
@@ -232,15 +230,18 @@ pub fn provision_pruned_slot(
             if let Some(req_leaf) = pop_leaf {
                 assert_eq!(pl, req_leaf);
             }
-            let expected_msg = compute_eip8483_v5_pop_message(
-                &GVR,
-                CHAIN_ID,
-                &CONTRACT_DOMAIN,
-                slot_id,
+            if role == Erc8517Role::Validator {
+                assert_eq!(pq_data.as_bytes().len(), 80);
+                assert_eq!(&pq_data.as_bytes()[..40], pk.as_bytes());
+                assert_eq!(&pq_data.as_bytes()[40..80], &info.vrf_root.unwrap());
+            } else {
+                assert_eq!(pq_data.as_bytes(), pk.as_bytes());
+            }
+            let expected_msg = compute_eip8483_pop_message(
                 role,
-                pq_data.as_bytes(),
-                info.bls_pk.as_ref(),
-                erc8517_account,
+                CHAIN_ID,
+                &bls_pk,
+                &pk.try_to_array().unwrap(),
             );
             assert_eq!(pop_message.as_bytes(), &expected_msg);
             verify_v25_sig(&pk, pl, &signature, &pop_message);

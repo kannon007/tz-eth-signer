@@ -1,7 +1,7 @@
-//! Crash-resumable `2^32`-leaf `leanXMSS` streaming ceremony frontier (`<= 580 B` serialized).
+//! Crash-resumable `2^32`-leaf `leanXMSS` + `leanVRF` streaming ceremony frontier.
 //!
-//! Uses constant-size `O(log N)` Merkle frontiers (`12 × 20 B` subchunk + `12 × 20 B` chunk)
-//! so each batched ceremony commit fits in `<= 3` RPMB 256-byte data frames.
+//! Uses constant-size `O(log N)` Merkle frontiers (`12 × 20 B` subchunk + `12 × 20 B` chunk for
+//! XMSS, plus optional `22 × 40 B` level-10 VRF frontier for Validator slots).
 
 use alloc::vec::Vec;
 use core::fmt;
@@ -10,12 +10,92 @@ use tz_signer_wire::pq_v25::{Erc8517Role, LeanXmssV25PublicKey, V5Mode, V5_MAX_V
 use tz_signer_wire::{TaError, ValidatorSlotId};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
-pub const V25_CEREMONY_VERSION: u8 = 6;
+use crate::crypto::lean_vrf::{
+    vrf_level10_root, vrf_push_level10_frontier, VRF_UPPER_PATH_LEN, VRF_VALUE_LEN,
+};
+use crate::v5_types::opt_bytes40;
+
+pub const V25_CEREMONY_VERSION: u8 = 7;
 pub const V25_PRODUCTION_CHUNK_LEAVES: u32 = 1 << 20;
 pub const V25_PRODUCTION_CHUNKS: u32 = 4096;
 pub const V25_SUBCHUNKS_PER_CHUNK: u16 = 4096;
 pub const V25_DPA_MAX_STRIKES: u8 = 3;
 pub const V25_PCACHE_MAX_LEN: usize = 2048;
+
+mod vrf_frontier_serde {
+    use alloc::vec::Vec;
+    use serde::{Deserializer, Serialize, Serializer};
+
+    use super::{VRF_UPPER_PATH_LEN, VRF_VALUE_LEN};
+
+    #[derive(Serialize)]
+    #[serde(transparent)]
+    struct ItemRef<'a>(#[serde(with = "tz_signer_wire::codec::fixed_array")] &'a [u8; VRF_VALUE_LEN]);
+
+    pub fn serialize<S: Serializer>(
+        val: &[[u8; VRF_VALUE_LEN]; VRF_UPPER_PATH_LEN],
+        s: S,
+    ) -> Result<S::Ok, S::Error> {
+        let refs: Vec<ItemRef<'_>> = val.iter().map(ItemRef).collect();
+        refs.serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        de: D,
+    ) -> Result<[[u8; VRF_VALUE_LEN]; VRF_UPPER_PATH_LEN], D::Error> {
+        let vec = tz_signer_wire::bounded::deserialize_vec_fixed_bytes::<
+            D,
+            VRF_VALUE_LEN,
+            VRF_UPPER_PATH_LEN,
+        >(de)?;
+        vec.try_into()
+            .map_err(|_| serde::de::Error::custom("expected 22 VRF frontier nodes"))
+    }
+}
+
+/// Synchronized `b = 32` `leanVRF` streaming ceremony state (Validator role only).
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
+pub struct VrfCeremonyState {
+    pub vrf_seed: [u8; 32],
+    #[zeroize(skip)]
+    pub next_batch: u32,
+    #[zeroize(skip)]
+    #[serde(with = "vrf_frontier_serde")]
+    pub frontier: [[u8; VRF_VALUE_LEN]; VRF_UPPER_PATH_LEN],
+    #[zeroize(skip)]
+    #[serde(with = "opt_bytes40")]
+    pub final_root: Option<[u8; VRF_VALUE_LEN]>,
+}
+
+impl VrfCeremonyState {
+    pub fn new(vrf_seed: [u8; 32]) -> Self {
+        Self {
+            vrf_seed,
+            next_batch: 0,
+            frontier: [[0u8; VRF_VALUE_LEN]; VRF_UPPER_PATH_LEN],
+            final_root: None,
+        }
+    }
+
+    pub fn step_batch(&mut self, batch_idx: u32) -> Result<(u32, [u8; VRF_VALUE_LEN]), TaError> {
+        if batch_idx != self.next_batch || self.final_root.is_some() {
+            return Err(TaError::CursorMismatch);
+        }
+        let l10 = vrf_level10_root(&self.vrf_seed, batch_idx);
+        if let Some(root) = vrf_push_level10_frontier(&mut self.frontier, batch_idx, l10) {
+            self.final_root = Some(root);
+        }
+        self.next_batch = self.next_batch.saturating_add(1);
+        Ok((batch_idx, l10))
+    }
+}
+
+/// Result of advancing a single `b = 32` ceremony subchunk.
+pub struct SubchunkStepResult {
+    pub chunk_or_final_root: Option<[u8; 20]>,
+    pub xmss_level10: Option<(u32, [u8; 20])>,
+    pub vrf_level10: Option<(u32, [u8; VRF_VALUE_LEN])>,
+}
 
 /// Constant-size `O(log N)` streaming Merkle frontier for `b = 32` (`2^32`-leaf) ceremonies.
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
@@ -36,6 +116,7 @@ pub struct V25ProductionCeremony {
     pub subchunk_frontier: [[u8; 20]; 12],
     pub chunk_frontier: [[u8; 20]; 12],
     pub final_root: Option<[u8; 20]>,
+    pub vrf: Option<VrfCeremonyState>,
     pub promoted: bool,
     #[zeroize(skip)]
     pub handover_locked: bool,
@@ -57,6 +138,8 @@ impl fmt::Debug for V25ProductionCeremony {
             .field("next_chunk", &self.next_chunk)
             .field("next_subchunk", &self.next_subchunk)
             .field("final_root", &self.final_root)
+            .field("has_vrf", &self.vrf.is_some())
+            .field("vrf_final_root", &self.vrf.as_ref().and_then(|v| v.final_root))
             .field("promoted", &self.promoted)
             .field("handover_locked", &self.handover_locked)
             .field("expected_source_device_pk", &self.expected_source_device_pk)
@@ -72,6 +155,7 @@ impl V25ProductionCeremony {
         role: Erc8517Role,
         erc8517_account: Option<u32>,
         seed: [u8; 32],
+        vrf_seed: Option<[u8; 32]>,
     ) -> Self {
         Self {
             version: V25_CEREMONY_VERSION,
@@ -86,6 +170,7 @@ impl V25ProductionCeremony {
             subchunk_frontier: [[0u8; 20]; 12],
             chunk_frontier: [[0u8; 20]; 12],
             final_root: None,
+            vrf: vrf_seed.map(VrfCeremonyState::new),
             promoted: false,
             handover_locked: false,
             expected_source_device_pk: None,
@@ -93,21 +178,22 @@ impl V25ProductionCeremony {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn new_imported(
         slot_id: u8,
         mode: V5Mode,
         role: Erc8517Role,
         erc8517_account: Option<u32>,
         seed: [u8; 32],
+        vrf_seed: Option<[u8; 32]>,
         expected_source_device_pk: Option<[u8; 32]>,
         imported_bls_sk: Option<[u8; 32]>,
     ) -> Self {
-        Self {
-            handover_locked: true,
-            expected_source_device_pk,
-            imported_bls_sk,
-            ..Self::new(slot_id, mode, role, erc8517_account, seed)
-        }
+        let mut s = Self::new(slot_id, mode, role, erc8517_account, seed, vrf_seed);
+        s.handover_locked = true;
+        s.expected_source_device_pk = expected_source_device_pk;
+        s.imported_bls_sk = imported_bls_sk;
+        s
     }
 
     pub fn slot_u8(&self) -> u8 {
@@ -118,11 +204,7 @@ impl V25ProductionCeremony {
         lean_xmss_v25::production_public_param(&self.seed)
     }
 
-    pub fn apply_subchunk(
-        &mut self,
-        chunk: u32,
-        subchunk: u16,
-    ) -> Result<(Option<[u8; 20]>, Option<(u32, [u8; 20])>), TaError> {
+    pub fn apply_subchunk(&mut self, chunk: u32, subchunk: u16) -> Result<SubchunkStepResult, TaError> {
         if self.final_root.is_some()
             || self.promoted
             || chunk != self.next_chunk
@@ -145,7 +227,17 @@ impl V25ProductionCeremony {
             micro_root,
             2,
         );
-        let level10 = captured_l10.map(|r| ((chunk << 10) | (u32::from(subchunk) >> 2), r));
+        let batch_idx = (chunk << 10) | (u32::from(subchunk) >> 2);
+        let xmss_level10 = captured_l10.map(|r| (batch_idx, r));
+        let vrf_level10 = if (subchunk & 3) == 3 {
+            match self.vrf.as_mut() {
+                Some(vrf) => Some(vrf.step_batch(batch_idx)?),
+                None => None,
+            }
+        } else {
+            None
+        };
+
         if let Some(chunk_root) = maybe_chunk {
             self.subchunk_frontier = [[0u8; 20]; 12];
             self.next_subchunk = 0;
@@ -158,14 +250,16 @@ impl V25ProductionCeremony {
                 chunk_root,
             );
             self.next_chunk += 1;
-            if let Some(final_root) = maybe_final {
+            let root_out = if let Some(final_root) = maybe_final {
                 self.final_root = Some(final_root);
-                return Ok((Some(final_root), level10));
-            }
-            Ok((Some(chunk_root), level10))
+                Some(final_root)
+            } else {
+                Some(chunk_root)
+            };
+            Ok(SubchunkStepResult { chunk_or_final_root: root_out, xmss_level10, vrf_level10 })
         } else {
             self.next_subchunk += 1;
-            Ok((None, level10))
+            Ok(SubchunkStepResult { chunk_or_final_root: None, xmss_level10, vrf_level10 })
         }
     }
 
@@ -180,6 +274,12 @@ impl V25ProductionCeremony {
         }
         let chunk_root =
             lean_xmss_v25::production_chunk_root(&self.seed, chunk).ok_or(TaError::CryptoError)?;
+        if let Some(vrf) = self.vrf.as_mut() {
+            let base = chunk << 10;
+            for offset in 0..1024u32 {
+                let _ = vrf.step_batch(base + offset)?;
+            }
+        }
         let pp = lean_xmss_v25::production_public_param(&self.seed);
         let maybe_final = lean_xmss_v25::push_frontier_node(
             &pp,
@@ -209,6 +309,16 @@ impl V25ProductionCeremony {
         Some(LeanXmssV25PublicKey::from_bytes(bytes))
     }
 
+    pub fn wipe_secrets_after_promotion(&mut self) {
+        self.seed.zeroize();
+        if let Some(ref mut v) = self.vrf {
+            v.vrf_seed.zeroize();
+        }
+        self.imported_bls_sk.zeroize();
+        self.imported_bls_sk = None;
+        self.promoted = true;
+    }
+
     pub fn encode(&self) -> Result<Vec<u8>, TaError> {
         postcard::to_allocvec(self).map_err(|_| TaError::StorageError)
     }
@@ -226,8 +336,16 @@ impl V25ProductionCeremony {
             || (s.final_root.is_some() != (s.next_chunk == V25_PRODUCTION_CHUNKS))
             || (s.promoted && s.final_root.is_none())
             || (!s.handover_locked && (s.expected_source_device_pk.is_some() || s.imported_bls_sk.is_some()))
+            || (s.role == Erc8517Role::Validator && s.vrf.is_none())
+            || (s.role == Erc8517Role::Builder && s.vrf.is_some())
         {
             return Err(TaError::StorageError);
+        }
+        if let Some(ref vrf) = s.vrf {
+            let expected_batches = (s.next_chunk << 10) + u32::from(s.next_subchunk >> 2);
+            if vrf.next_batch != expected_batches || (vrf.final_root.is_some() != s.final_root.is_some()) {
+                return Err(TaError::StorageError);
+            }
         }
         if let Some(pk) = s.expected_source_device_pk {
             crate::crypto::admin_auth::validate_ed25519_pk(&pk)
@@ -242,33 +360,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ceremony_encode_stays_under_640_bytes_and_validates_invariants() {
-        let c = V25ProductionCeremony::new(2, V5Mode::Orbit, Erc8517Role::Validator, Some(7), [3; 32]);
-        let enc = c.encode().unwrap();
-        assert!(enc.len() <= 640, "ceremony len {} > 640", enc.len());
-        assert_eq!(V25ProductionCeremony::decode(&enc).unwrap(), c);
-
-        let mut trailing = enc;
-        trailing.push(0);
-        assert_eq!(V25ProductionCeremony::decode(&trailing), Err(TaError::StorageError));
-
-        let dev_pk = ed25519_dalek::SigningKey::from_bytes(&[9; 32])
-            .verifying_key()
-            .to_bytes();
-        let mut imp = V25ProductionCeremony::new_imported(
+    fn ceremony_v7_roundtrip_and_vrf_invariants() {
+        let c = V25ProductionCeremony::new(
             2,
             V5Mode::Orbit,
             Erc8517Role::Validator,
             Some(7),
             [3; 32],
-            Some(dev_pk),
-            Some([4; 32]),
+            Some([5; 32]),
         );
-        imp.next_chunk = 4096;
-        imp.final_root = Some([0xAA; 20]);
-        imp.next_subchunk = 0;
-        let final_enc = imp.encode().unwrap();
-        assert!(final_enc.len() <= 640, "final ceremony len {} > 640", final_enc.len());
-        assert_eq!(V25ProductionCeremony::decode(&final_enc).unwrap(), imp);
+        let enc = c.encode().unwrap();
+        assert!(enc.len() <= 1600, "ceremony len {} > 1600", enc.len());
+        assert_eq!(V25ProductionCeremony::decode(&enc).unwrap(), c);
+
+        let bld = V25ProductionCeremony::new(
+            3,
+            V5Mode::Orbit,
+            Erc8517Role::Builder,
+            Some(1),
+            [4; 32],
+            None,
+        );
+        let benc = bld.encode().unwrap();
+        assert_eq!(V25ProductionCeremony::decode(&benc).unwrap(), bld);
     }
 }

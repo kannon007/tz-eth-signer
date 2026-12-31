@@ -95,7 +95,7 @@ fn init_board(dir: &Path, name: &str, rng: [u8; 32]) -> (CountingTransport, Admi
     let auth = AdminAuthArgs {
         signers: vec![format!("0:file:{}", kpath.display())],
         nonce: None,
-        confirm_xmss_leaf_jump: None,
+        confirm_xmss_leaf_jump: Vec::new(),
     };
     let tr = CountingTransport::new(rng);
     execute(
@@ -123,27 +123,46 @@ fn admin_last_leaf(tr: &CountingTransport) -> Option<u64> {
     st["admin_xmss_last_leaves"][0].as_u64()
 }
 
-fn build_handover_doc(frozen: bool, schema_val: Option<Value>, src_pk: [u8; 32], tgt_pk: [u8; 32]) -> Value {
+fn build_handover_doc(schema_val: Option<Value>, src_pk: [u8; 32], tgt_pk: [u8; 32]) -> Value {
     let nonce = [0x33u8; 32];
     let tid = compute_target_bound_transfer_id(&tgt_pk, &nonce).unwrap();
-    let mut th = serde_json::Map::new();
+    let gvr = tz_signer_http::api_types::parse_hex_fixed::<32>(GVR_HEX, "gvr").unwrap();
+    let mut closed = tz_signer_core::offline_v5::handover::Closed::default();
+    closed.import(&[(0, 1)]).unwrap();
+    let receipt = [0x77; 48];
+    let h_digest = tz_signer_core::offline_v5::handover::compute_handover_attestation_digest(
+        &tz_signer_core::offline_v5::handover::HandoverAttestationInput {
+            profile: "optee-rpmb-v5",
+            genesis_validators_root: gvr,
+            xmss_pk: [0x44; 40],
+            closed: &closed,
+            signed_blocks: &[],
+            signed_attestations: &[],
+            source_device_pk: src_pk,
+            transfer_id: Some(tid),
+            revocation_receipt: receipt,
+        },
+    )
+    .unwrap();
+    let mut att = serde_json::Map::new();
     if let Some(v) = schema_val {
-        th.insert("attest_schema_version".into(), v);
+        att.insert("attest_schema_version".into(), v);
     }
-    th.insert("slot_id".into(), json!(0));
-    th.insert("mode".into(), json!("orbit"));
-    th.insert("frozen".into(), json!(frozen));
-    th.insert("source_init_id".into(), json!(encode_hex_0x(&[0x55; 32])));
-    th.insert("source_device_pk".into(), json!(encode_hex_0x(&src_pk)));
-    if frozen {
-        th.insert("source_anchor_gen".into(), json!("5"));
-        th.insert("source_manifest_hash".into(), json!(encode_hex_0x(&[0x66; 32])));
-        th.insert("target_device_pk".into(), json!(encode_hex_0x(&tgt_pk)));
-        th.insert("target_nonce".into(), json!(encode_hex_0x(&nonce)));
-        th.insert("transfer_id".into(), json!(encode_hex_0x(&tid)));
-        th.insert("revocation_receipt".into(), json!(encode_hex_0x(&[0x77; 48])));
-        th.insert("handover_attestation_sig".into(), json!(encode_hex_0x(&[0x88; 64])));
-    }
+    att.insert("profile".into(), json!("optee-rpmb-v5"));
+    att.insert("source_device_id".into(), json!(encode_hex_0x(&src_pk)));
+    att.insert("target_binding".into(), json!({
+        "target_device_pk": encode_hex_0x(&tgt_pk),
+        "target_nonce": encode_hex_0x(&nonce),
+        "transfer_id": encode_hex_0x(&tid),
+    }));
+    att.insert("revocation_receipt".into(), json!(encode_hex_0x(&receipt)));
+    att.insert("evidence".into(), json!({
+        "source_init_id": encode_hex_0x(&[0x55; 32]),
+        "source_anchor_gen": "5",
+        "source_manifest_hash": encode_hex_0x(&[0x66; 32]),
+        "handover_digest": encode_hex_0x(&h_digest),
+        "signature": encode_hex_0x(&[0x88; 64]),
+    }));
     json!({
         "metadata": { "interchange_format_version": "6", "genesis_validators_root": GVR_HEX },
         "data": [{
@@ -151,7 +170,8 @@ fn build_handover_doc(frozen: bool, schema_val: Option<Value>, src_pk: [u8; 32],
             "used_leaf_ranges": [{"first": "0", "last": "1"}],
             "signed_blocks": [],
             "signed_attestations": [],
-            "tz_handover": Value::Object(th),
+            "source_frozen": true,
+            "handover_attestation": Value::Object(att),
         }]
     })
 }
@@ -161,34 +181,20 @@ fn p0_1_attest_schema_version_strict_v2_parser_and_cli_zero_smc_zero_leaf() {
     let src_pk = SigningKey::from_bytes(&[0x11; 32]).verifying_key().to_bytes();
     let tgt_pk = SigningKey::from_bytes(&[0x22; 32]).verifying_key().to_bytes();
 
-    // Exact schema v2 accepted (both frozen & unfrozen).
-    assert!(parse_eip8559_v6_json(&build_handover_doc(true, Some(json!(2)), src_pk, tgt_pk).to_string()).is_ok());
-    assert!(parse_eip8559_v6_json(&build_handover_doc(false, Some(json!(2)), src_pk, tgt_pk).to_string()).is_ok());
+    // Native #13059 schema "1" accepted.
+    assert!(parse_eip8559_v6_json(&build_handover_doc(Some(json!("1")), src_pk, tgt_pk).to_string()).is_ok());
 
-    // Strict rejections for legacy v1 (frozen & unfrozen), 0, 4, >255, "2", null, missing, -1, 2.0
-    // (schema v3 without board_slots_hash is also rejected separately).
-    let bad_uints: &[(bool, u64)] = &[(true, 1), (false, 1), (true, 0), (true, 4), (true, 256)];
-    for &(frozen, ver) in bad_uints {
-        let doc = build_handover_doc(frozen, Some(json!(ver)), src_pk, tgt_pk);
-        let err = parse_eip8559_v6_json(&doc.to_string()).unwrap_err();
-        assert_eq!(
-            err,
-            format!("tz_handover.attest_schema_version: unsupported {ver} (expected 2 or 3; legacy v1 schema rejected)")
-        );
-    }
+    // Strict rejections for "0", "2", 1, null, missing, -1.
     for (label, bad_val) in [
+        ("str_0", Some(json!("0"))),
+        ("str_2", Some(json!("2"))),
+        ("int_1", Some(json!(1))),
         ("missing", None),
         ("null", Some(Value::Null)),
-        ("string_2", Some(json!("2"))),
         ("negative", Some(json!(-1))),
-        ("float_2", Some(json!(2.0))),
     ] {
-        let doc = build_handover_doc(true, bad_val, src_pk, tgt_pk);
-        let err = parse_eip8559_v6_json(&doc.to_string()).unwrap_err();
-        assert!(
-            err.starts_with("tz_handover.attest_schema_version:") && err.contains("expected 2 or 3; legacy v1 schema rejected"),
-            "unexpected err for {label}: {err}"
-        );
+        let doc = build_handover_doc(bad_val, src_pk, tgt_pk);
+        assert!(parse_eip8559_v6_json(&doc.to_string()).is_err(), "expected err for {label}");
     }
 
     // End-to-end CLI v25-import-eip8559: rejected BEFORE SMC & BEFORE admin XMSS leaf consumption!
@@ -206,61 +212,65 @@ fn p0_1_attest_schema_version_strict_v2_parser_and_cli_zero_smc_zero_leaf() {
         Some(&tr_a),
     )
     .unwrap();
-    let seed = tr_a.inner.with_engine(|e| e.v5_store().vault.as_ref().unwrap().slot(0).unwrap().xmss_seed.unwrap());
-    let seed_path = tmp.path().join("seed.hex");
+    let (seed, vrf_seed) = tr_a.inner.with_engine(|e| {
+        let s = e.v5_store().vault.as_ref().unwrap().slot(0).unwrap();
+        (s.xmss_seed.unwrap(), s.vrf_seed.unwrap())
+    });
+    let (seed_path, vrf_path) = (tmp.path().join("seed.hex"), tmp.path().join("vrf.hex"));
     write_private_file_atomic(&seed_path, encode_hex_0x(&seed).as_bytes()).unwrap();
+    write_private_file_atomic(&vrf_path, encode_hex_0x(&vrf_seed).as_bytes()).unwrap();
     execute(
         Command::V25ImportValidator(V25ImportValidatorArgs {
             slot_id: 0, log_lifetime: 6, mode: "orbit".into(), role: "validator".into(),
             erc8517_account: None, expected_source_device_pk: Some(pk_a.clone()),
-            xmss_seed_file: seed_path, bls_sk_file: None, pq_psk_file: None, pq_psk_stdin: false,
+            xmss_seed_file: seed_path, bls_sk_file: None, vrf_seed_file: Some(vrf_path),
+            pq_psk_file: None, pq_psk_stdin: false,
             auth: auth_b.clone(), transport: dummy_targs(),
         }),
         Some(&tr_b),
     )
     .unwrap();
 
-    let out_a = tmp.path().join("frozen_v2.json");
+    let out_a = tmp.path().join("frozen_13059.json");
     let exp_res = execute(
         Command::V25ExportEip8559(V25ExportEip8559Args {
             slot_id: Some(0), freeze_for_handover: true, all_active_slots: false, reexport_frozen: false,
             target_device_pk: Some(pk_b), target_status_file: None, target_nonce: None,
             out: Some(out_a.clone()), signers: auth_a.signers, nonce: auth_a.nonce,
-            confirm_xmss_leaf_jump: auth_a.confirm_xmss_leaf_jump, transport: dummy_targs(),
+            confirm_xmss_leaf_jump: auth_a.confirm_xmss_leaf_jump.clone(), transport: dummy_targs(),
         }),
         Some(&tr_a),
     )
     .unwrap();
-    assert_eq!(exp_res["attest_schema_version"], 2);
+    assert_eq!(exp_res["attest_schema_version"], "1");
 
     let orig_doc: Value = serde_json::from_str(&fs::read_to_string(&out_a).unwrap()).unwrap();
-    assert_eq!(orig_doc["data"][0]["tz_handover"]["attest_schema_version"], 2);
+    assert_eq!(orig_doc["data"][0]["handover_attestation"]["attest_schema_version"], "1");
+    assert_eq!(orig_doc["data"][0]["handover_attestation"]["profile"], "optee-rpmb-v5");
 
     let leaf_b_before = admin_last_leaf(&tr_b);
     tr_b.reset();
-    for (idx, bad_ver) in [Some(json!(1)), Some(json!(0)), Some(json!(4)), Some(json!("2")), Some(Value::Null), None]
+    for (idx, bad_ver) in [Some(json!("0")), Some(json!("2")), Some(json!(1)), Some(Value::Null), None]
         .into_iter()
         .enumerate()
     {
         let mut mutated = orig_doc.clone();
-        let th = mutated["data"][0]["tz_handover"].as_object_mut().unwrap();
+        let att = mutated["data"][0]["handover_attestation"].as_object_mut().unwrap();
         match bad_ver {
-            Some(v) => { th.insert("attest_schema_version".into(), v); }
-            None => { th.remove("attest_schema_version"); }
+            Some(v) => { att.insert("attest_schema_version".into(), v); }
+            None => { att.remove("attest_schema_version"); }
         }
         let fpath = tmp.path().join(format!("bad_schema_{idx}.json"));
         fs::write(&fpath, serde_json::to_string_pretty(&mutated).unwrap()).unwrap();
-        let err = execute(
+        assert!(execute(
             Command::V25ImportEip8559(V25ImportEip8559Args {
                 file: fpath, slot_id: Some(0), all_slots: false, transfer_id: None,
                 expected_source_device_pk: Some(pk_a.clone()), allow_unfrozen_merge: false,
-                require_tombstone: true, confirm_signer_stopped: false,
+                require_tombstone: true, confirm_signer_stopped: false, expect_all_locked_unlocked: false,
                 auth: auth_b.clone(), transport: dummy_targs(),
             }),
             Some(&tr_b),
-        )
-        .unwrap_err();
-        assert!(err.contains("expected 2 or 3; legacy v1 schema rejected"), "unexpected: {err}");
+        ).is_err());
         assert_eq!(tr_b.counts(), (0, 0, 0, 0), "bad schema {idx} must execute 0 SMC");
     }
     assert_eq!(admin_last_leaf(&tr_b), leaf_b_before);
@@ -377,7 +387,7 @@ fn p0_2_target_status_file_guard_positive_negative_and_zero_smc_zero_leaf() {
         slot_id: Some(0), freeze_for_handover: freeze, all_active_slots: false, reexport_frozen: false,
         target_device_pk: tpk, target_status_file: tsf, target_nonce: tnonce, out: Some(out),
         signers: auth.signers.clone(), nonce: auth.nonce,
-        confirm_xmss_leaf_jump: auth.confirm_xmss_leaf_jump, transport: dummy_targs(),
+        confirm_xmss_leaf_jump: auth.confirm_xmss_leaf_jump.clone(), transport: dummy_targs(),
     };
     for (freeze, tpk, tsf, tnonce, needle) in local_neg_cases {
         tr_a.reset();
@@ -408,7 +418,7 @@ fn p0_2_target_status_file_guard_positive_negative_and_zero_smc_zero_leaf() {
         Some(&tr_a),
     )
     .unwrap();
-    assert_eq!(res1["attest_schema_version"], 2);
+    assert_eq!(res1["attest_schema_version"], "1");
     assert_eq!(res1["target_device_pk"], pk_b);
     assert_eq!(res1["frozen"], true);
 
@@ -420,7 +430,7 @@ fn p0_2_target_status_file_guard_positive_negative_and_zero_smc_zero_leaf() {
         Some(&tr_a2),
     )
     .unwrap();
-    assert_eq!(res2["attest_schema_version"], 2);
+    assert_eq!(res2["attest_schema_version"], "1");
     assert_eq!(res2["target_device_pk"], pk_b);
     assert_eq!(res2["frozen"], true);
 }

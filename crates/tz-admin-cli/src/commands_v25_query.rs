@@ -178,6 +178,7 @@ pub(crate) fn format_v25_validator_info(v: &ValidatorPubkeyInfoV25) -> Value {
         "slot_id": v.slot_id.0,
         "bls_pk": v.bls_pk.map(|b| encode_hex_0x(&b)),
         "xmss_pk": v.xmss_pk.as_ref().map(|x| encode_hex_0x(x.as_bytes())),
+        "vrf_root": v.vrf_root.map(|r| encode_hex_0x(&r)),
         "xmss_root_finalized": v.xmss_root_finalized,
     })
 }
@@ -194,6 +195,7 @@ pub(crate) fn run_v25_status(tr: &dyn TeeTransport) -> Result<Value, String> {
                 "role": format_erc8517_role(s.role),
                 "erc8517_account": s.erc8517_account,
                 "xmss_pk": s.xmss_pk.as_ref().map(|x| encode_hex_0x(x.as_bytes())),
+                "vrf_root": s.vrf_root.map(|r| encode_hex_0x(&r)),
                 "finalized": s.finalized,
                 "tombstoned": s.tombstoned,
                 "dpa_strikes": s.dpa_strikes,

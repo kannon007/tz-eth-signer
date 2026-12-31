@@ -1,34 +1,37 @@
 //! Whole-board multi-slot atomic freeze (`v25-export-eip8559 --freeze-for-handover` without
 //! `--slot-id` or with `--all-active-slots`), read-only F3 idempotent re-export
-//! (`--reexport-frozen --out <path>`), and multi-slot import (`v25-import-eip8559 --all-slots`).
+//! (`--reexport-frozen --out <path>`), and multi-slot import (`v25-import-eip8559 --all-slots`),
+//! emitting native `ethereum/EIPs#13059` (`attest_schema_version = "1"`, `profile = "optee-rpmb-v5"`).
 
 use std::io;
 use std::path::Path;
 
 use serde_json::{json, Value};
-use tz_signer_core::offline_v5::handover::{compute_target_bound_transfer_id, EIP8559_VERSION};
-use tz_signer_core::offline_v5::handover_board::HANDOVER_ATTEST_SCHEMA_VERSION_V3;
+use tz_signer_core::offline_v5::handover::{
+    compute_target_bound_transfer_id, ATTEST_SCHEMA_VERSION_V1, EIP8559_VERSION,
+};
 use tz_signer_http::api_types::encode_hex_0x;
 use tz_signer_http::transport::{decode_ta_result, invoke_ta_empty, TeeTransport};
 use tz_signer_wire::pq_v25::{AdminActionV25, AdminResponseV25, Erc8517Role, V25_PUBLIC_KEY_LEN};
 use tz_signer_wire::pq_v25_handover::{
-    Eip8559BoardFreezeRequestV25, Eip8559BoardFreezeResponseV25,
+    Eip8559BoardFreezeRequestV25, Eip8559BoardFreezeResponseV25, SlotHandoverStateV25,
 };
 use tz_signer_wire::{CMD_ADMIN_V25, CMD_GET_FROZEN_BUNDLE_V25};
 
 use crate::cli::AdminAuthArgs;
 use crate::cli_v25::{V25ExportEip8559Args, V25ImportEip8559Args};
 use crate::client::{probe_private_file_writable, write_private_file_atomic};
-use crate::commands_v25::{build_v25_admin_frame, fetch_v25_status, format_v5_mode};
-use crate::commands_v25_eip8559::import_single_resolved_slot;
+use crate::commands_v25::{build_v25_admin_frame, fetch_v25_status};
+use crate::commands_v25_eip8559::{execute_prepared_eip8559_import, prepare_eip8559_import_request};
+use crate::eip8559_ext_codec::build_optee_handover_attestation;
 use crate::eip8559_v6_json::{
     persist_eip8559_export_output, resolve_eip8559_target, Eip8559DataItemJson, Eip8559DocumentV6,
     Eip8559LeafRangeJson, Eip8559MetadataV6, Eip8559SignedAttestationJson, Eip8559SignedBlockJson,
-    ParsedEip8559DocumentV6, TzHandoverExtensionJson,
+    ParsedEip8559DocumentV6,
 };
 
-/// Converts a whole-board `Eip8559BoardFreezeResponseV25` (`attest_schema_version = 3`) into a
-/// canonical EIP-8559 Draft v6 JSON document (`data[]` sorted ascending by `pubkey`).
+/// Converts a whole-board `Eip8559BoardFreezeResponseV25` into a native `#13059` EIP-8559 v6
+/// JSON document (`data[]` sorted ascending by `pubkey`, per-slot `H_handover[i]` signature).
 pub fn build_eip8559_v6_board_document(
     resp: &Eip8559BoardFreezeResponseV25,
 ) -> Result<Eip8559DocumentV6, String> {
@@ -64,29 +67,25 @@ pub fn build_eip8559_v6_board_document(
                 s.slot_id
             ));
         }
-        let tz_handover = TzHandoverExtensionJson {
-            attest_schema_version: HANDOVER_ATTEST_SCHEMA_VERSION_V3,
-            slot_id: s.slot_id,
-            mode: format_v5_mode(s.mode).into(),
-            frozen: true,
-            source_init_id: encode_hex_0x(&resp.source_init_id),
-            source_device_pk: encode_hex_0x(&resp.source_device_pk),
-            source_anchor_gen: Some(resp.source_anchor_gen.to_string()),
-            source_manifest_hash: Some(encode_hex_0x(&resp.source_manifest_hash)),
-            target_device_pk: Some(encode_hex_0x(&resp.target_device_pk)),
-            target_nonce: Some(encode_hex_0x(&resp.target_nonce)),
-            transfer_id: Some(encode_hex_0x(&resp.transfer_id)),
-            revocation_receipt: Some(encode_hex_0x(&resp.revocation_receipt)),
-            handover_attestation_sig: Some(encode_hex_0x(&resp.handover_attestation_sig)),
-            board_slots_hash: Some(encode_hex_0x(&resp.board_slots_hash)),
-            slot_digest: Some(encode_hex_0x(&s.slot_digest)),
-        };
+        let att = build_optee_handover_attestation(
+            &resp.source_device_pk,
+            &resp.target_device_pk,
+            &resp.target_nonce,
+            &resp.transfer_id,
+            &resp.revocation_receipt,
+            &resp.source_init_id,
+            resp.source_anchor_gen,
+            &resp.source_manifest_hash,
+            &s.handover_digest,
+            &s.handover_attestation_sig,
+        );
         data.push(Eip8559DataItemJson {
             pubkey: encode_hex_0x(s.xmss_pk.as_bytes()),
             used_leaf_ranges,
             signed_blocks,
             signed_attestations,
-            tz_handover: Some(tz_handover),
+            source_frozen: Some(true),
+            handover_attestation: Some(att),
         });
     }
     Ok(Eip8559DocumentV6 {
@@ -105,7 +104,7 @@ pub(crate) fn export_auth_args(args: &V25ExportEip8559Args) -> Result<AdminAuthA
     Ok(AdminAuthArgs {
         signers: args.signers.clone(),
         nonce: args.nonce,
-        confirm_xmss_leaf_jump: args.confirm_xmss_leaf_jump,
+        confirm_xmss_leaf_jump: args.confirm_xmss_leaf_jump.clone(),
     })
 }
 
@@ -143,7 +142,7 @@ pub(crate) fn run_v25_reexport_frozen(
     Ok(json!({
         "reexported": true,
         "interchange_format_version": doc.metadata.interchange_format_version,
-        "attest_schema_version": resp.attest_schema_version,
+        "attest_schema_version": resp.attest_schema_version.to_string(),
         "genesis_validators_root": doc.metadata.genesis_validators_root,
         "slot_count": resp.slots.len(),
         "frozen": true,
@@ -154,9 +153,7 @@ pub(crate) fn run_v25_reexport_frozen(
         "target_device_pk": encode_hex_0x(&resp.target_device_pk),
         "target_nonce": encode_hex_0x(&resp.target_nonce),
         "transfer_id": encode_hex_0x(&resp.transfer_id),
-        "board_slots_hash": encode_hex_0x(&resp.board_slots_hash),
         "revocation_receipt": encode_hex_0x(&resp.revocation_receipt),
-        "handover_attestation_sig": encode_hex_0x(&resp.handover_attestation_sig),
         "out_file": out_path.display().to_string(),
     }))
 }
@@ -224,7 +221,7 @@ pub(crate) fn run_v25_export_board_freeze(
 
     Ok(json!({
         "interchange_format_version": doc.metadata.interchange_format_version,
-        "attest_schema_version": HANDOVER_ATTEST_SCHEMA_VERSION_V3,
+        "attest_schema_version": ATTEST_SCHEMA_VERSION_V1.to_string(),
         "genesis_validators_root": doc.metadata.genesis_validators_root,
         "slot_count": resp.slots.len(),
         "frozen": true,
@@ -235,9 +232,7 @@ pub(crate) fn run_v25_export_board_freeze(
         "target_device_pk": encode_hex_0x(&resp.target_device_pk),
         "target_nonce": encode_hex_0x(&resp.target_nonce),
         "transfer_id": encode_hex_0x(&resp.transfer_id),
-        "board_slots_hash": encode_hex_0x(&resp.board_slots_hash),
         "revocation_receipt": encode_hex_0x(&resp.revocation_receipt),
-        "handover_attestation_sig": encode_hex_0x(&resp.handover_attestation_sig),
         "out_file": out_path.display().to_string(),
         "v25_admin_nonce": nonce,
     }))
@@ -254,6 +249,57 @@ pub(crate) fn run_v25_import_all_slots(
     if parsed.entries.is_empty() {
         return Err("EIP-8559 data[] is empty".into());
     }
+
+    // Whole-batch pre-check BEFORE issuing the 1st TA import SMC:
+    // 1. Validate uniform frozen state, strict ascending pubkey order, and identical shared fields.
+    let all_frozen = parsed.entries[0].source_frozen;
+    if parsed.entries.iter().any(|e| e.source_frozen != all_frozen) {
+        return Err(
+            "EIP-8559 --all-slots pre-check failed: mixed source_frozen values across data[] entries"
+                .into(),
+        );
+    }
+    if all_frozen {
+        for w in parsed.entries.windows(2) {
+            if w[0].pubkey >= w[1].pubkey {
+                return Err(
+                    "EIP-8559 --all-slots pre-check failed: frozen data[] pubkeys must be strictly ascending"
+                        .into(),
+                );
+            }
+        }
+        let first_att = parsed.entries[0]
+            .handover_attestation
+            .as_ref()
+            .ok_or_else(|| "EIP-8559 --all-slots pre-check failed: missing handover_attestation".to_string())?;
+        for (i, entry) in parsed.entries.iter().enumerate().skip(1) {
+            let att = entry.handover_attestation.as_ref().ok_or_else(|| {
+                format!("EIP-8559 --all-slots pre-check failed: data[{i}] missing handover_attestation")
+            })?;
+            if att.profile != first_att.profile
+                || att.source_device_pk != first_att.source_device_pk
+                || att.target_device_pk != first_att.target_device_pk
+                || att.target_nonce != first_att.target_nonce
+                || att.transfer_id != first_att.transfer_id
+                || att.revocation_receipt != first_att.revocation_receipt
+                || att.source_init_id != first_att.source_init_id
+                || att.source_anchor_gen != first_att.source_anchor_gen
+                || att.source_manifest_hash != first_att.source_manifest_hash
+            {
+                return Err(format!(
+                    "EIP-8559 --all-slots pre-check failed: data[{i}] shared handover_attestation fields differ from data[0]"
+                ));
+            }
+        }
+    }
+
+    // 2. Validate admin signer specs & jump confirmations upfront before any SMC.
+    let _ = crate::v25_admin_journal::ConfirmLeafJumps::parse(&args.auth.confirm_xmss_leaf_jump)?;
+    for s in &args.auth.signers {
+        let _ = crate::ceremony::load_signer_spec(s)?;
+    }
+
+    // 3. Fetch status once and resolve + pre-validate EVERY slot mapping & request before SMC #1.
     let pre_status = fetch_v25_status(tr)?;
     let mut known_slots: Vec<(u8, [u8; V25_PUBLIC_KEY_LEN])> = Vec::new();
     for s in &pre_status.slots {
@@ -263,26 +309,67 @@ pub(crate) fn run_v25_import_all_slots(
             }
         }
     }
-
-    let mut results = Vec::with_capacity(parsed.entries.len());
-    let mut next_nonce_override = args.auth.nonce;
-    for entry in &parsed.entries {
+    let mut prepared = Vec::with_capacity(parsed.entries.len());
+    let mut seen_slot_ids = std::collections::BTreeSet::new();
+    for (idx, entry) in parsed.entries.iter().enumerate() {
         let slot_id = known_slots
             .iter()
             .find(|(_, pk)| *pk == entry.pubkey)
             .map(|(sid, _)| *sid)
             .ok_or_else(|| {
                 format!(
-                    "EIP-8559 pubkey {} does not match any slot on target TA",
+                    "EIP-8559 --all-slots pre-check failed at data[{idx}]: pubkey {} does not match any slot on target TA (0 slots committed)",
                     encode_hex_0x(&entry.pubkey)
                 )
             })?;
-        let resolved = resolve_eip8559_target(parsed, Some(slot_id), &known_slots)?;
-        let res = import_single_resolved_slot(tr, args, parsed, resolved, next_nonce_override)?;
-        if let Some(n) = next_nonce_override {
-            next_nonce_override = Some(n.checked_add(1).ok_or("admin nonce overflow")?);
+        if !seen_slot_ids.insert(slot_id) {
+            return Err(format!(
+                "EIP-8559 --all-slots pre-check failed: duplicate target slot_id {slot_id} (0 slots committed)"
+            ));
         }
-        results.push(res);
+        let resolved = resolve_eip8559_target(parsed, Some(slot_id), &known_slots)?;
+        let req = prepare_eip8559_import_request(&pre_status, args, parsed, resolved)?;
+        prepared.push((slot_id, req));
+    }
+
+    // 4. All entries passed pre-check -> submit TA imports sequentially with explicit partial-resume guidance.
+    let mut results = Vec::with_capacity(prepared.len());
+    let mut committed_slots: Vec<u8> = Vec::new();
+    let mut next_nonce_override = args.auth.nonce;
+    for (slot_id, req) in prepared {
+        match execute_prepared_eip8559_import(tr, args, req, next_nonce_override) {
+            Ok(res) => {
+                committed_slots.push(slot_id);
+                if let Some(n) = next_nonce_override {
+                    next_nonce_override = Some(n.checked_add(1).ok_or("admin nonce overflow")?);
+                }
+                results.push(res);
+            }
+            Err(err) => {
+                if committed_slots.is_empty() {
+                    return Err(err);
+                }
+                return Err(format!(
+                    "EIP-8559 --all-slots partially completed (committed slots={committed_slots:?}) before failing on slot {slot_id}: {err}; resume remaining locked slots individually with `v25-import-eip8559 --file {} --slot-id <id> --require-tombstone` or re-run `--all-slots --confirm-signer-stopped`",
+                    args.file.display()
+                ));
+            }
+        }
+    }
+
+    if args.expect_all_locked_unlocked {
+        let post = fetch_v25_status(tr)?;
+        let still_locked: Vec<u8> = post
+            .slots
+            .iter()
+            .filter(|s| s.handover_state == SlotHandoverStateV25::HandoverLocked)
+            .map(|s| s.slot_id)
+            .collect();
+        if !still_locked.is_empty() {
+            return Err(format!(
+                "--expect-all-locked-unlocked failed: slots {still_locked:?} remain HandoverLocked"
+            ));
+        }
     }
 
     Ok(json!({

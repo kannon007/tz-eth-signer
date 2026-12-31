@@ -48,6 +48,8 @@ pub struct V5SdirEntry {
     pub bls_pk: Option<Bytes48>,
     #[serde(with = "opt_bytes40")]
     pub xmss_pk: Option<[u8; 40]>,
+    #[serde(with = "opt_bytes40")]
+    pub vrf_root: Option<[u8; 40]>,
     pub xmss_finalized: bool,
     pub registered: bool,
     pub tombstoned: bool,
@@ -134,6 +136,19 @@ impl SDirV5 {
         for (i, e) in sd.entries.iter().enumerate() {
             if usize::from(e.slot_id) >= V5_MAX_VALIDATORS {
                 return Err(TaError::StorageError);
+            }
+            match e.role {
+                Erc8517Role::Validator if e.xmss_finalized => {
+                    if e.vrf_root.is_none_or(|vr| vr == [0u8; 40]) {
+                        return Err(TaError::StorageError);
+                    }
+                }
+                Erc8517Role::Builder => {
+                    if e.vrf_root.is_some() {
+                        return Err(TaError::StorageError);
+                    }
+                }
+                _ => {}
             }
             for o in &sd.entries[i + 1..] {
                 if o.slot_id == e.slot_id {

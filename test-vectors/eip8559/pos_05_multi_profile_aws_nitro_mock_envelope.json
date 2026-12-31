@@ -1,0 +1,47 @@
+{
+  "metadata": {
+    "interchange_format_version": "6",
+    "genesis_validators_root": "0x212f13fc4df078b6cb7db228f1c8307566dcecf900867401a92023d7ba99cb5f"
+  },
+  "data": [
+    {
+      "pubkey": "0x1c7af7669319abefa999ee5a6a8b5e5c34d93aa0491ae13eff8662f1545b2d018864c4d1abd400ba",
+      "used_leaf_ranges": [
+        {
+          "first": "0",
+          "last": "7"
+        }
+      ],
+      "signed_blocks": [
+        {
+          "slot": "96"
+        }
+      ],
+      "signed_attestations": [
+        {
+          "source_epoch": "2",
+          "target_epoch": "3"
+        }
+      ],
+      "source_frozen": true,
+      "handover_attestation": {
+        "attest_schema_version": "1",
+        "profile": "aws-nitro-v1",
+        "source_device_id": "0x9ecbf4289f34f78b32c55fec59ba2c4ece07c8e3563df58582b980d0b1224916",
+        "target_binding": {
+          "target_device_pk": "0x2f565925b49fc5f3168c928303d0318325c0ee47ab108bf77f0aa4da7a29b222",
+          "target_nonce": "0x78af604e68e7cfe378431976e68c1111193d99335cf7464a53f49a40f42247d6",
+          "transfer_id": "0x84299897c6dfa5df8f88299d914f884aaf67ad75a586f1d2a4659329fcf11a10"
+        },
+        "revocation_receipt": "0x12bf69e61d1df5c390ec9e958ae7b1348fca350725027546d51359674fddab1084299897c6dfa5df8f88299d914f884aaf67ad75a586f1d2a4659329fcf11a10",
+        "evidence": {
+          "enclave_pcr0": "0xdc235cc055390e549646a78dbd13f5f0cb729bd9f0fc1268adc2d81fb2417503437851a9a79fafa4788ee4713059dbad",
+          "kms_key_arn_hash": "0x7c1df1452dd2ff74b31a7659def99fb854abaa42aeb1914de2cd4ad2e64ffdd7",
+          "cose_sign1_mock_envelope": "0x8cff45137affba7dff7fc502d6cf18bba6c3033e4fa1c510f465877cd72091c6",
+          "envelope_note": "Deterministic mock COSE_Sign1 structural test envelope (not an AWS Nitro Root CA cert chain).",
+          "handover_digest": "0x5549fea452d9f9e17448151040a604e1f838d647b7576513d13ba92362688d83"
+        }
+      }
+    }
+  ]
+}

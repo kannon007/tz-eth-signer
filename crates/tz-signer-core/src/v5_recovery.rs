@@ -18,8 +18,10 @@ use zeroize::Zeroizing;
 
 use crate::crypto::admin_auth::{validate_ed25519_pk, X25519SecretKey};
 use crate::crypto::bls::BlsSecretKey;
+use crate::crypto::lean_vrf::vrf_pruned_root_and_l10_cache;
 use crate::ledger::storage::SecureStorage;
 use crate::v25_state::V25ProductionCeremony;
+use crate::v5_cache::{write_pcache, write_vrfcache};
 use crate::v5_commit::advance_cursors_past_closed;
 use crate::v5_pop::slot_coverage_end;
 use crate::v5_store::V5CleanSlateStore;
@@ -85,6 +87,11 @@ pub fn execute_import_validator_v5<S: SecureStorage>(
     if bool::from(secret.xmss_seed.ct_eq(&[0u8; 32])) {
         return Err(TaError::PolicyViolation);
     }
+    let vrf_seed = match (req.role, secret.vrf_seed) {
+        (Erc8517Role::Validator, Some(vs)) if !bool::from(vs.ct_eq(&[0u8; 32])) => Some(vs),
+        (Erc8517Role::Builder, None) => None,
+        _ => return Err(TaError::PolicyViolation),
+    };
     let (bls_sk, bls_pk) = match (req.role, secret.bls_sk) {
         (Erc8517Role::Builder, Some(_)) => return Err(TaError::PolicyViolation),
         (_, None) => (None, None),
@@ -108,6 +115,7 @@ pub fn execute_import_validator_v5<S: SecureStorage>(
             req.role,
             req.erc8517_account,
             secret.xmss_seed,
+            vrf_seed,
             req.expected_source_device_pk,
             bls_sk,
         );
@@ -123,7 +131,18 @@ pub fn execute_import_validator_v5<S: SecureStorage>(
     if sdir.has_xmss_pk(&pk_bytes) {
         return Err(TaError::PolicyViolation);
     }
-    V5CleanSlateStore::write_pcache(storage, req.slot_id, cache.as_slice())?;
+    let vrf_root = if let Some(vs) = vrf_seed {
+        let (root, vcache) =
+            vrf_pruned_root_and_l10_cache(&vs, req.log_lifetime).ok_or(TaError::CapacityExceeded)?;
+        if root == [0u8; 40] {
+            return Err(TaError::CryptoError);
+        }
+        write_vrfcache(storage, req.slot_id, &vcache)?;
+        Some(root)
+    } else {
+        None
+    };
+    write_pcache(storage, req.slot_id, cache.as_slice())?;
 
     let mut next_sdir = sdir.clone();
     next_sdir.directory_gen = next_sdir
@@ -136,6 +155,7 @@ pub fn execute_import_validator_v5<S: SecureStorage>(
         mode: req.mode,
         bls_pk,
         xmss_pk: Some(pk_bytes),
+        vrf_root,
         xmss_finalized: true,
         registered: true,
         tombstoned: false,
@@ -149,6 +169,8 @@ pub fn execute_import_validator_v5<S: SecureStorage>(
         bls_pk,
         xmss_seed: Some(secret.xmss_seed),
         xmss_pk: Some(pk_bytes),
+        vrf_seed,
+        vrf_root,
         log_lifetime: req.log_lifetime,
         role: req.role,
         erc8517_account: req.erc8517_account,
@@ -176,6 +198,7 @@ pub fn execute_import_validator_v5<S: SecureStorage>(
         slot_id: ValidatorSlotId(u16::from(req.slot_id)),
         bls_pk,
         xmss_pk: Some(LeanXmssV25PublicKey::from_bytes(pk_bytes)),
+        vrf_root,
         xmss_root_finalized: true,
     }))
 }
@@ -218,11 +241,10 @@ fn validate_skip_coverage(
             (Erc8517Role::Validator, _) => 1u64
                 .checked_add(min_epoch.max(min_target_epoch.map_or(0, |t| t.saturating_add(1))))
                 .ok_or(TaError::PolicyViolation)?,
-            (Erc8517Role::Builder, _) if min_epoch >= 1 => 1u64
+            (Erc8517Role::Builder, _) => 1u64
                 .checked_add(min_epoch)
                 .ok_or(TaError::PolicyViolation)?
                 .max(2),
-            (Erc8517Role::Builder, _) => 1,
         };
         if prefix_end < req_end {
             return Err(TaError::PolicyViolation);

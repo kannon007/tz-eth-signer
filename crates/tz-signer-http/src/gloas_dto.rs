@@ -45,7 +45,7 @@ impl From<WithdrawalDto> for Withdrawal {
 }
 
 #[derive(Deserialize)]
-struct ExecPayloadGloasDto {
+pub(crate) struct ExecPayloadGloasDto {
     #[serde(with = "eth_serde::hex_fixed")] parent_hash: Bytes32,
     #[serde(with = "eth_serde::hex_fixed")] fee_recipient: Bytes20,
     #[serde(with = "eth_serde::hex_fixed")] state_root: Bytes32,
@@ -80,18 +80,33 @@ impl From<ExecPayloadGloasDto> for ExecutionPayloadGloas {
 }
 
 #[derive(Deserialize)]
-struct DepReqDto { #[serde(with = "eth_serde::hex_fixed")] pubkey: Bytes48, #[serde(with = "eth_serde::hex_fixed")] withdrawal_credentials: Bytes32, #[serde(with = "eth_serde::u64_val")] amount: u64, #[serde(with = "eth_serde::hex_fixed")] signature: Bytes96, #[serde(with = "eth_serde::u64_val")] index: u64 }
+pub(crate) struct DepReqDto { #[serde(with = "eth_serde::hex_fixed")] pubkey: Bytes48, #[serde(with = "eth_serde::hex_fixed")] withdrawal_credentials: Bytes32, #[serde(with = "eth_serde::u64_val")] amount: u64, #[serde(with = "eth_serde::hex_fixed")] signature: Bytes96, #[serde(with = "eth_serde::u64_val")] index: u64 }
+impl From<DepReqDto> for DepositRequest {
+    fn from(x: DepReqDto) -> Self { Self { pubkey: x.pubkey, withdrawal_credentials: x.withdrawal_credentials, amount: x.amount, signature: x.signature, index: x.index } }
+}
 #[derive(Deserialize)]
-struct WdReqDto { #[serde(with = "eth_serde::hex_fixed")] source_address: Bytes20, #[serde(with = "eth_serde::hex_fixed")] validator_pubkey: Bytes48, #[serde(with = "eth_serde::u64_val")] amount: u64 }
+pub(crate) struct WdReqDto { #[serde(with = "eth_serde::hex_fixed")] source_address: Bytes20, #[serde(with = "eth_serde::hex_fixed")] validator_pubkey: Bytes48, #[serde(with = "eth_serde::u64_val")] amount: u64 }
+impl From<WdReqDto> for WithdrawalRequest {
+    fn from(x: WdReqDto) -> Self { Self { source_address: x.source_address, validator_pubkey: x.validator_pubkey, amount: x.amount } }
+}
 #[derive(Deserialize)]
-struct ConsReqDto { #[serde(with = "eth_serde::hex_fixed")] source_address: Bytes20, #[serde(with = "eth_serde::hex_fixed")] source_pubkey: Bytes48, #[serde(with = "eth_serde::hex_fixed")] target_pubkey: Bytes48 }
+pub(crate) struct ConsReqDto { #[serde(with = "eth_serde::hex_fixed")] source_address: Bytes20, #[serde(with = "eth_serde::hex_fixed")] source_pubkey: Bytes48, #[serde(with = "eth_serde::hex_fixed")] target_pubkey: Bytes48 }
+impl From<ConsReqDto> for ConsolidationRequest {
+    fn from(x: ConsReqDto) -> Self { Self { source_address: x.source_address, source_pubkey: x.source_pubkey, target_pubkey: x.target_pubkey } }
+}
 #[derive(Deserialize)]
-struct BDepReqDto { #[serde(with = "eth_serde::hex_fixed")] pubkey: Bytes48, #[serde(with = "eth_serde::hex_fixed")] withdrawal_credentials: Bytes32, #[serde(with = "eth_serde::u64_val")] amount: u64, #[serde(with = "eth_serde::hex_fixed")] signature: Bytes96 }
+pub(crate) struct BDepReqDto { #[serde(with = "eth_serde::hex_fixed")] pubkey: Bytes48, #[serde(with = "eth_serde::hex_fixed")] withdrawal_credentials: Bytes32, #[serde(with = "eth_serde::u64_val")] amount: u64, #[serde(with = "eth_serde::hex_fixed")] signature: Bytes96 }
+impl From<BDepReqDto> for BuilderDepositRequest {
+    fn from(x: BDepReqDto) -> Self { Self { pubkey: x.pubkey, withdrawal_credentials: x.withdrawal_credentials, amount: x.amount, signature: x.signature } }
+}
 #[derive(Deserialize)]
-struct BExitReqDto { #[serde(with = "eth_serde::hex_fixed")] source_address: Bytes20, #[serde(with = "eth_serde::hex_fixed")] pubkey: Bytes48 }
+pub(crate) struct BExitReqDto { #[serde(with = "eth_serde::hex_fixed")] source_address: Bytes20, #[serde(with = "eth_serde::hex_fixed")] pubkey: Bytes48 }
+impl From<BExitReqDto> for BuilderExitRequest {
+    fn from(x: BExitReqDto) -> Self { Self { source_address: x.source_address, pubkey: x.pubkey } }
+}
 
 #[derive(Deserialize)]
-struct ExecReqsGloasDto {
+pub(crate) struct ExecReqsGloasDto {
     deposits: Vec<DepReqDto>,
     withdrawals: Vec<WdReqDto>,
     consolidations: Vec<ConsReqDto>,

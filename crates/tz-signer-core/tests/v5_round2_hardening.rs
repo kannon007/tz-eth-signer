@@ -124,7 +124,7 @@ fn plain_import(
         source_revocation_receipt: None, transfer_id, frozen: false,
         source_init_id: None, source_anchor_gen: None, source_manifest_hash: None,
         source_device_pk: None, handover_attestation_sig: None, require_verified_tombstone: false,
-        target_nonce: None, board_slot_digests: None,
+        target_nonce: None, signed_blocks: Vec::new(), signed_attestations: Vec::new(),
     }
 }
 

@@ -299,6 +299,14 @@ impl V25WitnessCache {
         self.evictions.fetch_add(1, Ordering::Relaxed);
     }
 
+    /// Returns `true` if `pubkey` is known to this cache as a `b = 32` validator (RAM or sharded dir on disk).
+    pub fn has_known_b32(&self, pubkey: &[u8; V25_PUBLIC_KEY_LEN]) -> bool {
+        if self.known_b32_pubkeys.read().unwrap_or_else(|e| e.into_inner()).contains(pubkey) {
+            return true;
+        }
+        self.cache_dir.join(hex::encode(pubkey)).is_dir()
+    }
+
     /// Returns `true` if a `.tzw5` cache entry exists in RAM or on disk for `(pubkey, leaf_index)`,
     /// or if `pubkey` is already registered in this cache as a `b = 32` validator.
     pub fn has_entry_or_known_b32(&self, pubkey: &[u8; V25_PUBLIC_KEY_LEN], leaf_index: u32) -> bool {

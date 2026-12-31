@@ -1,17 +1,18 @@
 ----------------------------- MODULE V5Handover -----------------------------
 (*
- * Formal multi-board, multi-slot safety model of tz-eth-signer V5 target-board-bound
- * whole-board handover (Slots = {0, 1}, attest_schema_version = 3, TZ-EIP8559-TARGET-V5,
+ * Formal multi-board, multi-slot safety model of tz-eth-signer V5 native EIP-8559 #13059
+ * target-board-bound handover (Slots = {0, 1}, attest_schema_version = "1",
+ * EIP-8559-TARGET-BIND-V1, EIP-8559-HANDOVER-V1 per-slot H_handover[i],
  * TZ-SIGNER-ADMIN-V6 hardware-bound admin domain, 2-phase permanent F3 revocation with
  * post-reboot idempotent re-export, 4 boards: BoardA, BoardB, BoardC_v2, BoardC_v1,
- * 3-way tamper + v1 downgrade + cross-board admin replay attacks, and dead-board
- * EmergencySkipAheadRecoverV25).
+ * tamper + schema-0 downgrade + StripTargetBinding + cross-board admin replay attacks,
+ * and dead-board EmergencySkipAheadRecoverV25).
  *
  * Mirrors:
- *   - crates/tz-v5/src/handover_board.rs (HANDOVER_ATTEST_SCHEMA_VERSION_V3 = 3)
+ *   - crates/tz-v5/src/handover.rs (ATTEST_SCHEMA_VERSION_V1 = 1, EIP-8559-HANDOVER-V1)
  *   - crates/tz-signer-core/src/crypto/admin_auth_v25.rs (TZ-SIGNER-ADMIN-V6)
- *   - crates/tz-signer-core/src/v5_handover_freeze.rs (2-phase freeze + F3 re-export)
- *   - crates/tz-signer-core/src/v5_handover.rs (verify_frozen_tombstone_proof v2/v3)
+ *   - crates/tz-signer-core/src/v5_handover_freeze.rs (2-phase TZF2 freeze + F3 re-export)
+ *   - crates/tz-signer-core/src/v5_handover.rs (verify_frozen_tombstone_proof)
  *   - crates/tz-signer-core/src/v5_recovery.rs (EmergencySkipAheadRecoverV25)
  *
  * MIT OR Apache-2.0
@@ -34,10 +35,10 @@ VARIABLES
     tombstoneUnlockedBoards, \* SUBSET Boards unlocked via UnlockedByTombstone
     emergencyUnlockedBoards, \* SUBSET Boards unlocked via UnlockedByEmergencySkip
     bundleOnDisk,            \* BOOLEAN: durable Phase-A V5_OBJ_FREEZE_BUNDLE persisted on Board A
-    bundlePresent,           \* BOOLEAN: signed v3 frozen handover bundle available to operator
+    bundlePresent,           \* BOOLEAN: signed #13059 schema-1 frozen handover bundle available
     bundleExportedNext,      \* [Slots -> 0..(MaxLeaf + 1)]: closed prefix per slot in frozen bundle
     bundleTarget,            \* "None" | "BoardB"
-    bundleSchema,            \* 0 | 1 | 3
+    bundleSchema,            \* 0 | 1 (0 = absent/downgraded, 1 = EIP-8559 #13059 attest_schema_version "1")
     tamperAttempts,          \* SUBSET TamperKinds
     adminReplayTried         \* BOOLEAN: Board C attempted cross-board TZ-SIGNER-ADMIN-V6 replay
 
@@ -53,7 +54,7 @@ Boards == {"BoardA", "BoardB", "BoardC_v2", "BoardC_v1"}
 Replacements == {"BoardB", "BoardC_v2", "BoardC_v1"}
 Slots == {0, 1}
 SlotStates == {"Active", "HandoverLocked", "UnlockedByTombstone", "UnlockedByEmergencySkip", "Revoked"}
-TamperKinds == {"UntouchedReplay", "ForgedTransferId", "ForgedReceipt", "V1Downgrade"}
+TamperKinds == {"UntouchedReplay", "ForgedTransferId", "ForgedReceipt", "DowngradeSchemaZero", "StripTargetBinding"}
 Leaves == 0..MaxLeaf
 
 Max2(a, b) == IF a >= b THEN a ELSE b
@@ -94,8 +95,8 @@ BoardASign(s) ==
            bundleSchema, tamperAttempts, adminReplayTried
        >>
 
-\* Whole-board atomic freeze targeting Board B: Phase A persist V5_OBJ_FREEZE_BUNDLE ->
-\* Phase B commit gen==0 tombstone -> readback OK -> Phase C sign v3 whole-board bundle.
+\* Unified atomic freeze targeting Board B: Phase A persist TZF2 V5_OBJ_FREEZE_BUNDLE ->
+\* Phase B commit gen==0 tombstone -> readback OK -> Phase C sign per-slot H_handover[i] (schema 1).
 BoardAFreezeSuccess ==
     /\ boardStatus["BoardA"] = "P5Sealed"
     /\ \A s \in Slots : slotState["BoardA"][s] = "Active"
@@ -107,7 +108,7 @@ BoardAFreezeSuccess ==
     /\ bundlePresent' = TRUE
     /\ bundleExportedNext' = boardNextLeaf["BoardA"]
     /\ bundleTarget' = "BoardB"
-    /\ bundleSchema' = 3
+    /\ bundleSchema' = 1
     /\ UNCHANGED <<
            boardNextLeaf, signedBy, leafSignCount, readbackFailed,
            signedAfterReadbackFail, signedWhileLocked, tombstoneUnlockedBoards,
@@ -144,7 +145,7 @@ BoardAFreezeReadbackFail ==
            /\ bundlePresent' = TRUE
            /\ bundleExportedNext' = boardNextLeaf["BoardA"]
            /\ bundleTarget' = "BoardB"
-           /\ bundleSchema' = 3
+           /\ bundleSchema' = 1
        ELSE
            /\ signedAfterReadbackFail' = FALSE
            /\ bundlePresent' = FALSE
@@ -155,12 +156,12 @@ BoardAFreezeReadbackFail ==
            tamperAttempts, adminReplayTried
        >>
 
-\* Legitimate Board B verifies whole-board schema == 3 bundle & unlocks slot s.
+\* Legitimate Board B verifies #13059 schema == 1 per-slot H_handover[s] & unlocks slot s.
 BoardBUnlockByTombstone(s) ==
     /\ s \in Slots
     /\ bundlePresent
     /\ bundleTarget = "BoardB"
-    /\ bundleSchema = 3
+    /\ bundleSchema = 1
     /\ boardStatus["BoardB"] = "P5Sealed"
     /\ slotState["BoardB"][s] = "HandoverLocked"
     /\ slotState' = [slotState EXCEPT !["BoardB"][s] = "UnlockedByTombstone"]
@@ -173,15 +174,15 @@ BoardBUnlockByTombstone(s) ==
            bundleSchema, tamperAttempts, adminReplayTried
        >>
 
-\* 3-way tamper + v1 downgrade attacks on BoardC_v2 and BoardC_v1.
-\* Normal mode rejects all 4 with 0 RPMB writes; Fault3 skips target/v1 validation.
+\* 5-way tamper/downgrade/StripTargetBinding attacks on BoardC_v2 and BoardC_v1.
+\* Normal mode rejects all 5 with 0 RPMB writes; Fault3 skips target/StripTargetBinding validation.
 BoardCTamperOrDowngrade(kind) ==
     /\ kind \in TamperKinds
     /\ bundlePresent
     /\ kind \notin tamperAttempts
     /\ tamperAttempts' = tamperAttempts \cup {kind}
-    /\ IF FaultMode = "SkipTargetOrV1Downgrade" /\ kind \in {"UntouchedReplay", "V1Downgrade"} THEN
-           LET victim == IF kind = "V1Downgrade" THEN "BoardC_v1" ELSE "BoardC_v2"
+    /\ IF FaultMode = "SkipTargetOrV1Downgrade" /\ kind \in {"UntouchedReplay", "DowngradeSchemaZero", "StripTargetBinding"} THEN
+           LET victim == IF kind = "DowngradeSchemaZero" THEN "BoardC_v1" ELSE "BoardC_v2"
            IN  /\ slotState[victim][0] = "HandoverLocked"
                /\ slotState' = [slotState EXCEPT ![victim][0] = "UnlockedByTombstone"]
                /\ boardNextLeaf' = [boardNextLeaf EXCEPT ![victim][0] = Max2(@, bundleExportedNext[0])]
@@ -213,8 +214,6 @@ BoardBSkipAheadRecover(s) ==
        >>
 
 \* Cross-board replay of Board B's EmergencySkipAheadRecover admin command onto Board C.
-\* Under TZ-SIGNER-ADMIN-V6 ("None"), Board C rejects because device_attest_pk_C # device_attest_pk_B.
-\* Under Planted Fault 5 ("CrossBoardAdminReplay"), Board C erroneously accepts & unlocks!
 BoardCReplayAdminCommand ==
     /\ "BoardB" \in emergencyUnlockedBoards
     /\ ~adminReplayTried
@@ -305,7 +304,7 @@ TypeOK ==
     /\ bundlePresent \in BOOLEAN
     /\ bundleExportedNext \in [Slots -> 0..(MaxLeaf + 1)]
     /\ bundleTarget \in {"None", "BoardB"}
-    /\ bundleSchema \in {0, 1, 3}
+    /\ bundleSchema \in {0, 1}
     /\ tamperAttempts \subseteq TamperKinds
     /\ adminReplayTried \in BOOLEAN
 

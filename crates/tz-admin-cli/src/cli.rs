@@ -45,8 +45,9 @@ pub struct AdminAuthArgs {
     pub nonce: Option<u64>,
     /// Explicit confirmation of the next XMSS admin leaf index when TA-reported `ta_next`
     /// jumps by more than `MAX_AUTO_SYNC_GAP` (4) ahead of local `.xmss-journal.json`.
-    #[arg(long)]
-    pub confirm_xmss_leaf_jump: Option<u32>,
+    /// Accepts `<ta_next>` (single PQ signer) or repeatable `<signer_index>:<ta_next>`.
+    #[arg(long = "confirm-xmss-leaf-jump")]
+    pub confirm_xmss_leaf_jump: Vec<String>,
 }
 
 #[derive(Debug, Subcommand)]

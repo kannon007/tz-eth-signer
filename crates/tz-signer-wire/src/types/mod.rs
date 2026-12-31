@@ -1,8 +1,10 @@
 pub mod consensus;
 pub mod gloas;
+pub mod izar;
 
 pub use consensus::*;
 pub use gloas::*;
+pub use izar::*;
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -10,8 +12,10 @@ use serde::{Deserialize, Serialize};
 
 pub type Bytes20 = [u8; 20];
 pub type Bytes32 = [u8; 32];
+pub type Bytes40 = [u8; 40];
 pub type Bytes48 = [u8; 48];
 pub type Bytes64 = [u8; 64];
+pub type Bytes80 = [u8; 80];
 pub type Bytes96 = [u8; 96];
 pub type Bytes256 = [u8; 256];
 pub type Version = [u8; 4];
@@ -43,7 +47,11 @@ pub const MAX_DEPOSIT_REQUESTS_PER_PAYLOAD: usize = 8_192;
 pub const MAX_WITHDRAWAL_REQUESTS_PER_PAYLOAD: usize = 16;
 pub const MAX_CONSOLIDATION_REQUESTS_PER_PAYLOAD: usize = 2;
 pub const MAX_BUILDER_DEPOSIT_REQUESTS_PER_PAYLOAD: usize = 64;
+pub const MAX_LEGACY_BUILDER_DEPOSIT_REQUESTS_PER_PAYLOAD: usize = 64;
+pub const MAX_VALIDATOR_DEPOSIT_REQUESTS_PER_PAYLOAD: usize = 64;
 pub const MAX_BUILDER_EXIT_REQUESTS_PER_PAYLOAD: usize = 16;
+pub const MAX_VALIDATOR_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD: usize = 1024;
+pub const MAX_BUILDER_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD: usize = 1024;
 pub const MAX_BUILDER_AUTH_DATA_SIZE: usize = 4096;
 /// Cumulative cap on `signed_blocks + signed_attestations` across one `InterchangeData` frame.
 pub const MAX_TOTAL_INTERCHANGE_ENTRIES: usize = 32_768;
@@ -107,6 +115,8 @@ pub enum ForkName {
     Electra = 5,
     Fulu = 6,
     Gloas = 7,
+    Heze = 8,
+    Izar = 9,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

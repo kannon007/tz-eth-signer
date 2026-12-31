@@ -21,6 +21,7 @@ LEANVM_DIR="${LEANVM_DIR:-}"
 WORK_ROOT="${WORK_ROOT:-${TMPDIR:-/tmp}/tz-v5-accept}"
 HARNESS_GUEST="/mnt/host/bin/tz-qemu-harness"
 STATE_GUEST="/mnt/host/v5-p0-accept-state.json"
+LEAFCHECK_PINNED_SHA256="f26c7e63d77a3cc040c36c5eb7c4de06c74d5c6395f9027757102ebd31da3a61"
 
 DRY_RUN=0
 ISOLATED_RPMB=""
@@ -37,8 +38,8 @@ usage() {
 Usage: verify_v5_p0_qemu.sh --isolated-rpmb <scratch-rpmb-file> [--allow-reset-isolated] [--dry-run] [--help]
 
 Phases verified live in QEMU ARMv8 OP-TEE (CFG_RPMB_FS=y, CFG_REE_FS=n):
-  Phase 1a: Default TA (TA_FEATURES="") rejects all 13 CMD_*_V25 with InvalidFrame while V4 BLS succeeds.
-  Phase 2a: Experimental-locked TA (TA_FEATURES="experimental-suites") rejects all 13 CMD_*_V25 and legacy
+  Phase 1a: Default TA (TA_FEATURES="") rejects all 15 CMD_*_V25 with InvalidFrame while V4 BLS succeeds.
+  Phase 2a: Experimental-locked TA (TA_FEATURES="experimental-suites") rejects all 15 CMD_*_V25 and legacy
             PQ entrypoints with InvalidScheme at front gate while V4 BLS succeeds.
   Phase 3a: V5-unlocked TA (experimental-suites,v25-dev-unlocked) rejects Phase 1a V4 RPMB disk with F4 hard stop.
   Phase 3b-pre: Pre-initialize replacement Board B (phase3-replacement-board) to capture hardware device_attest_pk_b.
@@ -70,6 +71,11 @@ parse_args() {
 }
 
 check_guardrails() {
+  local head_sha tree_sha
+  head_sha="$(git -C "${REPO_ROOT}" rev-parse HEAD 2>/dev/null || echo unknown)"
+  tree_sha="$(git -C "${REPO_ROOT}" rev-parse 'HEAD^{tree}' 2>/dev/null || echo unknown)"
+  log "Source revision: commit=${head_sha} tree=${tree_sha}"
+
   if [[ -n "${RESET_RPMB:-}" && "${RESET_RPMB}" != "0" ]]; then
     die "Refusing to run with RESET_RPMB=${RESET_RPMB}; use an isolated --isolated-rpmb scratch file instead"
   fi
@@ -99,12 +105,32 @@ check_guardrails() {
     fi
     local base_dir phase_dir
     base_dir="$(dirname "${ISOLATED_RPMB}")"
-    for phase_dir in phase1-default-bls phase2-exp-locked phase3-dev-unlocked phase3-f4-v4-disk phase3-board-c-replay phase3-replacement-board phase3-ms-board-a phase3-ms-board-b phase3-ms-board-c phase1-f4-v5-disk phase2-f4-v5-disk v5-operational-snapshot; do
+    for phase_dir in phase1-default-bls phase2-exp-locked phase3-dev-unlocked phase3-f4-v4-disk phase3-board-c-replay phase3-replacement-board phase3-ms-board-a phase3-ms-board-b phase3-ms-board-c phase3-m2-interop phase1-f4-v5-disk phase2-f4-v5-disk v5-operational-snapshot; do
       if [[ -e "${base_dir}/${phase_dir}" ]]; then
         die "Isolated RPMB phase directory '${base_dir}/${phase_dir}' already exists; pass --allow-reset-isolated to reset"
       fi
     done
   fi
+  if [[ "${DRY_RUN}" == "0" ]]; then
+    verify_pinned_leafcheck
+  else
+    log "[DRY-RUN] 3f-verify enforces LEAFCHECK_PATH (pinned leafcheck 0.6.0 sha256=${LEAFCHECK_PINNED_SHA256}) when DRY_RUN=0"
+  fi
+}
+
+verify_pinned_leafcheck() {
+  if [[ -z "${LEAFCHECK_PATH:-}" || ! -f "${LEAFCHECK_PATH}" ]]; then
+    die "LEAFCHECK_PATH must point to pinned leafcheck 0.6.0 (sha256=${LEAFCHECK_PINNED_SHA256}) when DRY_RUN=0; refusing to silently skip 3f-verify"
+  fi
+  python3 -B - "${LEAFCHECK_PATH}" "${LEAFCHECK_PINNED_SHA256}" <<'PY'
+import hashlib, pathlib, sys
+p, want = pathlib.Path(sys.argv[1]), sys.argv[2]
+got = hashlib.sha256(p.read_bytes()).hexdigest()
+if got != want:
+    print(f"[v5-qemu-accept] ERROR: leafcheck SHA-256 mismatch for {p}: got={got} want={want}", file=sys.stderr)
+    sys.exit(1)
+print(f"[v5-qemu-accept] Verified pinned leafcheck 0.6.0 sha256={got}")
+PY
 }
 
 cleanup() {
@@ -210,7 +236,7 @@ qemu_ctl() {
 }
 
 run_phase1a_default_bls_only() {
-  log "=== Phase 1a: Default TA (TA_FEATURES='') rejects all 13 CMD_*_V25 with InvalidFrame; V4 BLS succeeds ==="
+  log "=== Phase 1a: Default TA (TA_FEATURES='') rejects all 15 CMD_*_V25 with InvalidFrame; V4 BLS succeeds ==="
   ACTIVE_OUT_DIR="${WORK_ROOT}/out-phase1"
   build_phase_ta "phase1-default-bls" "" "${ACTIVE_OUT_DIR}"
   prepare_phase_rpmb "phase1-default-bls"
@@ -220,7 +246,7 @@ run_phase1a_default_bls_only() {
 }
 
 run_phase2a_experimental_locked() {
-  log "=== Phase 2a: Experimental-locked TA (TA_FEATURES='experimental-suites') rejects all 13 CMD_*_V25 + legacy PQ with InvalidScheme ==="
+  log "=== Phase 2a: Experimental-locked TA (TA_FEATURES='experimental-suites') rejects all 15 CMD_*_V25 + legacy PQ with InvalidScheme ==="
   ACTIVE_OUT_DIR="${WORK_ROOT}/out-phase2"
   build_phase_ta "phase2-exp-locked" "experimental-suites" "${ACTIVE_OUT_DIR}"
   prepare_phase_rpmb "phase2-exp-locked"
@@ -239,6 +265,9 @@ run_phase3_v5_unlocked_acceptance() {
   build_phase_ta "phase3-dev-unlocked" "experimental-suites,v25-dev-unlocked" "${ACTIVE_OUT_DIR}"
 
   log "  [3a] F4 refusal: boot V5-unlocked TA on Phase 1a V4 RPMB image"
+  if [[ "${DRY_RUN}" == "0" ]]; then
+    rm -f "${ACTIVE_OUT_DIR}/v5-global-admin-ledger.json"
+  fi
   prepare_phase_rpmb "phase3-f4-v4-disk" "phase1-default-bls/rpmb_state.bin"
   log_rpmb_counter "3a-v4-disk-before" "${base_dir}/phase3-f4-v4-disk/rpmb_state.bin"
   qemu_ctl start
@@ -322,6 +351,11 @@ run_phase3_v5_unlocked_acceptance() {
   fi
 
   qemu_ctl start
+  qemu_ctl exec-guest "${HARNESS_GUEST}" v25_p0_accept "${STATE_GUEST}" --phase v5-multislot-f3-mount-check
+  local f3_wr_after_mount=""
+  if [[ "${DRY_RUN}" == "0" ]]; then
+    f3_wr_after_mount="$(python3 -B -c 'import struct,sys; print(struct.unpack("<IIIII", open(sys.argv[1],"rb").read(20))[2])' "${base_dir}/phase3-ms-board-a/rpmb_state.bin")"
+  fi
   qemu_ctl exec-guest "${HARNESS_GUEST}" v25_p0_accept "${STATE_GUEST}" --phase v5-multislot-reexport-f3
   local f3_wr_after1=""
   if [[ "${DRY_RUN}" == "0" ]]; then
@@ -331,14 +365,16 @@ run_phase3_v5_unlocked_acceptance() {
   qemu_ctl stop
   log_rpmb_counter "ms-board-a-after-f3-reexport" "${base_dir}/phase3-ms-board-a/rpmb_state.bin"
   if [[ "${DRY_RUN}" == "0" ]]; then
-    python3 -B - "${base_dir}/phase3-ms-board-a/rpmb_state.bin" "${f3_wr_before}" "${f3_wr_after1}" <<'PY'
+    python3 -B - "${base_dir}/phase3-ms-board-a/rpmb_state.bin" "${f3_wr_before}" "${f3_wr_after_mount}" "${f3_wr_after1}" <<'PY'
 import struct, sys
-p, before, after1 = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+p, before, after_mount, after1 = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
 with open(p, "rb") as f:
     _, _, after2, _, _ = struct.unpack("<IIIII", f.read(20))
-assert after1 - before <= 1, f"F3 cold boot exceeded 1-frame OP-TEE mount overhead: {before} -> {after1}"
-assert after2 == after1, f"F3 re-export incremented RPMB write_counter: {after1} -> {after2}"
-print(f"[v5-qemu-accept] verified F3 re-export 0 RPMB write_counter delta across repeated re-exports ({before} -> {after1} [mount] -> {after2} [delta=0])")
+mount_delta = after_mount - before
+assert mount_delta in (0, 1), f"F3 cold-boot mount delta must be 0 or 1 (no decrease, no >1 write): {before} -> {after_mount}"
+assert after1 == after_mount, f"1st F3 CMD_GET_FROZEN_BUNDLE_V25 incremented RPMB write_counter: {after_mount} -> {after1}"
+assert after2 == after1, f"2nd F3 CMD_GET_FROZEN_BUNDLE_V25 incremented RPMB write_counter: {after1} -> {after2}"
+print(f"[v5-qemu-accept] verified F3 mount delta={mount_delta} ({before} -> {after_mount}) AND 0 RPMB write_counter delta on 1st ({after_mount} -> {after1}) and 2nd ({after1} -> {after2}) CMD_GET_FROZEN_BUNDLE_V25")
 PY
   fi
 
@@ -354,6 +390,45 @@ PY
   qemu_ctl start
   qemu_ctl exec-guest "${HARNESS_GUEST}" v25_p0_accept "${STATE_GUEST}" --phase v5-multislot-board-b-reboot
   qemu_ctl stop
+
+  if [[ "${DRY_RUN}" == "0" ]]; then
+    log "  [3f-verify] Dual-verifying live QEMU exported #13059 bundle (strict 3-pin verify_eip8559_ext.py + leafcheck 0.6.0)"
+    local exported_copy="${WORK_ROOT}/v5-multislot-13059.json"
+    docker run --rm --entrypoint /bin/cat -v "${ACTIVE_OUT_DIR}:/out:ro" "${IMAGE_NAME}" /out/v5-multislot-13059.json > "${exported_copy}"
+    python3 -B - "${REPO_ROOT}" "${exported_copy}" <<'PY'
+import json, pathlib, subprocess, sys
+repo, path = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+doc = json.loads(path.read_text(encoding="utf-8"))
+gvr = doc["metadata"]["genesis_validators_root"]
+att = doc["data"][0]["handover_attestation"]
+src = att["source_device_id"]
+tgt = att["target_binding"]["target_device_pk"]
+cmd = [
+    sys.executable, str(repo / "scripts" / "verify_eip8559_ext.py"),
+    "--file", str(path),
+    "--expected-gvr", gvr,
+    "--pinned-source-device-id", src,
+    "--local-target-device-pk", tgt,
+]
+subprocess.run(cmd, check=True)
+PY
+    verify_pinned_leafcheck
+    python3 -B - "${LEAFCHECK_PATH}" "${exported_copy}" <<'PY'
+import json, subprocess, sys
+r = subprocess.run([sys.executable, sys.argv[1], "--json", sys.argv[2]], capture_output=True, text=True, check=False)
+assert r.returncode == 0, f"leafcheck failed: {r.stdout} {r.stderr}"
+j = json.loads(r.stdout)
+assert j["findings"] == [] and j["not_read"] == [], f"leafcheck findings: {j}"
+print(f"[v5-qemu-accept] leafcheck 0.6.0 PASS on live QEMU #13059 export: keys={j['counts'].get('leanxmss_keys_in_histories')} findings=0 not_read=0")
+PY
+  fi
+
+  log "  [3g] M2 Live QEMU Interop: 12/29 EIP-8483 PoP + LIP-46 + 6 Izar duties + CMD_REVEAL_VRF_V25 + b=32 VRF L10 parity"
+  prepare_phase_rpmb "phase3-m2-interop"
+  qemu_ctl start
+  qemu_ctl exec-guest "${HARNESS_GUEST}" v25_p0_accept "${STATE_GUEST}" --phase v5-m2-interop
+  qemu_ctl stop
+  log_rpmb_counter "m2-interop-after" "${base_dir}/phase3-m2-interop/rpmb_state.bin"
 }
 
 run_reverse_f4_checks() {

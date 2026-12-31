@@ -168,7 +168,7 @@ impl TeeClient {
         &mut self,
         env: &AdminCommandEnvelopeV25,
     ) -> Result<pq_v25::AdminResponseV25, TaError> {
-        self.call(CMD_ADMIN_V25, env, 16 * 1024)
+        self.call(CMD_ADMIN_V25, env, 64 * 1024)
     }
 
     #[cfg(feature = "experimental-suites")]
@@ -279,7 +279,23 @@ impl TeeClient {
     pub fn get_frozen_bundle_v25(
         &mut self,
     ) -> Result<pq_v25_handover::Eip8559BoardFreezeResponseV25, TaError> {
-        self.call_empty(CMD_GET_FROZEN_BUNDLE_V25, 32 * 1024)
+        self.call_empty(CMD_GET_FROZEN_BUNDLE_V25, 64 * 1024)
+    }
+
+    #[cfg(feature = "experimental-suites")]
+    pub fn reveal_vrf_v25(
+        &mut self,
+        req: &pq_v25_vrf::RevealVrfRequestV25,
+    ) -> Result<pq_v25_vrf::RevealVrfResponseV25, TaError> {
+        self.call(CMD_REVEAL_VRF_V25, req, 4096)
+    }
+
+    #[cfg(feature = "experimental-suites")]
+    pub fn export_vrf_level10_roots_v25(
+        &mut self,
+        req: &pq_v25_vrf::ExportVrfLevel10RootsRequestV25,
+    ) -> Result<pq_v25_vrf::ExportVrfLevel10RootsResponseV25, TaError> {
+        self.call(CMD_EXPORT_VRF_LEVEL10_ROOTS_V25, req, 4096)
     }
 }
 

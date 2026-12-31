@@ -44,7 +44,7 @@ fn f4_v4_builds_refuse_every_v5_and_legacy_object_and_gate_v25_commands() {
             .is_err()
     );
 
-    // Check command gating for CMD_*_V25 (0x0009..=0x0013):
+    // Check command gating for all 15 CMD_*_V25 commands (0x0009..=0x0017):
     // - default build (no experimental-suites) -> InvalidFrame
     // - experimental-locked build (experimental-suites without v25-dev-unlocked) -> InvalidScheme
     let expected_err = if cfg!(feature = "experimental-suites") {
@@ -58,7 +58,7 @@ fn f4_v4_builds_refuse_every_v5_and_legacy_object_and_gate_v25_commands() {
         NetworkClass::Mainnet,
         EpochLease { min_epoch: 0, max_epoch: 100 },
     );
-    for cmd_id in 0x0009u32..=0x0013u32 {
+    for cmd_id in 0x0009u32..=0x0017u32 {
         let reply = eng.dispatch_command(cmd_id, &[0xFF, 0x00]);
         assert_eq!(
             decode_frame::<TaResult<()>>(&reply).unwrap(),

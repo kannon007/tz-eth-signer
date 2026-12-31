@@ -355,6 +355,104 @@
           "provenance": "Relocated from tools/v25-host-vector/vectors/v25_pruned_registration.txt (seed [0x19; 32], b = 1, leaf 0, message [0x42; 40])"
         }
       }
+    },
+    "eip8483": {
+      "repo": "AlekseyKoks-in/qsi-audits",
+      "commit": "d64c2528bc6c5a46ead5e5a04e898127b2fb4e74",
+      "local_dir": "test-vectors/eip8483",
+      "files": {
+        "eip8483_proofs.json": {
+          "sha256": "5a71458e8e374924a8c6821c3b838241909aea0945d27c9792678f9a68588552",
+          "bytes": 9800,
+          "provenance": "AlekseyKoks-in/qsi-audits@d64c2528bc6c5a46ead5e5a04e898127b2fb4e74 tools/leafcheck/eip8483_proofs.json"
+        }
+      }
+    },
+    "lip46": {
+      "repo": "AlekseyKoks-in/qsi-audits",
+      "commit": "d64c2528bc6c5a46ead5e5a04e898127b2fb4e74",
+      "local_dir": "test-vectors/lip46",
+      "files": {
+        "calls.json": {
+          "sha256": "ca44a6d1a61bb6766974549e5b423d51dbc5c1f559a8341ee456c1a9b9db73cd",
+          "bytes": 480092,
+          "provenance": "AlekseyKoks-in/qsi-audits@d64c2528bc6c5a46ead5e5a04e898127b2fb4e74 tools/leafcheck/lido/calls.json (31 calls)"
+        },
+        "files.json": {
+          "sha256": "4b9b8637fa31a09d693392003d190889472e3013379ea36ca1f25591bc14bdfd",
+          "bytes": 237099,
+          "provenance": "AlekseyKoks-in/qsi-audits@d64c2528bc6c5a46ead5e5a04e898127b2fb4e74 tools/leafcheck/lido/files.json (9 files)"
+        },
+        "keys/operator-A.getSigningKeys.txt": {
+          "sha256": "ba6a78456314a89826b03072fa78201fa8b8ae0cbf4289740d40e3e05681f854",
+          "bytes": 899,
+          "provenance": "AlekseyKoks-in/qsi-audits@d64c2528bc6c5a46ead5e5a04e898127b2fb4e74 tools/leafcheck/lido/keys/operator-A.getSigningKeys.txt"
+        },
+        "keys/operator-A.keys-api.json": {
+          "sha256": "5560b40693d162fcd222f23102cfca6eca3c38ca220b973d57f272a2649347ca",
+          "bytes": 3995,
+          "provenance": "AlekseyKoks-in/qsi-audits@d64c2528bc6c5a46ead5e5a04e898127b2fb4e74 tools/leafcheck/lido/keys/operator-A.keys-api.json"
+        },
+        "keys/operator-B.getSigningKeys.txt": {
+          "sha256": "875008c5e55ca8eb386462f433c820fa4834deab0295d080b274fc8ba7e55eca",
+          "bytes": 323,
+          "provenance": "AlekseyKoks-in/qsi-audits@d64c2528bc6c5a46ead5e5a04e898127b2fb4e74 tools/leafcheck/lido/keys/operator-B.getSigningKeys.txt"
+        },
+        "keys/operator-B.keys-api.json": {
+          "sha256": "faeb83fd6bcddd94c45b815180a7bda21b7233cfa8bf20819f301f292510a1b8",
+          "bytes": 1023,
+          "provenance": "AlekseyKoks-in/qsi-audits@d64c2528bc6c5a46ead5e5a04e898127b2fb4e74 tools/leafcheck/lido/keys/operator-B.keys-api.json"
+        },
+        "keys/operator-C.getSigningKeys.txt": {
+          "sha256": "7c676e8c50da3a0c59476e78d2bcb1d7807620ca11261856dd71c135cdea2b68",
+          "bytes": 419,
+          "provenance": "AlekseyKoks-in/qsi-audits@d64c2528bc6c5a46ead5e5a04e898127b2fb4e74 tools/leafcheck/lido/keys/operator-C.getSigningKeys.txt"
+        },
+        "keys/operator-C.keys-api.json": {
+          "sha256": "d6c52da7f420f7eb732f04707c2cc12b9a7f3ae8f28b0c34dbd88fc6550d0a9b",
+          "bytes": 1518,
+          "provenance": "AlekseyKoks-in/qsi-audits@d64c2528bc6c5a46ead5e5a04e898127b2fb4e74 tools/leafcheck/lido/keys/operator-C.keys-api.json"
+        }
+      }
+    },
+    "lean_vrf": {
+      "repo": "ethereum/eth-xmss-vrf",
+      "tag": "v0.7.0",
+      "local_dir": "test-vectors/lean_vrf",
+      "files": {
+        "known_answer.hex": {
+          "sha256": "d1c3369fb7fe3841583f1a587523cac59ef30160237d438e06135cfa93cb5207",
+          "bytes": 11298,
+          "provenance": "ethereum/eth-xmss-vrf@v0.7.0 tests/lean_vrf/known_answer.hex"
+        },
+        "known_answer_rejects.hex": {
+          "sha256": "d81f15ea245eb2cd442962e59f9793877545076a5792a5a17229519f14383251",
+          "bytes": 30213,
+          "provenance": "ethereum/eth-xmss-vrf@v0.7.0 tests/lean_vrf/known_answer_rejects.hex"
+        }
+      }
+    },
+    "eip8559_hoodi": {
+      "repo": "local (tz-signer-core V5CleanSlate Hoodi #13059 deterministic fixtures)",
+      "local_dir": "test-vectors/eip8559",
+      "files": {
+        "earlier_unfrozen_v6.json": {
+          "sha256": "deb074c65d94708d57b4eb686b13b2e044f210a9adedf50cbd80556a2d74ed5f",
+          "bytes": 594
+        },
+        "frozen_handover_v6.json": {
+          "sha256": "47a17d35a33f2cef769d43ec1b5dd5f8a85f0ea38873ef5e5c86d82ea4b3835b",
+          "bytes": 1822
+        },
+        "builder_stopped_v6.json": {
+          "sha256": "bbf862bad7e93b36692148b18197ef954a585a4a2675cceaae5391f20a8506d5",
+          "bytes": 456
+        },
+        "frozen_multislot_v6.json": {
+          "sha256": "ddc86d57c48225d3eecc46bde066e62a6695e40643b902970a2005e7edfc11a2",
+          "bytes": 4747
+        }
+      }
     }
   }
 }

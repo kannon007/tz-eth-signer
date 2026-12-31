@@ -145,6 +145,49 @@ pub fn assert_phase_ledger(ledger: &AdminSigLedger, phase: &str, expected: usize
         .unwrap_or_else(|e| panic!("FATAL admin XMSS signature ledger verification failed: {e}"))
 }
 
+/// Merges `phase_ledger` into the cumulative cross-phase global ledger persisted alongside
+/// `state_path` (`v5-global-admin-ledger.json`), panicking immediately if ANY `(admin_xmss_pk, leaf)`
+/// across phases 3a..3g ever signed two different `msg_digest` values.
+pub fn merge_into_global_ledger(
+    state_path: &str,
+    phase: &str,
+    phase_ledger: &AdminSigLedger,
+) -> usize {
+    use std::fs;
+    use std::path::Path;
+    phase_ledger
+        .verify_all_unique()
+        .unwrap_or_else(|e| panic!("FATAL {phase} invalid phase ledger: {e}"));
+    let path = Path::new(state_path)
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("v5-global-admin-ledger.json");
+    let mut global = match fs::read(&path) {
+        Ok(raw) => serde_json::from_slice::<AdminSigLedger>(&raw)
+            .unwrap_or_else(|e| panic!("FATAL corrupt global admin ledger '{}': {e}", path.display())),
+        Err(_) => AdminSigLedger::default(),
+    };
+    global
+        .verify_all_unique()
+        .unwrap_or_else(|e| panic!("FATAL corrupt prior global admin ledger: {e}"));
+    for e in &phase_ledger.entries {
+        let pk: [u8; V25_PUBLIC_KEY_LEN] = e
+            .admin_xmss_pk
+            .as_slice()
+            .try_into()
+            .expect("40B admin xmss pk");
+        global
+            .try_record(&pk, e.leaf, e.msg_digest)
+            .unwrap_or_else(|err| panic!("FATAL global cross-phase XMSS leaf collision in {phase}: {err}"));
+    }
+    global
+        .verify_all_unique()
+        .unwrap_or_else(|e| panic!("FATAL global admin ledger post-merge verify ({phase}): {e}"));
+    fs::write(&path, serde_json::to_vec(&global).unwrap())
+        .unwrap_or_else(|e| panic!("FATAL write global admin ledger '{}': {e}", path.display()));
+    global.entries.len()
+}
+
 /// Domain-separated admin identities for Phase 3a F4 refusal probe (never shared with Board A/B).
 pub fn make_f4_probe_admins() -> Vec<HybridAdmin> {
     vec![

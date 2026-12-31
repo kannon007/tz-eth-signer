@@ -20,7 +20,7 @@ use crate::commands_v25::{
     dispatch_v25_admin, fetch_compat_status, fetch_v25_status, parse_erc8517_role, parse_v5_mode,
 };
 use crate::secret_input::{load_optional_secret_hex32, read_secret_hex32_file};
-use crate::v25_admin_signer::sign_v25_admin_action;
+use crate::v25_admin_signer::sign_v25_admin_action_confirmed;
 
 fn parse_skip_range(spec: &str) -> Result<Eip8559IntervalV25, String> {
     let (a, b) = spec
@@ -67,6 +67,11 @@ pub(crate) fn run_v25_import_validator(
         .as_deref()
         .map(|p| read_secret_hex32_file(p, "bls-sk"))
         .transpose()?;
+    let vrf_seed = args
+        .vrf_seed_file
+        .as_deref()
+        .map(|p| read_secret_hex32_file(p, "vrf-seed"))
+        .transpose()?;
     let pq_psk = load_optional_secret_hex32(
         args.pq_psk_file.as_deref(),
         args.pq_psk_stdin,
@@ -97,6 +102,7 @@ pub(crate) fn run_v25_import_validator(
     let secret = V5KeyImportSecret {
         xmss_seed: *xmss_seed,
         bls_sk: bls_sk.as_deref().copied(),
+        vrf_seed: vrf_seed.as_deref().copied(),
     };
     let plaintext = Zeroizing::new(
         postcard::to_allocvec(&secret).map_err(|e| format!("encode V5KeyImportSecret: {e}"))?,
@@ -134,7 +140,7 @@ pub(crate) fn run_v25_import_validator(
         .iter()
         .map(|s| load_signer_spec(s))
         .collect::<Result<Vec<_>, _>>()?;
-    let frame = sign_v25_admin_action(
+    let frame = sign_v25_admin_action_confirmed(
         &device_attest_pk,
         &init_id,
         &compat.genesis_validators_root,
@@ -142,7 +148,7 @@ pub(crate) fn run_v25_import_validator(
         compat.network_class,
         nonce,
         &st_v25.admin_xmss_last_leaves,
-        args.auth.confirm_xmss_leaf_jump,
+        &args.auth.confirm_xmss_leaf_jump,
         &AdminActionV25::ImportValidator(req),
         &signers,
     )?;
@@ -156,6 +162,7 @@ pub(crate) fn run_v25_import_validator(
             "slot_id": info.slot_id.0,
             "bls_pk": info.bls_pk.map(|b| encode_hex_0x(&b)),
             "xmss_pk": info.xmss_pk.as_ref().map(|x| encode_hex_0x(x.as_bytes())),
+            "vrf_root": info.vrf_root.map(|r| encode_hex_0x(&r)),
             "xmss_root_finalized": info.xmss_root_finalized,
             "handover_locked": true,
             "ceremony_initialized": false,

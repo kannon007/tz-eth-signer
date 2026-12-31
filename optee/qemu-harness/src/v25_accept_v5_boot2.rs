@@ -20,7 +20,8 @@ use crate::v25_accept_v5_helpers::{
     verify_v25_sig, V5AcceptState,
 };
 use crate::v25_accept_v5_ledger::{
-    assert_phase_ledger, EXPECTED_BOOT1_SIGS, EXPECTED_BOOT2_SIGS, EXPECTED_BOOT3_REVOKED_SIGS,
+    assert_phase_ledger, merge_into_global_ledger, EXPECTED_BOOT1_SIGS, EXPECTED_BOOT2_SIGS,
+    EXPECTED_BOOT3_REVOKED_SIGS,
 };
 use crate::v25_harness::hex_prefixed;
 
@@ -44,7 +45,8 @@ pub fn run_v5_boot2(state_path: &str) {
     assert_eq!(status.boot_state, BootStateV25::P5Sealed);
     assert_eq!(status.storage_fault, None);
     assert_eq!(status.v25_admin_nonce, st.v25_nonce);
-    assert_eq!(status.active_slot_count, 3);
+    assert_eq!(status.slots.len(), 3);
+    assert_eq!(status.active_slot_count, 2);
     assert_eq!(status.admin_xmss_last_leaves, st.last_accepted_leaves);
     let cer = status.active_ceremony.expect("persisted b=32 ceremony");
     assert_eq!(cer.slot_id.0, u16::from(st.ceremony_slot));
@@ -161,7 +163,8 @@ pub fn run_v5_boot2(state_path: &str) {
             handover_attestation_sig: None,
             require_verified_tombstone: false,
             target_nonce: None,
-            board_slot_digests: None,
+            signed_blocks: Vec::new(),
+            signed_attestations: Vec::new(),
         }),
         &mut st.sig_ledger,
     );
@@ -231,6 +234,7 @@ pub fn run_v5_boot2(state_path: &str) {
     }
 
     let verified_boot2_sigs = assert_phase_ledger(&st.sig_ledger, "v5-boot2", EXPECTED_BOOT2_SIGS);
+    merge_into_global_ledger(state_path, "v5-boot2", &st.sig_ledger);
     fs::write(state_path, serde_json::to_vec(&st).unwrap()).expect("save state for boot3");
     println!(
         "{}",
@@ -341,6 +345,7 @@ pub fn run_v5_boot3_revoked(state_path: &str) {
 
     let verified_boot3_sigs =
         assert_phase_ledger(&st.sig_ledger, "v5-boot3-revoked", EXPECTED_BOOT3_REVOKED_SIGS);
+    merge_into_global_ledger(state_path, "v5-boot3-revoked", &st.sig_ledger);
 
     // Unconditionally load, verify, update, and persist Boot 3's recorded Board A signatures into
     // the handover transfer bundle for Board B (missing/corrupt bundle is strictly FATAL).

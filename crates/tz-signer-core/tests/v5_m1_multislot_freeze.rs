@@ -4,7 +4,7 @@
 //! - `>= 3` active slots (Orbit Validator, Orbit Builder, Fixed Validator) frozen atomically
 //! - Phase A crash before Phase B (`V5_OBJ_ANCHOR` write failure): stays `P5Sealed`,
 //!   `CMD_GET_FROZEN_BUNDLE_V25` refused (`PolicyViolation`)
-//! - Successful `Eip8559FreezeBoard` (`attest_schema_version = 3`) -> permanent `F3(RevokedTombstone)`
+//! - Successful `Eip8559FreezeBoard` (`attest_schema_version = 1`, `#13059`) -> permanent `F3(RevokedTombstone)`
 //! - Cold reboot in `F3`: `vault`/`sdir` dropped (zero validator seeds in RAM),
 //!   `CMD_GET_FROZEN_BUNDLE_V25` returns byte-for-byte identical bundle with **0 RPMB writes**
 //! - Board C 3-shot multi-slot replay + cross-board admin replay all rejected (0 RPMB writes)
@@ -20,7 +20,7 @@ use tz_signer_core::crypto::xmss_v25;
 use tz_signer_core::ledger::storage::test_harness::{
     DeterministicTestRng, MemoryStorage, TestMonotonicClock,
 };
-use tz_signer_core::ledger::storage::V5_OBJ_ANCHOR;
+use tz_signer_core::ledger::storage::{V5_OBJ_ANCHOR, V5_OBJ_FREEZE_BUNDLE};
 use tz_signer_core::SignerEngine;
 use tz_signer_wire::admin_auth_v25::{AdminActionV25, AdminResponseV25, InitStageV25};
 use tz_signer_wire::pq_v25::{Erc8517Role, V25ConsensusDuty, V5Mode};
@@ -32,8 +32,7 @@ use tz_signer_wire::pq_v25_handover::{
 };
 use tz_signer_wire::{EpochLease, TaError, VoluntaryExit};
 use tz_v5::boot_seal::{compute_revocation_anchor, AnchorV5};
-use tz_v5::handover::{compute_target_bound_transfer_id, Closed};
-use tz_v5::handover_board::{compute_slot_handover_digest, HANDOVER_ATTEST_SCHEMA_VERSION_V3};
+use tz_v5::handover::{compute_target_bound_transfer_id, ATTEST_SCHEMA_VERSION_V1};
 use v25::*;
 use v25_handover::build_import_cmd;
 
@@ -56,32 +55,10 @@ fn boot_board(
     (eng, ctx)
 }
 
-fn board_slot_digests(bundle: &Eip8559BoardFreezeResponseV25) -> Vec<[u8; 32]> {
-    bundle
-        .slots
-        .iter()
-        .map(|s| {
-            let mut c = Closed::default();
-            let pairs: Vec<(u32, u32)> =
-                s.closed_intervals.iter().map(|i| (i.first, i.last)).collect();
-            c.import(&pairs).unwrap();
-            compute_slot_handover_digest(
-                &bundle.genesis_validators_root,
-                &s.xmss_pk.try_to_array().unwrap(),
-                &c,
-                s.highest_block_slot,
-                s.highest_source_epoch.zip(s.highest_target_epoch),
-            )
-            .unwrap()
-        })
-        .collect()
-}
-
 fn board_slot_to_import_req(
     bundle: &Eip8559BoardFreezeResponseV25,
     slot_idx: usize,
     target_slot_id: u8,
-    digests: &[[u8; 32]],
 ) -> Eip8559ImportRequestV25 {
     let s = &bundle.slots[slot_idx];
     Eip8559ImportRequestV25 {
@@ -100,10 +77,11 @@ fn board_slot_to_import_req(
         source_anchor_gen: Some(bundle.source_anchor_gen),
         source_manifest_hash: Some(bundle.source_manifest_hash),
         source_device_pk: Some(bundle.source_device_pk),
-        handover_attestation_sig: Some(bundle.handover_attestation_sig),
+        handover_attestation_sig: Some(s.handover_attestation_sig),
         require_verified_tombstone: true,
         target_nonce: Some(bundle.target_nonce),
-        board_slot_digests: Some(digests.to_vec()),
+        signed_blocks: Vec::new(),
+        signed_attestations: Vec::new(),
     }
 }
 
@@ -161,9 +139,7 @@ fn multislot_atomic_freeze_phase_a_crash_f3_reexport_board_c_replay_and_board_b_
     // Before freeze, CMD_GET_FROZEN_BUNDLE_V25 MUST be refused with PolicyViolation.
     assert_eq!(eng_a.handle_get_frozen_bundle_v25(), Err(TaError::PolicyViolation));
 
-    // Phase A crash simulation: fail AnchorV5 write AFTER Phase A writes V5_OBJ_FREEZE_BUNDLE!
-    // Wait: freeze_board writes admin nonce snapshot first (1st anchor write), then Phase A bundle,
-    // then Phase B revocation anchor (2nd anchor write). Simulate crash on Anchor write by cloning:
+    // Fault 1 (retained): 1st AnchorV5 write fails (admin nonce snapshot commit).
     let mut crashed_st = eng_a.storage().clone();
     crashed_st.fail_next_raw_write = Some(V5_OBJ_ANCHOR.to_vec());
     let mut eng_crash = SignerEngine::open(
@@ -174,15 +150,116 @@ fn multislot_atomic_freeze_phase_a_crash_f3_reexport_board_c_replay_and_board_b_
         target_device_pk: ctx_b.0,
         target_nonce,
     });
-    assert_eq!(
-        eng_crash.handle_admin_v25(&make_v5_admin_frame(ctx_a, &admin, nonce_a + 1, &freeze_action)),
-        Err(TaError::StorageError)
+    let freeze_frame = make_v5_admin_frame(ctx_a, &admin, nonce_a + 1, &freeze_action);
+    assert_eq!(eng_crash.handle_admin_v25(&freeze_frame), Err(TaError::StorageError));
+    assert!(
+        eng_crash.v5_store().vault.is_none()
+            && eng_crash.v5_store().sdir.is_none()
+            && eng_crash.v5_store().swm.is_none()
+            && eng_crash.v5_store().cold.is_none()
+            && eng_crash.v5_store().ceremony.is_none(),
+        "poison_f3 on 1st anchor write failure must clear all operational state"
     );
     let eng_reopen_ok = SignerEngine::open(
         eng_crash.storage().clone(), DeterministicTestRng::new([0x13; 32]), TestMonotonicClock::new(0),
     ).unwrap();
     assert_eq!(eng_reopen_ok.handle_status_v25().unwrap().boot_state, BootStateV25::P5Sealed);
     assert_eq!(eng_reopen_ok.handle_get_frozen_bundle_v25(), Err(TaError::PolicyViolation));
+
+    // Fault 2 (P1-5 + P1-1): 2nd REVOKED AnchorV5 WRITE failure AFTER Phase A persists TZF2 bundle
+    // and commits admin_nonce! Must return StorageError (no sig), wipe RAM, and reopen as P5Sealed
+    // with bundle on disk, admin_nonce committed, and CMD_GET_FROZEN_BUNDLE_V25 refused!
+    let mut crashed_phb_w = eng_a.storage().clone();
+    crashed_phb_w.fail_next_raw_write = Some(V5_OBJ_ANCHOR.to_vec());
+    crashed_phb_w.fail_next_raw_write_skip = 1; // let 1st anchor write (admin nonce) succeed!
+    let mut eng_phb_w = SignerEngine::open(
+        crashed_phb_w, DeterministicTestRng::new([0x15; 32]), TestMonotonicClock::new(0),
+    ).unwrap();
+    assert_eq!(eng_phb_w.handle_admin_v25(&freeze_frame), Err(TaError::StorageError));
+    assert!(eng_phb_w.storage().snapshot_raw(V5_OBJ_FREEZE_BUNDLE).is_some(), "Phase A TZF2 bundle must be on disk");
+    assert!(
+        eng_phb_w.v5_store().vault.is_none()
+            && eng_phb_w.v5_store().sdir.is_none()
+            && eng_phb_w.v5_store().swm.is_none()
+            && eng_phb_w.v5_store().cold.is_none()
+            && eng_phb_w.v5_store().ceremony.is_none()
+            && eng_phb_w.v5_store().revoked_device_attest_sk.is_none(),
+        "Phase B write failure must scrub all RAM secrets"
+    );
+    let mut reopen_phb_w = SignerEngine::open(
+        eng_phb_w.storage().clone(), DeterministicTestRng::new([0x16; 32]), TestMonotonicClock::new(0),
+    ).unwrap();
+    let st_phb_w = reopen_phb_w.handle_status_v25().unwrap();
+    assert_eq!(st_phb_w.boot_state, BootStateV25::P5Sealed);
+    assert_eq!(st_phb_w.v25_admin_nonce, nonce_a + 1, "admin nonce must have been committed before Phase B");
+    let w_phb_w = reopen_phb_w.storage().raw_write_counter;
+    assert_eq!(reopen_phb_w.handle_get_frozen_bundle_v25(), Err(TaError::PolicyViolation));
+    assert_eq!(reopen_phb_w.storage().raw_write_counter, w_phb_w, "refused re-export must perform 0 RPMB writes");
+    // P2-4b: issuing a real CMD_EIP8559_IMPORT_V25 on reopened P5Sealed board (using unsigned/unrevoked
+    // receipt from aborted Phase B) must also be rejected with 0 RPMB writes!
+    let dummy_import_req = Eip8559ImportRequestV25 {
+        format_version: 6,
+        slot_id: 0,
+        genesis_validators_root: GVR,
+        xmss_pk: seeds[0].3.clone(),
+        closed_intervals: vec![tz_signer_wire::pq_v25_ext::Eip8559IntervalV25 { first: 0, last: 0 }],
+        highest_block_slot: None,
+        highest_source_epoch: None,
+        highest_target_epoch: None,
+        source_revocation_receipt: Some([0u8; 48]),
+        transfer_id: [0u8; 32],
+        frozen: true,
+        source_init_id: Some(ctx_a.1),
+        source_anchor_gen: Some(0),
+        source_manifest_hash: Some([0u8; 32]),
+        source_device_pk: Some(ctx_a.0),
+        handover_attestation_sig: Some([0u8; 64]),
+        require_verified_tombstone: true,
+        target_nonce: Some(target_nonce),
+        signed_blocks: Vec::new(),
+        signed_attestations: Vec::new(),
+    };
+    let dummy_import_frame = make_v5_admin_frame(
+        ctx_a, &admin, nonce_a + 2, &AdminActionV25::Eip8559Import(dummy_import_req),
+    );
+    assert!(
+        reopen_phb_w.handle_eip8559_import_v25(&dummy_import_frame).is_err(),
+        "real CMD_EIP8559_IMPORT_V25 on reopened P5Sealed board with unverified receipt must fail"
+    );
+    assert_eq!(
+        reopen_phb_w.storage().raw_write_counter,
+        w_phb_w,
+        "rejected CMD_EIP8559_IMPORT_V25 must perform 0 RPMB writes"
+    );
+
+    // Fault 3 (P1-5 + P1-1): 2nd REVOKED AnchorV5 READBACK failure AFTER Phase B writes REVOKED
+    // Anchor! Must return StorageError (no sig returned), scrub RAM immediately, and cold reopen
+    // into F3(RevokedTombstone) with byte-identical re-export!
+    let mut crashed_phb_r = eng_a.storage().clone();
+    let anchor_w0 = crashed_phb_r.raw_write_count(V5_OBJ_ANCHOR);
+    crashed_phb_r.fail_raw_read_at_write_count = Some((V5_OBJ_ANCHOR.to_vec(), anchor_w0 + 2));
+    let mut eng_phb_r = SignerEngine::open(
+        crashed_phb_r, DeterministicTestRng::new([0x17; 32]), TestMonotonicClock::new(0),
+    ).unwrap();
+    assert_eq!(eng_phb_r.handle_admin_v25(&freeze_frame), Err(TaError::StorageError));
+    assert!(eng_phb_r.storage().snapshot_raw(V5_OBJ_FREEZE_BUNDLE).is_some(), "Phase A TZF2 bundle must be on disk");
+    assert!(
+        eng_phb_r.v5_store().vault.is_none()
+            && eng_phb_r.v5_store().sdir.is_none()
+            && eng_phb_r.v5_store().swm.is_none()
+            && eng_phb_r.v5_store().cold.is_none()
+            && eng_phb_r.v5_store().ceremony.is_none()
+            && eng_phb_r.v5_store().revoked_device_attest_sk.is_none(),
+        "Phase B readback failure must scrub all RAM secrets before returning Err"
+    );
+    let mut phb_r_clean_st = eng_phb_r.storage().clone();
+    phb_r_clean_st.fail_raw_read_at_write_count = None;
+    let reopen_phb_r = SignerEngine::open(
+        phb_r_clean_st, DeterministicTestRng::new([0x18; 32]), TestMonotonicClock::new(0),
+    ).unwrap();
+    assert_eq!(reopen_phb_r.handle_status_v25().unwrap().boot_state, BootStateV25::F3);
+    assert!(reopen_phb_r.v5_store().vault.is_none() && reopen_phb_r.v5_store().revoked_device_attest_sk.is_some());
+    let re_from_phb_r = reopen_phb_r.handle_get_frozen_bundle_v25().unwrap();
 
     // Real whole-board atomic freeze on Board A!
     nonce_a += 1;
@@ -192,7 +269,12 @@ fn multislot_atomic_freeze_phase_a_crash_f3_reexport_board_c_replay_and_board_b_
     else {
         panic!("expected Eip8559BoardFrozen")
     };
-    assert_eq!(bundle.attest_schema_version, HANDOVER_ATTEST_SCHEMA_VERSION_V3);
+    assert_eq!(
+        postcard::to_allocvec(&re_from_phb_r).unwrap(),
+        postcard::to_allocvec(&bundle).unwrap(),
+        "Phase B readback-fail cold reopen must re-export byte-identical frozen bundle"
+    );
+    assert_eq!(bundle.attest_schema_version, ATTEST_SCHEMA_VERSION_V1);
     assert_eq!(bundle.slots.len(), 3);
     // Slots MUST be canonically sorted by xmss_pk ascending.
     assert!(bundle.slots.windows(2).all(|w| w[0].xmss_pk.as_bytes() < w[1].xmss_pk.as_bytes()));
@@ -239,10 +321,9 @@ fn multislot_atomic_freeze_phase_a_crash_f3_reexport_board_c_replay_and_board_b_
         assert_eq!(ic.xmss_pk.as_ref().unwrap(), pk);
     }
 
-    // Board C: 3-shot multi-slot v3 replay attack + cross-board admin replay -> 0 RPMB writes!
-    let digests = board_slot_digests(&bundle);
+    // Board C: 3-shot multi-slot #13059 replay attack + cross-board admin replay -> 0 RPMB writes!
     let writes_c = eng_c.storage().raw_write_counter;
-    let shot_a = board_slot_to_import_req(&bundle, 0, bundle.slots[0].slot_id, &digests);
+    let shot_a = board_slot_to_import_req(&bundle, 0, bundle.slots[0].slot_id);
     assert_eq!(
         eng_c.handle_eip8559_import_v25(&make_v5_admin_frame(ctx_c, &admin, nonce_c + 1, &AdminActionV25::Eip8559Import(shot_a.clone()))),
         Err(TaError::PolicyViolation)
@@ -271,10 +352,10 @@ fn multislot_atomic_freeze_phase_a_crash_f3_reexport_board_c_replay_and_board_b_
     assert_eq!(eng_c.storage().raw_write_counter, writes_c);
     assert!(eng_c.handle_status_v25().unwrap().slots.iter().all(|s| s.handover_state == SlotHandoverStateV25::HandoverLocked));
 
-    // Board B unlocks all 3 slots using the v3 whole-board bundle!
+    // Board B unlocks all 3 slots using the #13059 per-slot signed whole-board bundle!
     for (idx, s) in bundle.slots.iter().enumerate() {
         nonce_b += 1;
-        let req = board_slot_to_import_req(&bundle, idx, s.slot_id, &digests);
+        let req = board_slot_to_import_req(&bundle, idx, s.slot_id);
         let resp = eng_b
             .handle_eip8559_import_v25(&make_v5_admin_frame(ctx_b, &admin, nonce_b, &AdminActionV25::Eip8559Import(req)))
             .unwrap();

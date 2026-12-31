@@ -65,7 +65,8 @@ fn plain_import_req(
         handover_attestation_sig: None,
         require_verified_tombstone: false,
         target_nonce: None,
-        board_slot_digests: None,
+        signed_blocks: Vec::new(),
+        signed_attestations: Vec::new(),
     }
 }
 
@@ -275,21 +276,21 @@ fn eip8559_coalescing_anti_rollback_atomic_reject_no_auto_unlock_and_freeze_tomb
     let mut closed_check = Closed::default();
     let pairs: Vec<(u32, u32)> = frozen.closed_intervals.iter().map(|i| (i.first, i.last)).collect();
     closed_check.import(&pairs).unwrap();
+    let blocks: Vec<(u64, Option<[u8; 32]>)> = frozen.highest_block_slot.into_iter().map(|s| (s, None)).collect();
+    let atts: Vec<(u64, u64, Option<[u8; 32]>)> = vec![(3, 7, None)];
     let digest = compute_handover_attestation_digest(&HandoverAttestationInput {
-        frozen: true,
-        source_init_id: board_init_id,
-        source_anchor_gen: frozen.source_anchor_gen.unwrap(),
-        source_manifest_hash: frozen.source_manifest_hash.unwrap(),
-        source_device_pk: board_device_pk,
-        transfer_id: tx_id,
+        profile: tz_v5::handover::OPTEE_RPMB_V5_PROFILE,
         genesis_validators_root: GVR,
         xmss_pk: pk.try_to_array().unwrap(),
         closed: &closed_check,
-        highest_block_slot: frozen.highest_block_slot,
-        highest_vote: Some((3, 7)),
+        signed_blocks: &blocks,
+        signed_attestations: &atts,
+        source_device_pk: board_device_pk,
+        transfer_id: Some(tx_id),
         revocation_receipt: receipt,
     })
     .unwrap();
+    assert_eq!(frozen.handover_digest, Some(digest));
     verify_ed25519_strict(&board_device_pk, &digest, &frozen.handover_attestation_sig.unwrap())
         .unwrap();
 
@@ -317,7 +318,7 @@ fn eip8559_coalescing_anti_rollback_atomic_reject_no_auto_unlock_and_freeze_tomb
 
 #[test]
 fn vault_v5_unique_keys_s1_s5_resume_pq_psk_excluded_and_legacy_v6_disk_fail_closed() {
-    assert_eq!(V5_DATA_VERSION, 7);
+    assert_eq!(V5_DATA_VERSION, 8);
     let admin = SigningKey::from_bytes(&[0x71; 32]);
     let lease = EpochLease { min_epoch: 0, max_epoch: 200 };
 

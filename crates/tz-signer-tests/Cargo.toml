@@ -21,11 +21,20 @@ serde_yaml = "0.9"
 hex = "0.4"
 rayon = "1.10"
 tokio = { version = "1", optional = true, features = ["rt-multi-thread", "macros", "sync", "time"] }
+axum = { version = "0.8", optional = true }
 
 [features]
 legacy-v4-bench = ["dep:lean_xmss", "dep:tz-signer-http", "dep:tokio"]
 experimental-suites = ["tz-signer-core/experimental-suites"]
-v25-dev-unlocked = ["experimental-suites", "tz-signer-core/v25-dev-unlocked"]
+v25-dev-unlocked = [
+    "experimental-suites",
+    "tz-signer-core/v25-dev-unlocked",
+    "dep:tz-signer-http",
+    "tz-signer-http/experimental-suites",
+    "tz-signer-http/v25-dev-unlocked",
+    "dep:tokio",
+    "dep:axum",
+]
 legacy-v4-tests = ["dep:tz-signer-http"]
 default = []
 

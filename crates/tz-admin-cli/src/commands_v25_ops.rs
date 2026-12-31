@@ -4,16 +4,21 @@
 use std::fs;
 
 use serde_json::{json, Value};
+use tz_signer_core::fork::eip8483::{
+    encode_builder_registration_calldata, encode_validator_registration_calldata,
+    EIP8483_BUILDER_CONTRACT, EIP8483_VALIDATOR_CONTRACT,
+};
+use tz_signer_core::fork::lip46::{encode_lip46_register_pq_material, Lip46Registration};
 use tz_signer_http::api_types::encode_hex_0x;
-use tz_signer_http::transport::{decode_ta_result, TeeTransport};
+use tz_signer_http::transport::{decode_ta_result, invoke_ta_empty, TeeTransport};
 use tz_signer_wire::pq_v25::{
     AdminActionV25, AdminPolicyV25, AdminResponseV25, Erc8517Role, GenerateValidatorRequestV25,
-    V25_UPPER_PATH_LEN,
+    GetPubkeysResponseV25, V25_UPPER_PATH_LEN,
 };
 use tz_signer_wire::pq_v25_ext::{
-    DisableValidatorV25, Eip8483PqDataV25, ResetDpaLockoutV25, RotatePolicyV25, SignEip8483PopV25,
+    DisableValidatorV25, ResetDpaLockoutV25, RotatePolicyV25, SignEip8483PopV25,
 };
-use tz_signer_wire::{Bytes20, EpochLease, CMD_GENERATE_VALIDATOR_V25};
+use tz_signer_wire::{Bytes20, EpochLease, CMD_GENERATE_VALIDATOR_V25, CMD_GET_PUBKEYS_V25};
 
 use crate::ceremony::parse_hex_fixed;
 use crate::cli_v25::{V25GenerateArgs, V25RotatePolicyArgs, V25SignPopArgs, V25SlotAdminArgs};
@@ -50,6 +55,7 @@ pub(crate) fn run_v25_generate(
             "slot_id": info.slot_id.0,
             "bls_pk": info.bls_pk.map(|b| encode_hex_0x(&b)),
             "xmss_pk": info.xmss_pk.as_ref().map(|x| encode_hex_0x(x.as_bytes())),
+            "vrf_root": info.vrf_root.map(|r| encode_hex_0x(&r)),
             "xmss_root_finalized": info.xmss_root_finalized,
             "ceremony_initialized": false,
             "v25_admin_nonce": nonce,
@@ -105,86 +111,127 @@ pub(crate) fn run_v25_sign_pop(
     tr: &dyn TeeTransport,
     args: &V25SignPopArgs,
 ) -> Result<Value, String> {
-    let role = parse_erc8517_role(&args.role)?;
     let st_v25 = fetch_v25_status(tr)?;
     let compat = fetch_compat_status(tr)?;
+    let slot = st_v25
+        .slots
+        .iter()
+        .find(|s| s.slot_id == args.slot_id)
+        .ok_or_else(|| format!("unknown validator slot_id {}", args.slot_id))?;
+    let role = slot.role;
 
-    let pq_data = if let Some(ref spec) = args.pq_data {
-        let bytes = load_public_hex_bytes(spec, "pq-data")?;
-        Eip8483PqDataV25::try_from_slice(role, &bytes).map_err(|_| {
-            format!(
-                "pq-data: expected {} bytes for role {:?}, got {}",
-                role.expected_pq_data_len(),
-                role,
-                bytes.len()
-            )
-        })?
-    } else {
-        let slot = st_v25
-            .slots
-            .iter()
-            .find(|s| s.slot_id == args.slot_id)
-            .ok_or_else(|| format!("unknown validator slot_id {}", args.slot_id))?;
-        let xpk = slot
-            .xmss_pk
-            .as_ref()
-            .ok_or_else(|| format!("slot {} has no finalized xmss_pk", args.slot_id))?;
-        let mut buf = Vec::with_capacity(role.expected_pq_data_len());
-        buf.extend_from_slice(xpk.as_bytes());
-        if role == Erc8517Role::Validator {
-            buf.resize(role.expected_pq_data_len(), 0u8);
+    let lip46_pair = match (args.lip46_node_operator_id, args.lip46_key_index) {
+        (Some(no_id), Some(key_idx)) => {
+            if role != Erc8517Role::Validator {
+                return Err("LIP-46 registration is only supported for Validator slots".into());
+            }
+            Some((no_id, key_idx))
         }
-        Eip8483PqDataV25::try_from_slice(role, &buf)
-            .map_err(|_| "failed to build default EIP-8483 pq_data".to_string())?
+        (None, None) => None,
+        _ => return Err("--lip46-node-operator-id and --lip46-key-index must be paired".into()),
     };
+    if role == Erc8517Role::Validator && !(32..=8192).contains(&args.sweep_threshold) {
+        return Err(format!(
+            "--sweep-threshold must be in 32..=8192, got {}",
+            args.sweep_threshold
+        ));
+    }
 
-    let contract_domain = parse_hex_fixed::<32>(&args.contract_domain, "contract-domain")?;
-    let bls_pk = args
-        .bls_pk
-        .as_deref()
-        .map(|s| parse_hex_fixed::<48>(s, "bls-pk"))
-        .transpose()?;
-    let upper_path = args
-        .upper_path
-        .as_deref()
-        .map(parse_upper_path_spec)
-        .transpose()?;
+    let bls_pk = if let Some(ref s) = args.bls_pk {
+        parse_hex_fixed::<48>(s, "bls-pk")?
+    } else {
+        let pks: GetPubkeysResponseV25 = invoke_ta_empty(tr, CMD_GET_PUBKEYS_V25)
+            .map_err(|e| e.to_string())?
+            .map_err(|e| format!("CMD_GET_PUBKEYS_V25 failed: {e:?}"))?;
+        pks.validators
+            .iter()
+            .find(|v| v.slot_id.0 == u16::from(args.slot_id))
+            .and_then(|v| v.bls_pk)
+            .ok_or_else(|| {
+                format!("slot {} has no built-in bls_pk; pass --bls-pk <96-hex>", args.slot_id)
+            })?
+    };
+    let upper_path = args.upper_path.as_deref().map(parse_upper_path_spec).transpose()?;
 
     let req = SignEip8483PopV25 {
         slot_id: args.slot_id,
-        role,
-        pq_data,
+        bls_pk,
         pop_leaf: args.pop_leaf,
         chain_id: compat.chain_id,
         genesis_validators_root: compat.genesis_validators_root,
-        contract_domain,
-        bls_pk,
-        erc8517_account: args.erc8517_account,
         upper_path,
     };
-    req.validate_shape()
-        .map_err(|e| format!("invalid SignEip8483PopV25: {e:?}"))?;
+    req.validate_shape().map_err(|e| format!("invalid SignEip8483PopV25: {e:?}"))?;
 
-    let (resp, nonce) =
-        dispatch_v25_admin(tr, &args.auth, &AdminActionV25::SignEip8483Pop(req))?;
-    let AdminResponseV25::Eip8483PopSigned {
-        slot_id,
-        pop_leaf,
-        pq_data,
-        pop_message,
-        signature,
-    } = resp
+    let (resp, nonce) = dispatch_v25_admin(tr, &args.auth, &AdminActionV25::SignEip8483Pop(req))?;
+    let AdminResponseV25::Eip8483PopSigned { slot_id, pop_leaf, pq_data, pop_message, signature } =
+        resp
     else {
         return Err("unexpected AdminResponseV25 for SignEip8483Pop".into());
     };
-    let val = json!({
+    let sig_arr = signature.try_to_array().map_err(|_| "invalid signature length")?;
+    let (predeploy_to, predeploy_data) = match role {
+        Erc8517Role::Validator => {
+            let pq80: [u8; 80] = pq_data
+                .as_bytes()
+                .try_into()
+                .map_err(|_| "expected 80 B validator pq_data")?;
+            let cd = encode_validator_registration_calldata(
+                &bls_pk,
+                &pq80,
+                args.sweep_threshold,
+                &sig_arr,
+            )
+            .map_err(|e| format!("encode EIP-8483 validator calldata: {e:?}"))?;
+            (encode_hex_0x(&EIP8483_VALIDATOR_CONTRACT), cd)
+        }
+        Erc8517Role::Builder => {
+            let pq40: [u8; 40] = pq_data
+                .as_bytes()
+                .try_into()
+                .map_err(|_| "expected 40 B builder pq_data")?;
+            let cd = encode_builder_registration_calldata(&bls_pk, &pq40, &sig_arr);
+            (encode_hex_0x(&EIP8483_BUILDER_CONTRACT), cd)
+        }
+    };
+
+    let (tx_to, tx_data, lip46_meta) = if let Some((no_id, key_idx)) = lip46_pair {
+        let pq80: [u8; 80] = pq_data.as_bytes().try_into().map_err(|_| "expected 80 B pq_data")?;
+        let lip46_cd = encode_lip46_register_pq_material(
+            no_id,
+            &[Lip46Registration { key_index: key_idx, pq_data: pq80, signature: sig_arr }],
+        )
+        .map_err(|e| format!("encode LIP-46 calldata: {e:?}"))?;
+        (
+            None,
+            lip46_cd,
+            Some(json!({ "node_operator_id": no_id, "key_index": key_idx })),
+        )
+    } else {
+        (Some(predeploy_to.clone()), predeploy_data.clone(), None)
+    };
+
+    let mut val = json!({
         "slot_id": slot_id,
+        "role": if role == Erc8517Role::Validator { "validator" } else { "builder" },
+        "bls_pk": encode_hex_0x(&bls_pk),
         "pop_leaf": pop_leaf,
         "pq_data": encode_hex_0x(pq_data.as_bytes()),
         "pop_message": encode_hex_0x(pop_message.as_bytes()),
         "signature": encode_hex_0x(signature.as_bytes()),
+        "to": tx_to,
+        "value": "0",
+        "data": encode_hex_0x(&tx_data),
+        "eip8483_predeploy": {
+            "to": predeploy_to,
+            "value": "0",
+            "data": encode_hex_0x(&predeploy_data),
+        },
         "v25_admin_nonce": nonce,
     });
+    if let Some(meta) = lip46_meta {
+        val.as_object_mut().unwrap().insert("lip46".into(), meta);
+    }
     if let Some(ref out_path) = args.out {
         let text = serde_json::to_string_pretty(&val).map_err(|e| e.to_string())?;
         write_private_file_atomic(out_path, text.as_bytes())?;

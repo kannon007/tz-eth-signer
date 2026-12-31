@@ -1,0 +1,24 @@
+{
+ "data": {
+  "keys": [
+   {
+    "index": 0,
+    "key": "0x8bd6ed1eeee3e4f25a3288749d55d927a23b49987fe20f3e510045ff4c8376f5b511c432a7cd359d1cb050c7be8058d3",
+    "depositSignature": "0x69e02a329f63a1ec1f16108eaf0126c5a7171f062d160a9daf768e8d13b6adca086b593bb7fd0c484c2569558a8ac579479b90fc2d74e0f4090c8a5c55d5bd02b2b567b7779428d1e88ca8ad856f3ecf818f5e8f4c6b147c43ba11b0bc4a28fe",
+    "operatorIndex": 900002,
+    "used": true,
+    "moduleAddress": "0x792Cd25e4aE3578375031FB55e048E163A804F7B",
+    "vetted": true
+   },
+   {
+    "index": 1,
+    "key": "0xabb9d357031ca50a4342b8397cc5e190640480d64d06f6d91b8091c13fa4cbd356afff1b1d1e2e0434295e110b719f8a",
+    "depositSignature": "0x88ae58dfde7e4c824efb19e73b811821b78b0faae845b85c6d08fb2ff290eb7055b08705ddd6adacaf3c46a320c84247bb43f5da37030da7411a73deba782ceb5361147bf985aa656c4863beb931cd5e349569faa2e8528a44e7e82053f1de11",
+    "operatorIndex": 900002,
+    "used": true,
+    "moduleAddress": "0x792Cd25e4aE3578375031FB55e048E163A804F7B",
+    "vetted": true
+   }
+  ]
+ }
+}

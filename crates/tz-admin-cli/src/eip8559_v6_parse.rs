@@ -1,22 +1,22 @@
-//! Strict EIP-8559 Draft v6 JSON parser, decimal-string validator, `tz_handover` parser,
-//! and internal EIP-3076 double-vote / surround-vote conflict checker.
+//! Strict `ethereum/EIPs#13059` EIP-8559 Draft v6 JSON parser, canonical range validator,
+//! `DUPLICATE_PUBKEY_FROZEN` guard, and internal EIP-3076 conflict checker.
+
+use std::collections::BTreeMap;
 
 use serde_json::Value;
 use tz_signer_core::crypto::admin_auth::validate_ed25519_pk;
-use tz_signer_core::offline_v5::handover::{
-    compute_target_bound_transfer_id, HANDOVER_ATTEST_SCHEMA_VERSION,
-};
-use tz_signer_core::offline_v5::handover_board::HANDOVER_ATTEST_SCHEMA_VERSION_V3;
-use tz_signer_wire::pq_v25::{V25_PUBLIC_KEY_LEN, V5_ANCHOR_LEN};
+use tz_signer_core::offline_v5::handover::{verify_canonical_used_leaf_ranges, Closed};
+use tz_signer_wire::pq_v25::V25_PUBLIC_KEY_LEN;
 use tz_signer_wire::pq_v25_ext::Eip8559IntervalV25;
 
 use crate::ceremony::parse_hex_fixed;
-use crate::eip8559_v6_json::{ParsedEip8559DocumentV6, ParsedEip8559Entry, ParsedTzHandover};
+use crate::eip8559_ext_codec::{
+    parse_handover_attestation, verify_handover_digest_matches_entry, ERR_DUPLICATE_PUBKEY_FROZEN,
+};
+use crate::eip8559_v6_json::{ParsedEip8559DocumentV6, ParsedEip8559Entry};
 
-pub const LEGACY_RC1_LAYOUT_ERR: &str = "unsupported legacy v0.5.0-rc.1 flat JSON layout; v0.5.0-rc.2+ requires canonical EIP-8559 Draft v6 JSON ({metadata, data[]})";
+pub const LEGACY_RC1_LAYOUT_ERR: &str = "unsupported legacy v0.5.0-rc.1 flat JSON layout; requires canonical EIP-8559 Draft v6 JSON ({metadata, data[]})";
 
-/// Validates a 32-byte Ed25519 public key strictly (valid curve point, non-small-order, and
-/// canonical RFC 8032 `y < 2^255 - 19`), matching `tz-signer-core`'s TA check.
 pub(crate) fn validate_canonical_ed25519_pk(pk: &[u8; 32], label: &str) -> Result<(), String> {
     if *pk == [0u8; 32] {
         return Err(format!("{label}: must not be all-zero"));
@@ -30,9 +30,7 @@ pub(crate) fn validate_canonical_ed25519_pk(pk: &[u8; 32], label: &str) -> Resul
 }
 
 fn parse_strict_dec_str<'a>(val: &'a Value, field: &str) -> Result<&'a str, String> {
-    let s = val
-        .as_str()
-        .ok_or_else(|| format!("{field}: must be a decimal string"))?;
+    let s = val.as_str().ok_or_else(|| format!("{field}: must be a decimal string"))?;
     if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
         return Err(format!("{field}: invalid decimal string '{s}'"));
     }
@@ -43,18 +41,21 @@ fn parse_strict_dec_str<'a>(val: &'a Value, field: &str) -> Result<&'a str, Stri
 }
 
 fn parse_strict_u32(val: &Value, field: &str) -> Result<u32, String> {
-    let s = parse_strict_dec_str(val, field)?;
-    s.parse::<u32>()
-        .map_err(|_| format!("{field}: out of u32 range ('{s}')"))
+    parse_strict_dec_str(val, field)?
+        .parse::<u32>()
+        .map_err(|_| format!("{field}: out of u32 range"))
 }
 
-fn parse_strict_u64(val: &Value, field: &str) -> Result<u64, String> {
-    let s = parse_strict_dec_str(val, field)?;
-    s.parse::<u64>()
-        .map_err(|_| format!("{field}: out of u64 range ('{s}')"))
+pub(crate) fn parse_strict_u64(val: &Value, field: &str) -> Result<u64, String> {
+    parse_strict_dec_str(val, field)?
+        .parse::<u64>()
+        .map_err(|_| format!("{field}: out of u64 range"))
 }
 
-fn req_str<'a>(obj: &'a serde_json::Map<String, Value>, key: &str) -> Result<&'a str, String> {
+pub(crate) fn req_str<'a>(
+    obj: &'a serde_json::Map<String, Value>,
+    key: &str,
+) -> Result<&'a str, String> {
     obj.get(key)
         .and_then(Value::as_str)
         .ok_or_else(|| format!("missing or non-string field '{key}'"))
@@ -69,163 +70,6 @@ fn opt_hex32(
         Some(Value::String(s)) => Ok(Some(parse_hex_fixed::<32>(s, key)?)),
         Some(_) => Err(format!("{key}: must be a 32-byte hex string")),
     }
-}
-
-fn parse_tz_handover(val: &Value) -> Result<ParsedTzHandover, String> {
-    let obj = val
-        .as_object()
-        .ok_or_else(|| "tz_handover: must be a JSON object".to_string())?;
-    let ver_val = obj.get("attest_schema_version").ok_or_else(|| {
-        "tz_handover.attest_schema_version: missing unsigned integer (expected 2 or 3; legacy v1 schema rejected)"
-            .to_string()
-    })?;
-    let Some(ver) = ver_val.as_u64() else {
-        return Err(format!(
-            "tz_handover.attest_schema_version: unsupported {ver_val} (expected 2 or 3; legacy v1 schema rejected)"
-        ));
-    };
-    if ver != u64::from(HANDOVER_ATTEST_SCHEMA_VERSION)
-        && ver != u64::from(HANDOVER_ATTEST_SCHEMA_VERSION_V3)
-    {
-        return Err(format!(
-            "tz_handover.attest_schema_version: unsupported {ver} (expected 2 or 3; legacy v1 schema rejected)"
-        ));
-    }
-    let attest_schema_version = ver as u8;
-    let slot_id_u64 = obj
-        .get("slot_id")
-        .and_then(Value::as_u64)
-        .ok_or_else(|| "tz_handover.slot_id: missing u8".to_string())?;
-    let slot_id = u8::try_from(slot_id_u64).map_err(|_| "tz_handover.slot_id out of range")?;
-    let mode = req_str(obj, "mode")?.to_string();
-    if mode != "orbit" && mode != "fixed" {
-        return Err(format!("tz_handover.mode: invalid '{mode}'"));
-    }
-    let frozen = obj
-        .get("frozen")
-        .and_then(Value::as_bool)
-        .ok_or_else(|| "tz_handover.frozen: missing bool".to_string())?;
-    let source_init_id = parse_hex_fixed::<32>(req_str(obj, "source_init_id")?, "source_init_id")?;
-    let source_device_pk =
-        parse_hex_fixed::<32>(req_str(obj, "source_device_pk")?, "source_device_pk")?;
-    if source_init_id == [0u8; 32] || source_device_pk == [0u8; 32] {
-        return Err("tz_handover: zero source_init_id or source_device_pk".into());
-    }
-    if !frozen {
-        if attest_schema_version == HANDOVER_ATTEST_SCHEMA_VERSION_V3 {
-            return Err("tz_handover.attest_schema_version=3 requires frozen == true".into());
-        }
-        for k in [
-            "source_anchor_gen",
-            "source_manifest_hash",
-            "target_device_pk",
-            "target_nonce",
-            "transfer_id",
-            "revocation_receipt",
-            "handover_attestation_sig",
-            "board_slots_hash",
-            "slot_digest",
-        ] {
-            if obj.get(k).is_some_and(|v| !v.is_null()) {
-                return Err(format!("tz_handover.{k}: forbidden when frozen == false"));
-            }
-        }
-        return Ok(ParsedTzHandover {
-            attest_schema_version,
-            slot_id,
-            mode,
-            frozen: false,
-            source_init_id,
-            source_device_pk,
-            source_anchor_gen: None,
-            source_manifest_hash: None,
-            target_device_pk: None,
-            target_nonce: None,
-            transfer_id: None,
-            revocation_receipt: None,
-            handover_attestation_sig: None,
-            board_slots_hash: None,
-            slot_digest: None,
-        });
-    }
-    let gen_val = obj
-        .get("source_anchor_gen")
-        .ok_or_else(|| "tz_handover.source_anchor_gen: required when frozen == true".to_string())?;
-    let source_anchor_gen = parse_strict_u64(gen_val, "tz_handover.source_anchor_gen")?;
-    if source_anchor_gen < 1 {
-        return Err("tz_handover.source_anchor_gen: must be >= 1".into());
-    }
-    let source_manifest_hash =
-        parse_hex_fixed::<32>(req_str(obj, "source_manifest_hash")?, "source_manifest_hash")?;
-    let target_device_pk = parse_hex_fixed::<32>(
-        req_str(obj, "target_device_pk")?,
-        "tz_handover.target_device_pk",
-    )?;
-    validate_canonical_ed25519_pk(&target_device_pk, "tz_handover.target_device_pk")?;
-    if target_device_pk == source_device_pk {
-        return Err("tz_handover.target_device_pk must not equal source_device_pk".into());
-    }
-    let target_nonce =
-        parse_hex_fixed::<32>(req_str(obj, "target_nonce")?, "tz_handover.target_nonce")?;
-    if target_nonce == [0u8; 32] {
-        return Err("tz_handover.target_nonce must not be all-zero".into());
-    }
-    let transfer_id = parse_hex_fixed::<32>(req_str(obj, "transfer_id")?, "transfer_id")?;
-    if source_manifest_hash == [0u8; 32] || transfer_id == [0u8; 32] {
-        return Err("tz_handover: zero source_manifest_hash or transfer_id".into());
-    }
-    let expected_transfer_id = compute_target_bound_transfer_id(&target_device_pk, &target_nonce)
-        .map_err(|_| "tz_handover: failed to derive target-bound transfer_id".to_string())?;
-    if transfer_id != expected_transfer_id {
-        return Err(
-            "tz_handover.transfer_id does not match SHA-256(TZ-EIP8559-TARGET-V5 || target_device_pk || target_nonce)"
-                .into(),
-        );
-    }
-    let revocation_receipt = parse_hex_fixed::<V5_ANCHOR_LEN>(
-        req_str(obj, "revocation_receipt")?,
-        "revocation_receipt",
-    )?;
-    let handover_attestation_sig = parse_hex_fixed::<64>(
-        req_str(obj, "handover_attestation_sig")?,
-        "handover_attestation_sig",
-    )?;
-    let (board_slots_hash, slot_digest) = if attest_schema_version == HANDOVER_ATTEST_SCHEMA_VERSION_V3
-    {
-        let bsh = parse_hex_fixed::<32>(
-            req_str(obj, "board_slots_hash")?,
-            "tz_handover.board_slots_hash",
-        )?;
-        let sd = parse_hex_fixed::<32>(req_str(obj, "slot_digest")?, "tz_handover.slot_digest")?;
-        if bsh == [0u8; 32] || sd == [0u8; 32] {
-            return Err("tz_handover: zero board_slots_hash or slot_digest".into());
-        }
-        (Some(bsh), Some(sd))
-    } else {
-        for k in ["board_slots_hash", "slot_digest"] {
-            if obj.get(k).is_some_and(|v| !v.is_null()) {
-                return Err(format!("tz_handover.{k}: forbidden for attest_schema_version=2"));
-            }
-        }
-        (None, None)
-    };
-    Ok(ParsedTzHandover {
-        attest_schema_version,
-        slot_id,
-        mode,
-        frozen: true,
-        source_init_id,
-        source_device_pk,
-        source_anchor_gen: Some(source_anchor_gen),
-        source_manifest_hash: Some(source_manifest_hash),
-        target_device_pk: Some(target_device_pk),
-        target_nonce: Some(target_nonce),
-        transfer_id: Some(transfer_id),
-        revocation_receipt: Some(revocation_receipt),
-        handover_attestation_sig: Some(handover_attestation_sig),
-        board_slots_hash,
-        slot_digest,
-    })
 }
 
 pub fn validate_internal_conflicts(
@@ -265,10 +109,15 @@ pub fn validate_internal_conflicts(
     Ok((highest_block, highest_vote))
 }
 
-fn parse_entry(idx: usize, item: &Value) -> Result<ParsedEip8559Entry, String> {
+fn parse_entry(gvr: [u8; 32], idx: usize, item: &Value) -> Result<ParsedEip8559Entry, String> {
     let item_obj = item
         .as_object()
         .ok_or_else(|| format!("data[{idx}]: must be an object"))?;
+    if item_obj.get("tz_handover").is_some_and(|v| !v.is_null()) {
+        return Err(format!(
+            "data[{idx}]: legacy private 'tz_handover' extension is unsupported; use native EIP-8559 #13059 source_frozen + handover_attestation"
+        ));
+    }
     let pubkey = parse_hex_fixed::<V25_PUBLIC_KEY_LEN>(
         req_str(item_obj, "pubkey")?,
         &format!("data[{idx}].pubkey"),
@@ -281,6 +130,7 @@ fn parse_entry(idx: usize, item: &Value) -> Result<ParsedEip8559Entry, String> {
         .and_then(Value::as_array)
         .ok_or_else(|| format!("data[{idx}].used_leaf_ranges must be an array"))?;
     let mut used_leaf_ranges = Vec::with_capacity(ranges_arr.len());
+    let mut pairs = Vec::with_capacity(ranges_arr.len());
     for (ri, r) in ranges_arr.iter().enumerate() {
         let ro = r
             .as_object()
@@ -301,6 +151,7 @@ fn parse_entry(idx: usize, item: &Value) -> Result<ParsedEip8559Entry, String> {
             ));
         }
         used_leaf_ranges.push(Eip8559IntervalV25 { first, last });
+        pairs.push((first, last));
     }
     let blocks_arr = item_obj
         .get("signed_blocks")
@@ -347,20 +198,55 @@ fn parse_entry(idx: usize, item: &Value) -> Result<ParsedEip8559Entry, String> {
         signed_attestations.push((src, tgt, opt_hex32(ao, "signing_root")?));
     }
     let _ = validate_internal_conflicts(&signed_blocks, &signed_attestations)?;
-    let tz_handover = match item_obj.get("tz_handover") {
-        None | Some(Value::Null) => None,
-        Some(v) => Some(parse_tz_handover(v)?),
+
+    let source_frozen = match item_obj.get("source_frozen") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err(format!("data[{idx}].source_frozen must be a boolean")),
     };
+    let raw_att = item_obj.get("handover_attestation").filter(|v| !v.is_null());
+    if source_frozen && raw_att.is_none() {
+        return Err(format!(
+            "FROZEN_WITHOUT_ATTESTATION: data[{idx}].source_frozen == true requires handover_attestation"
+        ));
+    }
+    if !source_frozen && raw_att.is_some() {
+        return Err(format!(
+            "data[{idx}].handover_attestation requires source_frozen == true"
+        ));
+    }
+    let handover_attestation = if let Some(att_val) = raw_att {
+        verify_canonical_used_leaf_ranges(&pairs)
+            .map_err(|e| format!("data[{idx}].used_leaf_ranges non-canonical: {e:?}"))?;
+        let parsed_att = parse_handover_attestation(att_val)?;
+        let mut closed = Closed::default();
+        closed
+            .import(&pairs)
+            .ok_or_else(|| format!("data[{idx}].used_leaf_ranges exceed 16 canonical segments"))?;
+        verify_handover_digest_matches_entry(
+            gvr,
+            pubkey,
+            &closed,
+            &signed_blocks,
+            &signed_attestations,
+            &parsed_att,
+        )?;
+        Some(parsed_att)
+    } else {
+        None
+    };
+
     Ok(ParsedEip8559Entry {
         pubkey,
         used_leaf_ranges,
         signed_blocks,
         signed_attestations,
-        tz_handover,
+        source_frozen,
+        handover_attestation,
     })
 }
 
-/// Strictly parses and validates a canonical EIP-8559 Draft v6 JSON string.
+/// Strictly parses and validates a canonical `ethereum/EIPs#13059` EIP-8559 Draft v6 JSON string.
 pub fn parse_eip8559_v6_json(raw: &str) -> Result<ParsedEip8559DocumentV6, String> {
     let root: Value = serde_json::from_str(raw).map_err(|e| format!("invalid JSON: {e}"))?;
     let obj = root
@@ -396,8 +282,18 @@ pub fn parse_eip8559_v6_json(raw: &str) -> Result<ParsedEip8559DocumentV6, Strin
         .and_then(Value::as_array)
         .ok_or_else(|| "EIP-8559 missing 'data' array".to_string())?;
     let mut entries = Vec::with_capacity(data.len());
+    let mut seen: BTreeMap<[u8; V25_PUBLIC_KEY_LEN], (usize, bool)> = BTreeMap::new();
     for (idx, item) in data.iter().enumerate() {
-        entries.push(parse_entry(idx, item)?);
+        let entry = parse_entry(gvr, idx, item)?;
+        let e = seen.entry(entry.pubkey).or_insert((0, false));
+        e.0 += 1;
+        e.1 |= entry.source_frozen;
+        if e.0 > 1 && e.1 {
+            return Err(format!(
+                "{ERR_DUPLICATE_PUBKEY_FROZEN}: duplicate pubkey in data[] with source_frozen == true"
+            ));
+        }
+        entries.push(entry);
     }
     Ok(ParsedEip8559DocumentV6 { genesis_validators_root: gvr, entries })
 }

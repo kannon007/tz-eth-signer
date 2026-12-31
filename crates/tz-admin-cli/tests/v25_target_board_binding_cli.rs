@@ -87,7 +87,7 @@ fn init_pq_board(dir: &Path, name: &str, rng: [u8; 32]) -> (CountingTransport, A
     let auth = AdminAuthArgs {
         signers: vec![format!("0:file:{}", kpath.display())],
         nonce: None,
-        confirm_xmss_leaf_jump: None,
+        confirm_xmss_leaf_jump: Vec::new(),
     };
     let tr = CountingTransport::new(rng);
     execute(
@@ -135,6 +135,24 @@ fn parse_eip8559_v6_json_target_board_binding_negative_matrix() {
     let tgt_pk = SigningKey::from_bytes(&[0x22; 32]).verifying_key().to_bytes();
     let nonce = [0x33u8; 32];
     let tid = compute_target_bound_transfer_id(&tgt_pk, &nonce).unwrap();
+    let gvr = parse_hex_fixed::<32>(GVR_HEX, "gvr").unwrap();
+    let mut closed = tz_signer_core::offline_v5::handover::Closed::default();
+    closed.import(&[(0, 1)]).unwrap();
+    let receipt = [0x77; 48];
+    let h_digest = tz_signer_core::offline_v5::handover::compute_handover_attestation_digest(
+        &tz_signer_core::offline_v5::handover::HandoverAttestationInput {
+            profile: "optee-rpmb-v5",
+            genesis_validators_root: gvr,
+            xmss_pk: [0x44; 40],
+            closed: &closed,
+            signed_blocks: &[],
+            signed_attestations: &[],
+            source_device_pk: src_pk,
+            transfer_id: Some(tid),
+            revocation_receipt: receipt,
+        },
+    )
+    .unwrap();
     let base = json!({
         "metadata": { "interchange_format_version": "6", "genesis_validators_root": GVR_HEX },
         "data": [{
@@ -142,20 +160,24 @@ fn parse_eip8559_v6_json_target_board_binding_negative_matrix() {
             "used_leaf_ranges": [{"first": "0", "last": "1"}],
             "signed_blocks": [],
             "signed_attestations": [],
-            "tz_handover": {
-                "attest_schema_version": 2,
-                "slot_id": 0,
-                "mode": "orbit",
-                "frozen": true,
-                "source_init_id": encode_hex_0x(&[0x55; 32]),
-                "source_device_pk": encode_hex_0x(&src_pk),
-                "source_anchor_gen": "5",
-                "source_manifest_hash": encode_hex_0x(&[0x66; 32]),
-                "target_device_pk": encode_hex_0x(&tgt_pk),
-                "target_nonce": encode_hex_0x(&nonce),
-                "transfer_id": encode_hex_0x(&tid),
-                "revocation_receipt": encode_hex_0x(&[0x77; 48]),
-                "handover_attestation_sig": encode_hex_0x(&[0x88; 64]),
+            "source_frozen": true,
+            "handover_attestation": {
+                "attest_schema_version": "1",
+                "profile": "optee-rpmb-v5",
+                "source_device_id": encode_hex_0x(&src_pk),
+                "target_binding": {
+                    "target_device_pk": encode_hex_0x(&tgt_pk),
+                    "target_nonce": encode_hex_0x(&nonce),
+                    "transfer_id": encode_hex_0x(&tid),
+                },
+                "revocation_receipt": encode_hex_0x(&receipt),
+                "evidence": {
+                    "source_init_id": encode_hex_0x(&[0x55; 32]),
+                    "source_anchor_gen": "5",
+                    "source_manifest_hash": encode_hex_0x(&[0x66; 32]),
+                    "handover_digest": encode_hex_0x(&h_digest),
+                    "signature": encode_hex_0x(&[0x88; 64]),
+                }
             }
         }]
     });
@@ -171,7 +193,7 @@ fn parse_eip8559_v6_json_target_board_binding_negative_matrix() {
     let mut cases: Vec<(&str, Value)> = Vec::new();
     let mut push_mut = |label: &'static str, f: &dyn Fn(&mut serde_json::Map<String, Value>)| {
         let mut v = base.clone();
-        f(v["data"][0]["tz_handover"].as_object_mut().unwrap());
+        f(v["data"][0]["handover_attestation"]["target_binding"].as_object_mut().unwrap());
         cases.push((label, v));
     };
     push_mut("missing_target_pk", &|o| { o.remove("target_device_pk"); });
@@ -186,35 +208,16 @@ fn parse_eip8559_v6_json_target_board_binding_negative_matrix() {
         o.insert("target_device_pk".into(), json!(encode_hex_0x(&src_pk)));
         o.insert("transfer_id".into(), json!(encode_hex_0x(&self_tid)));
     });
-    push_mut("legacy_rc2_transfer_id_mismatch", &|o| {
+    push_mut("legacy_transfer_id_mismatch", &|o| {
         o.insert("transfer_id".into(), json!(encode_hex_0x(&[0x85; 32])));
     });
     for (label, doc) in cases {
         assert!(parse_eip8559_v6_json(&doc.to_string()).is_err(), "expected err for {label}");
     }
 
-    // frozen == false carrying target_device_pk or target_nonce must be rejected.
-    for extra_key in ["target_device_pk", "target_nonce"] {
-        let mut nf = json!({
-            "metadata": { "interchange_format_version": "6", "genesis_validators_root": GVR_HEX },
-            "data": [{
-                "pubkey": encode_hex_0x(&[0x44; 40]),
-                "used_leaf_ranges": [],
-                "signed_blocks": [],
-                "signed_attestations": [],
-                "tz_handover": {
-                    "attest_schema_version": 2, "slot_id": 0, "mode": "orbit", "frozen": false,
-                    "source_init_id": encode_hex_0x(&[0x55; 32]),
-                    "source_device_pk": encode_hex_0x(&src_pk),
-                }
-            }]
-        });
-        nf["data"][0]["tz_handover"].as_object_mut().unwrap().insert(
-            extra_key.into(),
-            json!(encode_hex_0x(&tgt_pk)),
-        );
-        assert!(parse_eip8559_v6_json(&nf.to_string()).is_err(), "expected err for nf {extra_key}");
-    }
+    let mut nf = base.clone();
+    nf["data"][0]["source_frozen"] = json!(false);
+    assert!(parse_eip8559_v6_json(&nf.to_string()).is_err());
 }
 
 #[test]
@@ -232,9 +235,13 @@ fn export_and_import_cli_prechecks_zero_smc_zero_admin_leaf_and_board_c_block() 
         Some(&tr_a),
     )
     .unwrap();
-    let seed = tr_a.inner.with_engine(|e| e.v5_store().vault.as_ref().unwrap().slot(0).unwrap().xmss_seed.unwrap());
-    let seed_path = tmp.path().join("val_seed.hex");
+    let (seed, vrf_seed) = tr_a.inner.with_engine(|e| {
+        let s = e.v5_store().vault.as_ref().unwrap().slot(0).unwrap();
+        (s.xmss_seed.unwrap(), s.vrf_seed.unwrap())
+    });
+    let (seed_path, vrf_path) = (tmp.path().join("val_seed.hex"), tmp.path().join("val_vrf.hex"));
     write_private_file_atomic(&seed_path, encode_hex_0x(&seed).as_bytes()).unwrap();
+    write_private_file_atomic(&vrf_path, encode_hex_0x(&vrf_seed).as_bytes()).unwrap();
 
     // 1. Export CLI pre-checks: 0 export SMC & 0 admin leaf consumed on every invalid input!
     let leaf_a_before = admin_last_leaf(&tr_a);
@@ -255,7 +262,7 @@ fn export_and_import_cli_prechecks_zero_smc_zero_admin_leaf_and_board_c_block() 
         slot_id: Some(0), freeze_for_handover: freeze, all_active_slots: false, reexport_frozen: false,
         target_device_pk: tpk, target_status_file: None, target_nonce: tnonce, out: Some(out),
         signers: a.signers.clone(), nonce: a.nonce,
-        confirm_xmss_leaf_jump: a.confirm_xmss_leaf_jump, transport: dummy_targs(),
+        confirm_xmss_leaf_jump: a.confirm_xmss_leaf_jump.clone(), transport: dummy_targs(),
     };
     tr_a.reset();
     for (freeze, tpk, tnonce) in export_bad_cases {
@@ -313,7 +320,7 @@ fn export_and_import_cli_prechecks_zero_smc_zero_admin_leaf_and_board_c_block() 
             Command::V25ImportValidator(V25ImportValidatorArgs {
                 slot_id: 0, log_lifetime: 6, mode: "orbit".into(), role: "validator".into(),
                 erc8517_account: None, expected_source_device_pk: Some(pk_a.clone()),
-                xmss_seed_file: seed_path.clone(), bls_sk_file: None,
+                xmss_seed_file: seed_path.clone(), bls_sk_file: None, vrf_seed_file: Some(vrf_path.clone()),
                 pq_psk_file: None, pq_psk_stdin: false, auth: auth_x.clone(), transport: dummy_targs(),
             }),
             Some(tr_x),
@@ -329,7 +336,7 @@ fn export_and_import_cli_prechecks_zero_smc_zero_admin_leaf_and_board_c_block() 
         Command::V25ImportEip8559(V25ImportEip8559Args {
             file: out_a.clone(), slot_id: Some(0), all_slots: false, transfer_id: None,
             expected_source_device_pk: Some(pk_a.clone()), allow_unfrozen_merge: false,
-            require_tombstone: true, confirm_signer_stopped: false,
+            require_tombstone: true, confirm_signer_stopped: false, expect_all_locked_unlocked: false,
             auth: auth_c.clone(), transport: dummy_targs(),
         }),
         Some(&tr_c),
@@ -339,19 +346,19 @@ fn export_and_import_cli_prechecks_zero_smc_zero_admin_leaf_and_board_c_block() 
 
     let tampered_path = tmp.path().join("tampered_for_c.json");
     let mut tampered_doc: Value = serde_json::from_str(&fs::read_to_string(&out_a).unwrap()).unwrap();
-    tampered_doc["data"][0]["tz_handover"]["target_device_pk"] = json!(pk_c);
+    tampered_doc["data"][0]["handover_attestation"]["target_binding"]["target_device_pk"] = json!(pk_c);
     fs::write(&tampered_path, serde_json::to_string_pretty(&tampered_doc).unwrap()).unwrap();
     let err_c2 = execute(
         Command::V25ImportEip8559(V25ImportEip8559Args {
             file: tampered_path, slot_id: Some(0), all_slots: false, transfer_id: None,
             expected_source_device_pk: Some(pk_a.clone()), allow_unfrozen_merge: false,
-            require_tombstone: true, confirm_signer_stopped: false,
+            require_tombstone: true, confirm_signer_stopped: false, expect_all_locked_unlocked: false,
             auth: auth_c, transport: dummy_targs(),
         }),
         Some(&tr_c),
     )
     .unwrap_err();
-    assert!(err_c2.contains("TZ-EIP8559-TARGET-V5"), "unexpected: {err_c2}");
+    assert!(err_c2.contains("EIP-8559-TARGET-BIND-V1"), "unexpected: {err_c2}");
     assert_eq!(tr_c.import_calls.load(Ordering::SeqCst), 0);
     assert_eq!(admin_last_leaf(&tr_c), leaf_c);
 
@@ -363,7 +370,7 @@ fn export_and_import_cli_prechecks_zero_smc_zero_admin_leaf_and_board_c_block() 
         Command::V25ImportEip8559(V25ImportEip8559Args {
             file: out_a.clone(), slot_id: Some(0), all_slots: false, transfer_id: Some(encode_hex_0x(&[0x99; 32])),
             expected_source_device_pk: Some(pk_a.clone()), allow_unfrozen_merge: false,
-            require_tombstone: true, confirm_signer_stopped: false,
+            require_tombstone: true, confirm_signer_stopped: false, expect_all_locked_unlocked: false,
             auth: auth_b.clone(), transport: dummy_targs(),
         }),
         Some(&tr_b),
@@ -377,7 +384,7 @@ fn export_and_import_cli_prechecks_zero_smc_zero_admin_leaf_and_board_c_block() 
         Command::V25ImportEip8559(V25ImportEip8559Args {
             file: out_a, slot_id: Some(0), all_slots: false, transfer_id: None,
             expected_source_device_pk: Some(pk_a), allow_unfrozen_merge: false,
-            require_tombstone: true, confirm_signer_stopped: false,
+            require_tombstone: true, confirm_signer_stopped: false, expect_all_locked_unlocked: true,
             auth: auth_b, transport: dummy_targs(),
         }),
         Some(&tr_b),

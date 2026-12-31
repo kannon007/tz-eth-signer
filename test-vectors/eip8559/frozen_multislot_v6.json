@@ -1,0 +1,102 @@
+{
+  "metadata": {
+    "interchange_format_version": "6",
+    "genesis_validators_root": "0x212f13fc4df078b6cb7db228f1c8307566dcecf900867401a92023d7ba99cb5f"
+  },
+  "data": [
+    {
+      "pubkey": "0x0db7f85d694756b296a53c29f8e29dcff9db055e1211f27d7cee55f2d2acf5cae9d9786b879d88f1",
+      "used_leaf_ranges": [
+        {
+          "first": "0",
+          "last": "1"
+        }
+      ],
+      "signed_blocks": [
+        {
+          "slot": "32"
+        }
+      ],
+      "signed_attestations": [],
+      "source_frozen": true,
+      "handover_attestation": {
+        "attest_schema_version": "1",
+        "profile": "optee-rpmb-v5",
+        "source_device_id": "0xe0a3cac6a1b1cb0f239023279e1ffcdec3fda8e4cdbd4f08e720c981573f57b0",
+        "target_binding": {
+          "target_device_pk": "0xb84db2b6b08b1d7e74ddc7551dc26f4e2084feb02d9d7c8a95c932d9977f19db",
+          "target_nonce": "0x8585858585858585858585858585858585858585858585858585858585858585",
+          "transfer_id": "0x925d8884c2e582819e19a55439eb18758827310785479f5372b815bc3fe5ed58"
+        },
+        "revocation_receipt": "0x545a414e00000000000000007dbd8dbbe90f1863876ed10307d68045b7961fb5b1409d0f8cf481895bc53c1501000000",
+        "evidence": {
+          "source_init_id": "0xf597715c94f799fe3d9bb3e5b09b6c50d5b7a7a058acd24c968f96476975d3be",
+          "source_anchor_gen": "13",
+          "source_manifest_hash": "0x662c388843dddc8e0475de1efdca26b1d1b9726526adc4810ac484f4b140e429",
+          "handover_digest": "0x22db4d21629a9883544b8786771b8776ee5fcde4d903a9a1e163c3057bf54c1e",
+          "signature": "0x8ddf4bd999523d25d0fdece33d16ffbb127704f17fbc42606c16abe99624163adc8663ea954c80f89f6ffc64d7ce12242d0ccb24cd4fc5a498401060bd3e890a"
+        }
+      }
+    },
+    {
+      "pubkey": "0x21aea4833aec2e97a1fdf63d906b064e25f23598c6cd55788e88e68cdd1fa19b0209c82e9e1e620d",
+      "used_leaf_ranges": [
+        {
+          "first": "0",
+          "last": "0"
+        }
+      ],
+      "signed_blocks": [],
+      "signed_attestations": [],
+      "source_frozen": true,
+      "handover_attestation": {
+        "attest_schema_version": "1",
+        "profile": "optee-rpmb-v5",
+        "source_device_id": "0xe0a3cac6a1b1cb0f239023279e1ffcdec3fda8e4cdbd4f08e720c981573f57b0",
+        "target_binding": {
+          "target_device_pk": "0xb84db2b6b08b1d7e74ddc7551dc26f4e2084feb02d9d7c8a95c932d9977f19db",
+          "target_nonce": "0x8585858585858585858585858585858585858585858585858585858585858585",
+          "transfer_id": "0x925d8884c2e582819e19a55439eb18758827310785479f5372b815bc3fe5ed58"
+        },
+        "revocation_receipt": "0x545a414e00000000000000007dbd8dbbe90f1863876ed10307d68045b7961fb5b1409d0f8cf481895bc53c1501000000",
+        "evidence": {
+          "source_init_id": "0xf597715c94f799fe3d9bb3e5b09b6c50d5b7a7a058acd24c968f96476975d3be",
+          "source_anchor_gen": "13",
+          "source_manifest_hash": "0x662c388843dddc8e0475de1efdca26b1d1b9726526adc4810ac484f4b140e429",
+          "handover_digest": "0x6c68ea27b3445fb183520b13a6fcf238cb21967d5552502ff7558749cb7bbb5d",
+          "signature": "0x5961a10cdaecac316098e102e0b2a7346adf625623024bb89cbfb869246252598a4f46108988dbdd6479bfb78e53e30b86d2be3e78c2dcde60edd58f8c21e402"
+        }
+      }
+    },
+    {
+      "pubkey": "0x3be91d8abb3e77cedebddd27d0c79495441198a528ef3f46146183571f4e31ff01e1a7d5b8892162",
+      "used_leaf_ranges": [
+        {
+          "first": "0",
+          "last": "1"
+        }
+      ],
+      "signed_blocks": [],
+      "signed_attestations": [],
+      "source_frozen": true,
+      "handover_attestation": {
+        "attest_schema_version": "1",
+        "profile": "optee-rpmb-v5",
+        "source_device_id": "0xe0a3cac6a1b1cb0f239023279e1ffcdec3fda8e4cdbd4f08e720c981573f57b0",
+        "target_binding": {
+          "target_device_pk": "0xb84db2b6b08b1d7e74ddc7551dc26f4e2084feb02d9d7c8a95c932d9977f19db",
+          "target_nonce": "0x8585858585858585858585858585858585858585858585858585858585858585",
+          "transfer_id": "0x925d8884c2e582819e19a55439eb18758827310785479f5372b815bc3fe5ed58"
+        },
+        "revocation_receipt": "0x545a414e00000000000000007dbd8dbbe90f1863876ed10307d68045b7961fb5b1409d0f8cf481895bc53c1501000000",
+        "evidence": {
+          "source_init_id": "0xf597715c94f799fe3d9bb3e5b09b6c50d5b7a7a058acd24c968f96476975d3be",
+          "source_anchor_gen": "13",
+          "source_manifest_hash": "0x662c388843dddc8e0475de1efdca26b1d1b9726526adc4810ac484f4b140e429",
+          "handover_digest": "0x73b63ad87bf3768e6ecba99e8641eaa8fa769a217ddb4d1d9ed279b030e798b3",
+          "signature": "0xe309be8b0975c3a718901f7d1eaa05f8a4cb2e578d4dbf5efe9679f3be04dd82cd6b8af86450cb1012acde532537c7585320fd22360214076c1811b17ea3a80d"
+        }
+      }
+    }
+  ]
+}

@@ -89,7 +89,7 @@ mod b32_http_e2e {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use common::v25::{make_v5_init_request, make_v5_pq_data, sign_v5_admin};
+    use common::v25::{make_v5_init_request, sign_v5_admin};
     use common::{
         build_client_tls, fork_info_json, generate_mtls_fixture, mtls_request_h1, CHAIN_ID, GVR,
     };
@@ -133,10 +133,11 @@ mod b32_http_e2e {
         slot_id: u8,
         seed: [u8; 32],
     ) -> (V25ProductionCeremony, [u8; 20], [[u8; 20]; V25_UPPER_PATH_LEN]) {
-        let mut cer =
-            V25ProductionCeremony::new(slot_id, V5Mode::Orbit, Erc8517Role::Validator, None, seed);
+        let mut cer = V25ProductionCeremony::new(
+            slot_id, V5Mode::Orbit, Erc8517Role::Validator, None, seed, Some([0x77; 32]),
+        );
         for s in 0..4u16 {
-            assert!(cer.apply_subchunk(0, s).unwrap().0.is_none());
+            assert!(cer.apply_subchunk(0, s).unwrap().chunk_or_final_root.is_none());
         }
         let level10_root = cer.subchunk_frontier[2];
         cer.final_root = Some([0u8; 20]);
@@ -152,6 +153,10 @@ mod b32_http_e2e {
         cer.next_chunk = 4096;
         cer.next_subchunk = 0;
         cer.final_root = Some(final_root);
+        if let Some(ref mut vrf) = cer.vrf {
+            vrf.next_batch = 1 << 22;
+            vrf.final_root = Some([0x88; 40]);
+        }
         cer.gen = 100;
         (cer, level10_root, upper_path)
     }
@@ -209,14 +214,10 @@ mod b32_http_e2e {
 
         let pop_f = sign_v5_admin(&dev_pk, &init_id, &admin, 3, &AdminActionV25::SignEip8483Pop(SignEip8483PopV25 {
             slot_id: 0,
-            role: Erc8517Role::Validator,
-            pq_data: make_v5_pq_data(Erc8517Role::Validator, &pk),
+            bls_pk: vinfo.bls_pk.unwrap(),
             pop_leaf: Some(0),
             chain_id: CHAIN_ID,
             genesis_validators_root: GVR,
-            contract_domain: [0x5A; 32],
-            bls_pk: vinfo.bls_pk,
-            erc8517_account: None,
             upper_path: Some(upper_path.to_vec()),
         }));
         let AdminResponseV25::Eip8483PopSigned { signature: pop_sig, .. } =

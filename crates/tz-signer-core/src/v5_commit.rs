@@ -17,11 +17,11 @@ use tz_v5::swm_table::SwmTableV5;
 use zeroize::Zeroizing;
 
 use crate::ledger::storage::{
-    pcache_object_id, RawObjectState, SecureStorage, V5_OBJ_ANCHOR, V5_OBJ_CEREMONY_A,
-    V5_OBJ_CEREMONY_B, V5_OBJ_COLD_A, V5_OBJ_COLD_B, V5_OBJ_MANIFEST_A, V5_OBJ_MANIFEST_B,
-    V5_OBJ_SDIR_A, V5_OBJ_SDIR_B, V5_OBJ_SWM_A, V5_OBJ_SWM_B, V5_OBJ_VAULT_A, V5_OBJ_VAULT_B,
+    RawObjectState, SecureStorage, V5_OBJ_ANCHOR, V5_OBJ_CEREMONY_A, V5_OBJ_CEREMONY_B,
+    V5_OBJ_COLD_A, V5_OBJ_COLD_B, V5_OBJ_MANIFEST_A, V5_OBJ_MANIFEST_B, V5_OBJ_SDIR_A,
+    V5_OBJ_SDIR_B, V5_OBJ_SWM_A, V5_OBJ_SWM_B, V5_OBJ_VAULT_A, V5_OBJ_VAULT_B,
 };
-use crate::v25_state::{V25ProductionCeremony, V25_PCACHE_MAX_LEN};
+use crate::v25_state::V25ProductionCeremony;
 use crate::v5_store::{classification_to_wire, write_and_verify_raw, V5CleanSlateStore};
 use crate::v5_types::{sha256_bytes, ColdV5, SDirV5, VaultV5};
 
@@ -67,13 +67,40 @@ pub(crate) fn advance_cursors_past_closed(mode: Mode, state: &mut State, closed:
 }
 
 impl V5CleanSlateStore {
+    /// Returns `true` iff the directory entry is active (non-tombstoned in both SDir and Cold).
+    pub fn is_slot_active(&self, entry: &crate::v5_types::V5SdirEntry) -> bool {
+        !entry.tombstoned
+            && self
+                .cold
+                .as_ref()
+                .and_then(|c| c.slot(entry.slot_id))
+                .is_none_or(|cs| !cs.tombstoned)
+    }
+
+    /// Canonical count of active (non-tombstoned) validator/builder slots.
+    pub fn active_slot_count(&self) -> usize {
+        self.sdir
+            .as_ref()
+            .map_or(0, |sd| sd.entries.iter().filter(|e| self.is_slot_active(e)).count())
+    }
+
     /// Fail-closed in-memory F3 synchronization on uncertain/revoked anchor commits.
+    /// Unconditionally clears and zeroizes operational secrets/state (`vault`, `sdir`, `swm`,
+    /// `cold`, `ceremony`, and any prior `revoked_*` cache) so early `?` returns can never leave
+    /// validator seeds resident in RAM.
     pub(crate) fn poison_f3(&mut self, fault: PostSealFault, anchor: Option<AnchorV5>) {
         let c = DiskClassification::F3(fault);
         let (bs, sf) = classification_to_wire(c);
         self.classification = c;
         self.boot_state = bs;
         self.storage_fault = sf;
+        self.vault = None;
+        self.sdir = None;
+        self.swm = None;
+        self.cold = None;
+        self.ceremony = None;
+        self.revoked_freeze_bundle = None;
+        self.revoked_device_attest_sk = None;
         if let Some(a) = anchor {
             self.anchor = Some(a);
         }
@@ -218,13 +245,7 @@ impl V5CleanSlateStore {
     }
 
     pub fn load_pcache<S: SecureStorage>(storage: &S, slot_id: u8) -> Result<Zeroizing<Vec<u8>>, TaError> {
-        let id = pcache_object_id(slot_id);
-        match storage.read_raw_object(&id) {
-            Ok(RawObjectState::Present(raw)) if !raw.is_empty() && raw.len() <= V25_PCACHE_MAX_LEN => {
-                Ok(Zeroizing::new(raw))
-            }
-            _ => Err(TaError::StorageError),
-        }
+        crate::v5_cache::load_pcache(storage, slot_id)
     }
 
     pub fn write_pcache<S: SecureStorage>(
@@ -232,11 +253,7 @@ impl V5CleanSlateStore {
         slot_id: u8,
         cache: &[u8],
     ) -> Result<(), TaError> {
-        if cache.is_empty() || cache.len() > V25_PCACHE_MAX_LEN {
-            return Err(TaError::CapacityExceeded);
-        }
-        let id = pcache_object_id(slot_id);
-        write_and_verify_raw(storage, &id, cache)
+        crate::v5_cache::write_pcache(storage, slot_id, cache)
     }
 
     pub fn save_ceremony<S: SecureStorage>(
@@ -290,6 +307,7 @@ impl V5CleanSlateStore {
                     role: entry.role,
                     erc8517_account: entry.erc8517_account,
                     xmss_pk,
+                    vrf_root: entry.vrf_root,
                     finalized: entry.xmss_finalized,
                     tombstoned: entry.tombstoned,
                     dpa_strikes,
@@ -336,7 +354,7 @@ impl V5CleanSlateStore {
                 .vault
                 .as_ref()
                 .map_or_else(Vec::new, |v| v.admin_xmss_last_leaves.clone()),
-            active_slot_count: slots.len() as u8,
+            active_slot_count: self.active_slot_count() as u8,
             slots,
             active_ceremony,
             telemetry,

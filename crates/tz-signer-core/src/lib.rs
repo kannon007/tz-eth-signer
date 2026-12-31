@@ -27,13 +27,15 @@ pub mod v5_admin_ops;
 #[cfg(feature = "experimental-suites")]
 pub mod v5_bls;
 #[cfg(feature = "experimental-suites")]
+pub mod v5_cache;
+#[cfg(feature = "experimental-suites")]
 pub mod v5_ceremony;
 #[cfg(feature = "experimental-suites")]
 pub mod v5_commit;
 #[cfg(feature = "experimental-suites")]
 pub mod v5_dir_cold;
 #[cfg(feature = "experimental-suites")]
-mod v5_engine;
+pub mod v5_engine;
 #[cfg(feature = "experimental-suites")]
 pub mod v5_entry;
 #[cfg(feature = "experimental-suites")]
@@ -56,6 +58,8 @@ pub mod v5_slots;
 pub mod v5_store;
 #[cfg(feature = "experimental-suites")]
 pub mod v5_types;
+#[cfg(feature = "experimental-suites")]
+pub mod v5_vrf;
 
 pub use engine::SignerEngine;
 pub use ledger::storage::{EntropySource, MonotonicClock, RawObjectState, SecureStorage, StorageSlot};

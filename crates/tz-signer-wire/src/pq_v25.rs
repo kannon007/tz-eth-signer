@@ -3,12 +3,14 @@
 //! All length-invariant types keep their backing buffers private and expose fallible
 //! `try_*` constructors and accessors with zero panicking assertions or slicing.
 
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 use serde::de::Error as DeError;
 use serde::{Deserialize, Serialize};
 
 use crate::codec::WireError;
 use crate::pq::{ValidatorSlotId, MAX_BATCH_SIZE, MAX_VALIDATOR_SLOTS};
+use crate::pq_v25_vrf::{opt_u32_bytes40, vec_u32_bytes40, V25_VRF_ROOT_LEN};
 
 pub const V5_MAX_VALIDATORS_WIRE: usize = 48;
 pub const V25_PUBLIC_KEY_LEN: usize = 40;
@@ -257,6 +259,8 @@ pub struct FinalizeBatchResponseV25 {
     pub public_param: [u8; V25_PUBLIC_PARAM_LEN],
     #[serde(deserialize_with = "crate::bounded::deserialize_vec::<_, _, V25_MAX_EXPORT_LEVEL10_ROOTS>")]
     pub level10_roots: Vec<(u32, [u8; V25_ROOT_LEN])>,
+    #[serde(with = "vec_u32_bytes40")]
+    pub vrf_level10_roots: Vec<(u32, [u8; V25_VRF_ROOT_LEN])>,
     pub error: Option<crate::TaError>,
 }
 
@@ -277,11 +281,15 @@ pub enum FinalizeTreeResponseV25 {
         xmss_pk: Option<LeanXmssV25PublicKey>,
         public_param: [u8; V25_PUBLIC_PARAM_LEN],
         level10_root: Option<(u32, [u8; V25_ROOT_LEN])>,
+        #[serde(with = "opt_u32_bytes40")]
+        vrf_level10_root: Option<(u32, [u8; V25_VRF_ROOT_LEN])>,
     },
     TopFinalized {
         xmss_pk: LeanXmssV25PublicKey,
         public_param: [u8; V25_PUBLIC_PARAM_LEN],
         level10_root: Option<(u32, [u8; V25_ROOT_LEN])>,
+        #[serde(with = "opt_u32_bytes40")]
+        vrf_level10_root: Option<(u32, [u8; V25_VRF_ROOT_LEN])>,
     },
     BottomSigned {
         tree_idx: u16,
@@ -324,7 +332,7 @@ pub struct ExportLevel10RootsResponseV25 {
     pub roots: Vec<[u8; V25_ROOT_LEN]>,
 }
 
-/// Structured Ethereum consensus duty signed by the TA over v25 `leanXMSS`.
+/// Structured Ethereum consensus duty signed by the TA over v25 `leanXMSS` (Izar `v1.7.5`).
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum V25ConsensusDuty {
     Attestation {
@@ -334,6 +342,22 @@ pub enum V25ConsensusDuty {
     BlockProposal {
         fork_info: crate::ForkInfo,
         header: crate::BeaconBlockHeader,
+    },
+    PayloadAttestation {
+        fork_info: crate::ForkInfo,
+        data: crate::PayloadAttestationDataGloas,
+    },
+    ProposerPreferences {
+        fork_info: crate::ForkInfo,
+        data: crate::ProposerPreferencesGloas,
+    },
+    ExecutionPayloadEnvelope {
+        fork_info: crate::ForkInfo,
+        data: Box<crate::ExecutionPayloadEnvelopeV25>,
+    },
+    BuilderBid {
+        fork_info: crate::ForkInfo,
+        data: crate::ExecutionPayloadBidGloas,
     },
     VoluntaryExit {
         fork_info: crate::ForkInfo,
@@ -377,6 +401,8 @@ pub struct ValidatorPubkeyInfoV25 {
     #[serde(with = "crate::codec::opt_fixed_bytes")]
     pub bls_pk: Option<crate::Bytes48>,
     pub xmss_pk: Option<LeanXmssV25PublicKey>,
+    #[serde(with = "crate::codec::opt_fixed_bytes")]
+    pub vrf_root: Option<[u8; V25_VRF_ROOT_LEN]>,
     pub xmss_root_finalized: bool,
 }
 

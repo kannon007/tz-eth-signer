@@ -71,6 +71,7 @@ pub struct V25ValidatorSlotSummaryDto {
     pub role: String,
     pub erc8517_account: Option<u32>,
     pub xmss_pk: Option<String>,
+    pub vrf_root: Option<String>,
     pub finalized: bool,
     pub tombstoned: bool,
     pub dpa_strikes: u8,
@@ -102,6 +103,7 @@ impl From<ValidatorSlotSummaryV25> for V25ValidatorSlotSummaryDto {
             },
             erc8517_account: s.erc8517_account,
             xmss_pk: s.xmss_pk.as_ref().map(|pk| encode_hex_0x(pk.as_bytes())),
+            vrf_root: s.vrf_root.map(|r| encode_hex_0x(&r)),
             finalized: s.finalized,
             tombstoned: s.tombstoned,
             dpa_strikes: s.dpa_strikes,
@@ -192,6 +194,7 @@ pub struct V25ValidatorPubkeyDto {
     pub slot_id: u16,
     pub bls_pk: Option<String>,
     pub xmss_pk: Option<String>,
+    pub vrf_root: Option<String>,
     pub xmss_root_finalized: bool,
 }
 
@@ -201,6 +204,7 @@ impl From<ValidatorPubkeyInfoV25> for V25ValidatorPubkeyDto {
             slot_id: v.slot_id.0,
             bls_pk: v.bls_pk.map(|b| encode_hex_0x(&b)),
             xmss_pk: v.xmss_pk.as_ref().map(|x| encode_hex_0x(x.as_bytes())),
+            vrf_root: v.vrf_root.map(|r| encode_hex_0x(&r)),
             xmss_root_finalized: v.xmss_root_finalized,
         }
     }

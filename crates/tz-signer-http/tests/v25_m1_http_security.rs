@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::v25::{make_v5_init_request, make_v5_pq_data, sign_v5_admin};
+use common::v25::{make_v5_init_request, sign_v5_admin};
 use common::{
     build_client_tls_from_pems, fork_info_json, generate_dual_tier_mtls_fixture, mtls_request_h1,
     CHAIN_ID, GVR,
@@ -92,11 +92,8 @@ async fn m1_http_anti_dos_prechecks_slot_id_anti_override_and_admin_only_routes(
         let pop_f = sign_v5_admin(
             &dev_pk, &init_id, &admin, nonce,
             &AdminActionV25::SignEip8483Pop(SignEip8483PopV25 {
-                slot_id: slot, role: Erc8517Role::Validator,
-                pq_data: make_v5_pq_data(Erc8517Role::Validator, &pk),
-                pop_leaf: Some(0), chain_id: CHAIN_ID, genesis_validators_root: GVR,
-                contract_domain: [0x5A; 32], bls_pk: vinfo.bls_pk,
-                erc8517_account: Some(u32::from(slot)), upper_path: None,
+                slot_id: slot, bls_pk: vinfo.bls_pk.unwrap(), pop_leaf: Some(0),
+                chain_id: CHAIN_ID, genesis_validators_root: GVR, upper_path: None,
             }),
         );
         let AdminResponseV25::Eip8483PopSigned { signature, .. } = eng.handle_admin_v25(&pop_f).unwrap()

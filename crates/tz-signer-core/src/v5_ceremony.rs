@@ -53,16 +53,17 @@ pub fn execute_finalize_tree_v5<S: SecureStorage>(
             xmss_pk,
             public_param,
             level10_root: None,
+            vrf_level10_root: None,
         });
     }
     let mut staged = ceremony.clone();
     let public_param = staged.public_param();
-    let level10_root = if let Some(subchunk) = req.subchunk_index {
-        let (_, l10) = staged.apply_subchunk(req.chunk_index, subchunk)?;
-        l10
+    let (level10_root, vrf_level10_root) = if let Some(subchunk) = req.subchunk_index {
+        let step = staged.apply_subchunk(req.chunk_index, subchunk)?;
+        (step.xmss_level10, step.vrf_level10)
     } else {
         staged.apply_chunk(req.chunk_index)?;
-        None
+        (None, None)
     };
     if req.finalize && staged.final_root.is_none() {
         return Err(TaError::PolicyViolation);
@@ -72,6 +73,7 @@ pub fn execute_finalize_tree_v5<S: SecureStorage>(
             xmss_pk,
             public_param,
             level10_root,
+            vrf_level10_root,
         }
     } else {
         FinalizeTreeResponseV25::ChunkCommitted {
@@ -81,6 +83,7 @@ pub fn execute_finalize_tree_v5<S: SecureStorage>(
             xmss_pk: None,
             public_param,
             level10_root,
+            vrf_level10_root,
         }
     };
     store.save_ceremony(storage, staged)?;
@@ -112,6 +115,7 @@ pub fn execute_finalize_batch_v5<S: SecureStorage>(
     let public_param = staged.public_param();
     let mut applied = 0u16;
     let mut level10_roots = Vec::new();
+    let mut vrf_level10_roots = Vec::new();
     let mut partial_err: Option<TaError> = None;
     for _ in 0..req.count {
         if staged.final_root.is_some() {
@@ -120,10 +124,13 @@ pub fn execute_finalize_batch_v5<S: SecureStorage>(
         let cur_chunk = staged.next_chunk;
         let cur_sub = staged.next_subchunk;
         match staged.apply_subchunk(cur_chunk, cur_sub) {
-            Ok((_, maybe_l10)) => {
+            Ok(step) => {
                 applied += 1;
-                if let Some(pair) = maybe_l10 {
+                if let Some(pair) = step.xmss_level10 {
                     level10_roots.push(pair);
+                }
+                if let Some(pair) = step.vrf_level10 {
+                    vrf_level10_roots.push(pair);
                 }
             }
             Err(e) => {
@@ -138,6 +145,7 @@ pub fn execute_finalize_batch_v5<S: SecureStorage>(
             Ok(()) => committed = applied,
             Err(e) => {
                 level10_roots.clear();
+                vrf_level10_roots.clear();
                 partial_err = Some(e);
             }
         }
@@ -152,6 +160,7 @@ pub fn execute_finalize_batch_v5<S: SecureStorage>(
         xmss_pk: ceremony_pk(store, cur),
         public_param: resp_pp,
         level10_roots,
+        vrf_level10_roots,
         error: partial_err,
     })
 }

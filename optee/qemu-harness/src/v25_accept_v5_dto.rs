@@ -9,15 +9,17 @@ use tz_signer_wire::pq_v25_ext::{
     Eip8559ExportResponseV25, Eip8559ImportRequestV25, SignV25Request, ValidatorTargetV25,
 };
 use tz_signer_wire::pq_v25_handover::{
-    ImportValidatorV25, SlotHandoverStateV25, V5KeyImportSecret,
+    Eip8559BoardFreezeResponseV25, ImportValidatorV25, SlotHandoverStateV25, V5KeyImportSecret,
 };
 use tz_signer_wire::*;
+use tz_v5::handover::OPTEE_RPMB_V5_PROFILE;
 
 use crate::tee::{TeeClient, CHAIN_ID, GVR};
 use crate::v25_accept_v5_helpers::{
     make_blk_duty, make_hybrid_admin_env_v25, verify_v25_sig, HybridAdmin,
 };
 use crate::v25_accept_v5_ledger::AdminSigLedger;
+use crate::v25_harness::hex_prefixed;
 
 const BOARD_B_PREINIT_FILE: &str = "v5-board-b-preinit.json";
 const HANDOVER_TRANSFER_FILE: &str = "v5-handover-transfer.json";
@@ -122,8 +124,12 @@ pub fn make_import_validator_env(
     eph_seed: [u8; 32],
     ledger: &mut AdminSigLedger,
 ) -> AdminCommandEnvelopeV25 {
-    let pt = postcard::to_allocvec(&V5KeyImportSecret { xmss_seed, bls_sk: None })
-        .expect("encode secret");
+    let pt = postcard::to_allocvec(&V5KeyImportSecret {
+        xmss_seed,
+        bls_sk: None,
+        vrf_seed: Some([0x77u8.wrapping_add(slot_id); 32]),
+    })
+    .expect("encode secret");
     let (eph_pk, ciphertext) = encrypt_pq_envelope(
         IMPORT_KEY_V5_DOMAIN,
         &eph_seed,
@@ -180,7 +186,8 @@ pub fn export_to_import_req(
         handover_attestation_sig: exp.handover_attestation_sig,
         require_verified_tombstone,
         target_nonce: exp.target_nonce,
-        board_slot_digests: None,
+        signed_blocks: Vec::new(),
+        signed_attestations: Vec::new(),
     }
 }
 
@@ -192,4 +199,48 @@ pub fn slot_handover_state(tee: &mut TeeClient, slot_id: u8) -> SlotHandoverStat
         .find(|s| s.slot_id == slot_id)
         .expect("slot present in CMD_STATUS_V25")
         .handover_state
+}
+
+pub fn bundle_to_13059_json(bundle: &Eip8559BoardFreezeResponseV25) -> serde_json::Value {
+    let data: Vec<serde_json::Value> = bundle.slots.iter().map(|s| {
+        let ranges: Vec<serde_json::Value> = s.closed_intervals.iter()
+            .map(|i| serde_json::json!({"first": i.first.to_string(), "last": i.last.to_string()}))
+            .collect();
+        let blocks: Vec<serde_json::Value> = s.highest_block_slot.into_iter()
+            .map(|slot| serde_json::json!({"slot": slot.to_string()})).collect();
+        let atts: Vec<serde_json::Value> = s.highest_source_epoch.zip(s.highest_target_epoch).into_iter()
+            .map(|(src, tgt)| serde_json::json!({"source_epoch": src.to_string(), "target_epoch": tgt.to_string()})).collect();
+        serde_json::json!({
+            "pubkey": hex_prefixed(s.xmss_pk.as_bytes()),
+            "used_leaf_ranges": ranges,
+            "signed_blocks": blocks,
+            "signed_attestations": atts,
+            "source_frozen": true,
+            "handover_attestation": {
+                "attest_schema_version": bundle.attest_schema_version.to_string(),
+                "profile": OPTEE_RPMB_V5_PROFILE,
+                "source_device_id": hex_prefixed(&bundle.source_device_pk),
+                "target_binding": {
+                    "target_device_pk": hex_prefixed(&bundle.target_device_pk),
+                    "target_nonce": hex_prefixed(&bundle.target_nonce),
+                    "transfer_id": hex_prefixed(&bundle.transfer_id),
+                },
+                "revocation_receipt": hex_prefixed(&bundle.revocation_receipt),
+                "evidence": {
+                    "source_init_id": hex_prefixed(&bundle.source_init_id),
+                    "source_anchor_gen": bundle.source_anchor_gen.to_string(),
+                    "source_manifest_hash": hex_prefixed(&bundle.source_manifest_hash),
+                    "handover_digest": hex_prefixed(&s.handover_digest),
+                    "signature": hex_prefixed(&s.handover_attestation_sig),
+                }
+            }
+        })
+    }).collect();
+    serde_json::json!({
+        "metadata": {
+            "interchange_format_version": "6",
+            "genesis_validators_root": hex_prefixed(&bundle.genesis_validators_root),
+        },
+        "data": data,
+    })
 }

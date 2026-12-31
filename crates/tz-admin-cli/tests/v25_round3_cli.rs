@@ -288,8 +288,11 @@ fn p1_2b_frozen_export_stderr_fallback_success_write_fail_and_flush_fail() {
 fn p1_7_e2e_empty_board_default_v25_init_normal_handover_and_emergency_recovery() {
     let tmp = tempfile::tempdir().unwrap();
     let seed_path = tmp.path().join("validator_seed.hex");
+    let vrf_path = tmp.path().join("validator_vrf.hex");
     write_private_file_atomic(&seed_path, encode_hex_0x(&[0x7E; 32]).as_bytes()).unwrap();
+    write_private_file_atomic(&vrf_path, encode_hex_0x(&[0x7F; 32]).as_bytes()).unwrap();
     let seed_str = seed_path.to_string_lossy().to_string();
+    let vrf_str = vrf_path.to_string_lossy().to_string();
     let zero_pk32 = encode_hex_0x(&[0u8; 32]);
 
     // --- Board A: default v25-init (--max-epoch 100000), import + unlock + sign leaf 1 + freeze ---
@@ -302,7 +305,7 @@ fn p1_7_e2e_empty_board_default_v25_init_normal_handover_and_emergency_recovery(
         &tr_a,
         &[
             "v25-import-validator", "--slot-id", "0", "--log-lifetime", "6",
-            "--xmss-seed-file", &seed_str, "--signer", &signer_a, "--tee",
+            "--xmss-seed-file", &seed_str, "--vrf-seed-file", &vrf_str, "--signer", &signer_a, "--tee",
         ],
     )
     .unwrap();
@@ -348,7 +351,7 @@ fn p1_7_e2e_empty_board_default_v25_init_normal_handover_and_emergency_recovery(
         &tr_b,
         &[
             "v25-import-validator", "--slot-id", "0", "--log-lifetime", "6",
-            "--xmss-seed-file", &seed_str, "--expected-source-device-pk", &dev_pk_a,
+            "--xmss-seed-file", &seed_str, "--vrf-seed-file", &vrf_str, "--expected-source-device-pk", &dev_pk_a,
             "--signer", &signer_b, "--tee",
         ],
     )
@@ -385,7 +388,7 @@ fn p1_7_e2e_empty_board_default_v25_init_normal_handover_and_emergency_recovery(
         &tr_c,
         &[
             "v25-import-validator", "--slot-id", "0", "--log-lifetime", "6",
-            "--xmss-seed-file", &seed_str, "--signer", &signer_c, "--tee",
+            "--xmss-seed-file", &seed_str, "--vrf-seed-file", &vrf_str, "--signer", &signer_c, "--tee",
         ],
     )
     .unwrap();

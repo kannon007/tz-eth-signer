@@ -1,25 +1,26 @@
-//! Canonical EIP-8559 Draft v6 JSON interchange types, serializer, and multi-key target resolver
-//! (strictly `{metadata, data[]}`, zero `closed_intervals`).
+//! Canonical `ethereum/EIPs#13059` EIP-8559 Draft v6 JSON interchange types, serializer, and
+//! multi-key target resolver (strictly `{metadata, data[]}`, native `source_frozen` +
+//! `handover_attestation`, zero legacy `tz_handover`).
 
 use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use tz_signer_core::offline_v5::handover::{
-    Closed, EIP8559_VERSION, HANDOVER_ATTEST_SCHEMA_VERSION,
-};
-use tz_signer_core::offline_v5::handover_board::{
-    compute_board_slots_hash, HANDOVER_ATTEST_SCHEMA_VERSION_V3,
-};
+use tz_signer_core::offline_v5::handover::{Closed, EIP8559_VERSION};
 use tz_signer_http::api_types::encode_hex_0x;
-use tz_signer_wire::pq_v25::{Erc8517Role, V25_PUBLIC_KEY_LEN, V5_ANCHOR_LEN};
+use tz_signer_wire::pq_v25::{Erc8517Role, V25_PUBLIC_KEY_LEN};
 use tz_signer_wire::pq_v25_ext::{Eip8559ExportResponseV25, Eip8559IntervalV25};
 
 pub const FROZEN_HANDOVER_STDERR_BEGIN: &str = "-----BEGIN TZ-EIP8559-V6-FROZEN-HANDOVER-----";
 pub const FROZEN_HANDOVER_STDERR_END: &str = "-----END TZ-EIP8559-V6-FROZEN-HANDOVER-----";
 
-use crate::commands_v25::format_v5_mode;
+pub use crate::commands_v25_freeze::build_eip8559_v6_board_document;
+pub use crate::eip8559_ext_codec::{
+    build_optee_handover_attestation, HandoverAttestationJson, HandoverTargetBindingJson,
+    OpteeRpmbV5EvidenceJson, ParsedHandoverAttestation, ERR_DUPLICATE_PUBKEY_FROZEN,
+    ERR_UNVERIFIABLE_UNFROZEN_WITH_PIN,
+};
 pub use crate::eip8559_v6_parse::{
     parse_eip8559_v6_json, validate_internal_conflicts, LEGACY_RC1_LAYOUT_ERR,
 };
@@ -52,41 +53,15 @@ pub struct Eip8559SignedAttestationJson {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct TzHandoverExtensionJson {
-    pub attest_schema_version: u8,
-    pub slot_id: u8,
-    pub mode: String,
-    pub frozen: bool,
-    pub source_init_id: String,
-    pub source_device_pk: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source_anchor_gen: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source_manifest_hash: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub target_device_pk: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub target_nonce: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub transfer_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub revocation_receipt: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub handover_attestation_sig: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub board_slots_hash: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub slot_digest: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Eip8559DataItemJson {
     pub pubkey: String,
     pub used_leaf_ranges: Vec<Eip8559LeafRangeJson>,
     pub signed_blocks: Vec<Eip8559SignedBlockJson>,
     pub signed_attestations: Vec<Eip8559SignedAttestationJson>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tz_handover: Option<TzHandoverExtensionJson>,
+    pub source_frozen: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handover_attestation: Option<HandoverAttestationJson>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -96,31 +71,13 @@ pub struct Eip8559DocumentV6 {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ParsedTzHandover {
-    pub attest_schema_version: u8,
-    pub slot_id: u8,
-    pub mode: String,
-    pub frozen: bool,
-    pub source_init_id: [u8; 32],
-    pub source_device_pk: [u8; 32],
-    pub source_anchor_gen: Option<u64>,
-    pub source_manifest_hash: Option<[u8; 32]>,
-    pub target_device_pk: Option<[u8; 32]>,
-    pub target_nonce: Option<[u8; 32]>,
-    pub transfer_id: Option<[u8; 32]>,
-    pub revocation_receipt: Option<[u8; V5_ANCHOR_LEN]>,
-    pub handover_attestation_sig: Option<[u8; 64]>,
-    pub board_slots_hash: Option<[u8; 32]>,
-    pub slot_digest: Option<[u8; 32]>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedEip8559Entry {
     pub pubkey: [u8; V25_PUBLIC_KEY_LEN],
     pub used_leaf_ranges: Vec<Eip8559IntervalV25>,
     pub signed_blocks: Vec<(u64, Option<[u8; 32]>)>,
     pub signed_attestations: Vec<(u64, u64, Option<[u8; 32]>)>,
-    pub tz_handover: Option<ParsedTzHandover>,
+    pub source_frozen: bool,
+    pub handover_attestation: Option<ParsedHandoverAttestation>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -135,14 +92,16 @@ pub struct ResolvedEip8559Target {
     pub genesis_validators_root: [u8; 32],
     pub pubkey: [u8; V25_PUBLIC_KEY_LEN],
     pub intervals: Vec<Eip8559IntervalV25>,
+    pub signed_blocks: Vec<(u64, Option<[u8; 32]>)>,
+    pub signed_attestations: Vec<(u64, u64, Option<[u8; 32]>)>,
     pub highest_block_slot: Option<u64>,
     pub highest_source_epoch: Option<u64>,
     pub highest_target_epoch: Option<u64>,
-    pub tz_handover: Option<ParsedTzHandover>,
-    pub board_slot_digests: Option<Vec<[u8; 32]>>,
+    pub source_frozen: bool,
+    pub handover_attestation: Option<ParsedHandoverAttestation>,
 }
 
-/// Converts a TA `Eip8559ExportResponseV25` into a canonical EIP-8559 Draft v6 JSON document.
+/// Converts a TA `Eip8559ExportResponseV25` into a native `#13059` EIP-8559 Draft v6 JSON document.
 pub fn build_eip8559_v6_document(resp: &Eip8559ExportResponseV25) -> Eip8559DocumentV6 {
     let used_leaf_ranges = resp
         .closed_intervals
@@ -161,37 +120,22 @@ pub fn build_eip8559_v6_document(resp: &Eip8559ExportResponseV25) -> Eip8559Docu
         }],
         _ => Vec::new(),
     };
-    let tz_handover = TzHandoverExtensionJson {
-        attest_schema_version: HANDOVER_ATTEST_SCHEMA_VERSION,
-        slot_id: resp.slot_id,
-        mode: format_v5_mode(resp.mode).into(),
-        frozen: resp.frozen,
-        source_init_id: encode_hex_0x(&resp.source_init_id),
-        source_device_pk: encode_hex_0x(&resp.source_device_pk),
-        source_anchor_gen: resp.frozen.then(|| resp.source_anchor_gen.map(|g| g.to_string())).flatten(),
-        source_manifest_hash: resp
-            .frozen
-            .then(|| resp.source_manifest_hash.map(|h| encode_hex_0x(&h)))
-            .flatten(),
-        target_device_pk: resp
-            .frozen
-            .then(|| resp.target_device_pk.map(|pk| encode_hex_0x(&pk)))
-            .flatten(),
-        target_nonce: resp
-            .frozen
-            .then(|| resp.target_nonce.map(|n| encode_hex_0x(&n)))
-            .flatten(),
-        transfer_id: resp.frozen.then(|| resp.transfer_id.map(|t| encode_hex_0x(&t))).flatten(),
-        revocation_receipt: resp
-            .frozen
-            .then(|| resp.revocation_receipt.map(|r| encode_hex_0x(&r)))
-            .flatten(),
-        handover_attestation_sig: resp
-            .frozen
-            .then(|| resp.handover_attestation_sig.map(|s| encode_hex_0x(&s)))
-            .flatten(),
-        board_slots_hash: None,
-        slot_digest: None,
+    let (source_frozen, handover_attestation) = if resp.frozen {
+        let att = build_optee_handover_attestation(
+            &resp.source_device_pk,
+            &resp.target_device_pk.unwrap_or([0u8; 32]),
+            &resp.target_nonce.unwrap_or([0u8; 32]),
+            &resp.transfer_id.unwrap_or([0u8; 32]),
+            &resp.revocation_receipt.unwrap_or([0u8; 48]),
+            &resp.source_init_id,
+            resp.source_anchor_gen.unwrap_or(0),
+            &resp.source_manifest_hash.unwrap_or([0u8; 32]),
+            &resp.handover_digest.unwrap_or([0u8; 32]),
+            &resp.handover_attestation_sig.unwrap_or([0u8; 64]),
+        );
+        (Some(true), Some(att))
+    } else {
+        (None, None)
     };
     Eip8559DocumentV6 {
         metadata: Eip8559MetadataV6 {
@@ -203,14 +147,14 @@ pub fn build_eip8559_v6_document(resp: &Eip8559ExportResponseV25) -> Eip8559Docu
             used_leaf_ranges,
             signed_blocks,
             signed_attestations,
-            tz_handover: Some(tz_handover),
+            source_frozen,
+            handover_attestation,
         }],
     }
 }
 
-/// Converts a TA `Eip8559ExportResponseV25` into a canonical EIP-8559 Draft v6 JSON document
-/// and enforces role invariants (`Builder` exports MUST carry empty `signed_blocks` and
-/// `signed_attestations`).
+/// Converts a TA `Eip8559ExportResponseV25` into a native `#13059` EIP-8559 v6 document and enforces
+/// Builder invariants (empty `signed_blocks` and `signed_attestations`).
 pub fn build_eip8559_v6_document_for_role(
     resp: &Eip8559ExportResponseV25,
     role: Erc8517Role,
@@ -226,11 +170,9 @@ pub fn build_eip8559_v6_document_for_role(
     Ok(doc)
 }
 
-pub use crate::commands_v25_freeze::build_eip8559_v6_board_document;
-
 /// Persists serialized EIP-8559 v6 JSON via `write_fn`. If the TA is already frozen
-/// (`frozen == true`) and writing to disk fails, writes and flushes the complete JSON
-/// framed by BEGIN/END markers to `err_out`, strictly checking both `write_all` and `flush`.
+/// (`frozen == true`) and writing to disk fails, writes and flushes the complete JSON framed
+/// by BEGIN/END markers to `err_out`, strictly checking both `write_all` and `flush`.
 pub fn persist_eip8559_export_output<W, F>(
     out_path: &Path,
     serialized: &str,
@@ -251,16 +193,13 @@ where
             let framed = format!(
                 "{FROZEN_HANDOVER_STDERR_BEGIN}\n{serialized}\n{FROZEN_HANDOVER_STDERR_END}\n"
             );
-            let fallback_res = err_out
-                .write_all(framed.as_bytes())
-                .and_then(|()| err_out.flush());
-            match fallback_res {
+            match err_out.write_all(framed.as_bytes()).and_then(|()| err_out.flush()) {
                 Ok(()) => Err(format!(
                     "CRITICAL: source board is already frozen in F3(RevokedTombstone), but writing '{}' failed ({write_err}); complete frozen EIP-8559 v6 JSON was written and flushed to stderr between {FROZEN_HANDOVER_STDERR_BEGIN} and {FROZEN_HANDOVER_STDERR_END} — save it for replacement Board B import",
                     out_path.display()
                 )),
                 Err(stderr_err) => Err(format!(
-                    "CRITICAL DOUBLE FAILURE: source board is ALREADY permanently frozen in F3(RevokedTombstone), writing '{}' failed ({write_err}), AND writing/flushing fallback JSON to stderr ALSO failed ({stderr_err}); frozen handover bundle could NOT be persisted to disk or stderr — perform tombstoneless emergency recovery on replacement Board B via `v25-emergency-recover` (explicit leaf skip + monotonic lease advance)",
+                    "CRITICAL DOUBLE FAILURE: source board is ALREADY permanently frozen in F3(RevokedTombstone), writing '{}' failed ({write_err}), AND writing/flushing fallback JSON to stderr ALSO failed ({stderr_err}); FIRST recover the exact frozen bundle read-only (0 RPMB writes, no admin signer required) via `tz-admin-cli v25-export-eip8559 --reexport-frozen --out <writable-path>`; ONLY if the frozen source board is physically destroyed/unreachable, perform last-resort tombstoneless emergency recovery on replacement Board B via `v25-emergency-recover`",
                     out_path.display()
                 )),
             }
@@ -268,8 +207,6 @@ where
     }
 }
 
-/// Persists serialized EIP-8559 v6 JSON atomically to `out_path`, falling back to
-/// `fallback_writer` if `frozen == true` and file persistence fails.
 pub fn persist_eip8559_export_output_with_fallback<W: Write>(
     out_path: &Path,
     json_payload: &str,
@@ -285,7 +222,7 @@ pub fn persist_eip8559_export_output_with_fallback<W: Write>(
     )
 }
 
-/// Resolves and merges the target validator entry from a parsed EIP-8559 Draft v6 document.
+/// Resolves and merges the target validator entry from a parsed `#13059` EIP-8559 Draft v6 doc.
 pub fn resolve_eip8559_target(
     doc: &ParsedEip8559DocumentV6,
     explicit_slot: Option<u8>,
@@ -335,14 +272,11 @@ pub fn resolve_eip8559_target(
             encode_hex_0x(&target_pk)
         ));
     }
-    let any_frozen = matching
-        .iter()
-        .any(|e| e.tz_handover.as_ref().is_some_and(|h| h.frozen));
+    let any_frozen = matching.iter().any(|e| e.source_frozen);
     if any_frozen && matching.len() != 1 {
-        return Err(
-            "frozen EIP-8559 handover file must contain target pubkey exactly once in data[]"
-                .into(),
-        );
+        return Err(format!(
+            "{ERR_DUPLICATE_PUBKEY_FROZEN}: frozen EIP-8559 handover file must contain target pubkey exactly once in data[]"
+        ));
     }
 
     let mut all_pairs = Vec::new();
@@ -370,57 +304,22 @@ pub fn resolve_eip8559_target(
         Some((s, t)) => (Some(s), Some(t)),
         None => (None, None),
     };
-    let tz_handover = if matching.len() == 1 {
-        matching[0].tz_handover.clone()
+    let (source_frozen, handover_attestation) = if matching.len() == 1 {
+        (matching[0].source_frozen, matching[0].handover_attestation.clone())
     } else {
-        None
-    };
-    let board_slot_digests = if let Some(ref h) = tz_handover {
-        if h.attest_schema_version == HANDOVER_ATTEST_SCHEMA_VERSION_V3 {
-            let expected_hash = h.board_slots_hash.ok_or_else(|| {
-                "schema v3 tz_handover missing required board_slots_hash".to_string()
-            })?;
-            let mut digests = Vec::with_capacity(doc.entries.len());
-            for (idx, e) in doc.entries.iter().enumerate() {
-                let eh = e.tz_handover.as_ref().ok_or_else(|| {
-                    format!("schema v3 data[{idx}] missing tz_handover metadata")
-                })?;
-                if eh.attest_schema_version != HANDOVER_ATTEST_SCHEMA_VERSION_V3
-                    || !eh.frozen
-                    || eh.board_slots_hash != Some(expected_hash)
-                    || eh.transfer_id != h.transfer_id
-                    || eh.revocation_receipt != h.revocation_receipt
-                    || eh.handover_attestation_sig != h.handover_attestation_sig
-                {
-                    return Err(format!(
-                        "schema v3 data[{idx}] board-level tz_handover mismatch across slots"
-                    ));
-                }
-                digests.push(eh.slot_digest.ok_or_else(|| {
-                    format!("schema v3 data[{idx}] missing slot_digest")
-                })?);
-            }
-            let calc = compute_board_slots_hash(&digests)
-                .map_err(|e| format!("invalid schema v3 board_slot_digests: {e:?}"))?;
-            if calc != expected_hash {
-                return Err("schema v3 board_slots_hash does not match slot_digest list".into());
-            }
-            Some(digests)
-        } else {
-            None
-        }
-    } else {
-        None
+        (false, None)
     };
     Ok(ResolvedEip8559Target {
         slot_id,
         genesis_validators_root: doc.genesis_validators_root,
         pubkey: target_pk,
         intervals,
+        signed_blocks: all_blocks,
+        signed_attestations: all_atts,
         highest_block_slot,
         highest_source_epoch,
         highest_target_epoch,
-        tz_handover,
-        board_slot_digests,
+        source_frozen,
+        handover_attestation,
     })
 }

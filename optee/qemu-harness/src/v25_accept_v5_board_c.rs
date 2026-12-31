@@ -12,7 +12,7 @@ use tz_signer_wire::TaError;
 use tz_v5::boot_seal::{compute_revocation_anchor, AnchorV5};
 use tz_v5::handover::{
     compute_handover_attestation_digest, compute_target_bound_transfer_id, Closed,
-    HandoverAttestationInput, HANDOVER_ATTEST_DOMAIN, HANDOVER_ATTEST_SCHEMA_VERSION,
+    HandoverAttestationInput, ATTEST_SCHEMA_VERSION_V1, OPTEE_RPMB_V5_PROFILE,
 };
 
 use crate::tee::TeeClient;
@@ -232,48 +232,39 @@ pub fn assert_board_b_import_negatives(
     assert_eq!(slot_handover_state(tee, 0), SlotHandoverStateV25::HandoverLocked);
 }
 
-/// Verifies Board A's real S-EL0 `handover_attestation_sig` passes on `v2` (`[2, 6, 1]`) and fails on `v1` (`[1, 6, 1]`).
-fn assert_frozen_attestation_v2_only(exp: &Eip8559ExportResponseV25) {
-    assert_eq!(HANDOVER_ATTEST_SCHEMA_VERSION, 2);
+/// Verifies Board A's real S-EL0 `handover_attestation_sig` passes on native `#13059` (`EIP-8559-HANDOVER-V1`)
+/// and fails on legacy `TZ-EIP8559-HANDOVER-V5`.
+fn assert_frozen_attestation_13059_v1_only(exp: &Eip8559ExportResponseV25) {
+    assert_eq!(ATTEST_SCHEMA_VERSION_V1, 1);
     let mut closed = Closed::default();
     let pairs: Vec<(u32, u32)> = exp.closed_intervals.iter().map(|i| (i.first, i.last)).collect();
     closed.import(&pairs).expect("normalize frozen closed intervals");
-    let vote = exp.highest_source_epoch.zip(exp.highest_target_epoch);
+    let blocks: Vec<(u64, Option<[u8; 32]>)> = exp.highest_block_slot.into_iter().map(|s| (s, None)).collect();
+    let atts: Vec<(u64, u64, Option<[u8; 32]>)> =
+        exp.highest_source_epoch.zip(exp.highest_target_epoch).into_iter().map(|(s, t)| (s, t, None)).collect();
     let (receipt, sig) = (exp.revocation_receipt.unwrap(), exp.handover_attestation_sig.unwrap());
     let xmss_pk = exp.xmss_pk.try_to_array().expect("40B xmss_pk");
-    let digest_v2 = compute_handover_attestation_digest(&HandoverAttestationInput {
-        frozen: true, source_init_id: exp.source_init_id,
-        source_anchor_gen: exp.source_anchor_gen.unwrap(),
-        source_manifest_hash: exp.source_manifest_hash.unwrap(),
-        source_device_pk: exp.source_device_pk, transfer_id: exp.transfer_id.unwrap(),
-        genesis_validators_root: exp.genesis_validators_root, xmss_pk, closed: &closed,
-        highest_block_slot: exp.highest_block_slot, highest_vote: vote, revocation_receipt: receipt,
+    let digest_13059 = compute_handover_attestation_digest(&HandoverAttestationInput {
+        profile: OPTEE_RPMB_V5_PROFILE,
+        genesis_validators_root: exp.genesis_validators_root,
+        xmss_pk,
+        closed: &closed,
+        signed_blocks: &blocks,
+        signed_attestations: &atts,
+        source_device_pk: exp.source_device_pk,
+        transfer_id: exp.transfer_id,
+        revocation_receipt: receipt,
     })
-    .expect("compute v2 attestation digest");
-    let build = |ver: u8| -> [u8; 32] {
-        let (inc, cnt) = closed.export_inclusive();
-        let mut b = Vec::with_capacity(320);
-        b.extend_from_slice(HANDOVER_ATTEST_DOMAIN);
-        b.extend_from_slice(&[ver, 6u8, 1u8]);
-        b.extend_from_slice(&exp.source_init_id);
-        b.extend_from_slice(&exp.source_anchor_gen.unwrap().to_be_bytes());
-        b.extend_from_slice(&exp.source_manifest_hash.unwrap());
-        b.extend_from_slice(&exp.source_device_pk);
-        b.extend_from_slice(&exp.transfer_id.unwrap());
-        b.extend_from_slice(&exp.genesis_validators_root);
-        b.extend_from_slice(&xmss_pk);
-        b.extend_from_slice(&(cnt as u16).to_be_bytes());
-        for &(lo, hi) in &inc[..cnt] { b.extend_from_slice(&lo.to_be_bytes()); b.extend_from_slice(&hi.to_be_bytes()); }
-        match exp.highest_block_slot { None => b.push(0), Some(s) => { b.push(1); b.extend_from_slice(&s.to_be_bytes()); } }
-        match vote { None => b.push(0), Some((s, t)) => { b.push(1); b.extend_from_slice(&s.to_be_bytes()); b.extend_from_slice(&t.to_be_bytes()); } }
-        b.extend_from_slice(&receipt);
-        sha256_bytes(&b)
-    };
-    assert_eq!(digest_v2, build(2));
-    let digest_v1 = build(1);
-    assert_ne!(digest_v2, digest_v1);
-    assert!(verify_ed25519_strict(&exp.source_device_pk, &digest_v2, &sig).is_ok());
-    assert!(verify_ed25519_strict(&exp.source_device_pk, &digest_v1, &sig).is_err());
+    .expect("compute #13059 attestation digest");
+    let mut legacy = b"TZ-EIP8559-HANDOVER-V5".to_vec();
+    legacy.extend_from_slice(&[2u8, 6u8, 1u8]);
+    legacy.extend_from_slice(&exp.source_init_id);
+    legacy.extend_from_slice(&exp.source_device_pk);
+    legacy.extend_from_slice(&receipt);
+    let digest_legacy = sha256_bytes(&legacy);
+    assert_ne!(digest_13059, digest_legacy);
+    assert!(verify_ed25519_strict(&exp.source_device_pk, &digest_13059, &sig).is_ok());
+    assert!(verify_ed25519_strict(&exp.source_device_pk, &digest_legacy, &sig).is_err());
 }
 
 /// Phase 3d->3e (Board C on isolated 4th empty RPMB `phase3-board-c-replay`):
@@ -295,7 +286,7 @@ pub fn run_v5_board_c_replay(state_path: &str) {
         "v5-board-c-replay(loaded-bundle)",
         EXPECTED_BOOT3_REVOKED_SIGS,
     );
-    assert_frozen_attestation_v2_only(&bundle.frozen_export);
+    assert_frozen_attestation_13059_v1_only(&bundle.frozen_export);
 
     let mut tee = TeeClient::open();
     assert_eq!(

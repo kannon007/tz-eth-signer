@@ -1,7 +1,7 @@
 //! Wire roundtrip, panic-free parser, and malformed-length rejection tests for v25 primitives.
 
 use tz_signer_wire::{
-    ADMIN_DOMAIN_PREFIX_V5, DIRECTORY_V5_DOMAIN_PREFIX, EIP8483_V25_POP_DOMAIN,
+    ADMIN_DOMAIN_PREFIX_V5, DIRECTORY_V5_DOMAIN_PREFIX, EIP8559_TARGET_BIND_DOMAIN,
     EIP8559_V5_HANDOVER_DOMAIN, IMPORT_KEY_V5_DOMAIN, INIT_ID_V5_DOMAIN_PREFIX,
     INIT_V25_DOMAIN_PREFIX, REVOKE_V5_DOMAIN_PREFIX,
 };
@@ -13,8 +13,8 @@ fn v5_domain_prefixes_are_reexported_and_exact() {
     assert_eq!(INIT_ID_V5_DOMAIN_PREFIX, b"TZ-INIT-ID-V5");
     assert_eq!(DIRECTORY_V5_DOMAIN_PREFIX, b"TZ-DIRECTORY-V5");
     assert_eq!(REVOKE_V5_DOMAIN_PREFIX, b"TZ-REVOKE-V5");
-    assert_eq!(EIP8483_V25_POP_DOMAIN, b"EIP-8483-V25-POP-V1");
-    assert_eq!(EIP8559_V5_HANDOVER_DOMAIN, b"TZ-EIP8559-HANDOVER-V5");
+    assert_eq!(EIP8559_V5_HANDOVER_DOMAIN, b"EIP-8559-HANDOVER-V1");
+    assert_eq!(EIP8559_TARGET_BIND_DOMAIN, b"EIP-8559-TARGET-BIND-V1");
     assert_eq!(IMPORT_KEY_V5_DOMAIN, b"TZ-SIGNER-IMPORT-V5");
 }
 
@@ -322,6 +322,7 @@ mod v25_experimental {
             xmss_pk: Some(pk.clone()),
             public_param: [0xab; 20],
             level10_root: Some((4_194_303, [0xcd; 20])),
+            vrf_level10_root: Some((1_048_575, [0xee; 40])),
         };
         assert_eq!(
             decode_frame::<FinalizeTreeResponseV25>(&encode_frame(&f_resp).unwrap()).unwrap(),
@@ -345,6 +346,7 @@ mod v25_experimental {
             xmss_pk: None,
             public_param: [0xab; 20],
             level10_roots: vec![(10_240, [0xde; 20])],
+            vrf_level10_roots: vec![(2_560, [0xef; 40])],
             error: Some(TaError::CursorMismatch),
         };
         assert_eq!(
@@ -370,6 +372,7 @@ mod v25_experimental {
                 slot_id: ValidatorSlotId(3),
                 bls_pk: Some([0x22; 48]),
                 xmss_pk: Some(pk),
+                vrf_root: Some([0x44; 40]),
                 xmss_root_finalized: true,
             }],
         };

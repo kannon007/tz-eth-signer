@@ -18,7 +18,7 @@ use tz_signer_wire::*;
 use crate::tee::{TeeClient, CHAIN_ID, FORK_VER, GVR};
 use crate::GENESIS_TIME;
 
-pub const ALL_V25_CMDS: [u32; 13] = [
+pub const ALL_V25_CMDS: [u32; 15] = [
     CMD_INIT_V25,
     CMD_ADMIN_V25,
     CMD_GET_PUBKEYS_V25,
@@ -32,6 +32,8 @@ pub const ALL_V25_CMDS: [u32; 13] = [
     CMD_EIP8559_IMPORT_V25,
     CMD_EXPORT_LEVEL10_ROOTS_V25,
     CMD_GET_FROZEN_BUNDLE_V25,
+    CMD_REVEAL_VRF_V25,
+    CMD_EXPORT_VRF_LEVEL10_ROOTS_V25,
 ];
 
 pub fn hex_prefixed(bytes: &[u8]) -> String {

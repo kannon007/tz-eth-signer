@@ -108,7 +108,7 @@ fn read_probe<S: SecureStorage, T>(
 ) -> ObjProbe<T> {
     match storage.read_raw_object(id) {
         Ok(RawObjectState::Missing) => ObjProbe::Missing,
-        Ok(RawObjectState::Present(raw)) => match decode(&raw) {
+        Ok(RawObjectState::Present(raw)) => match decode(&zeroize::Zeroizing::new(raw)) {
             Some(v) => ObjProbe::Valid(v),
             None => ObjProbe::Corrupt,
         },
@@ -133,11 +133,11 @@ fn decode_swm_meta(raw: &[u8]) -> Option<(SwmTableV5, ObjectMeta)> {
 
 fn load_latest_ceremony<S: SecureStorage>(storage: &S) -> (Option<V25ProductionCeremony>, bool) {
     let ca = match storage.read_raw_object(V5_OBJ_CEREMONY_A) {
-        Ok(RawObjectState::Present(b)) => V25ProductionCeremony::decode(&b).ok(),
+        Ok(RawObjectState::Present(b)) => V25ProductionCeremony::decode(&zeroize::Zeroizing::new(b)).ok(),
         _ => None,
     };
     let cb = match storage.read_raw_object(V5_OBJ_CEREMONY_B) {
-        Ok(RawObjectState::Present(b)) => V25ProductionCeremony::decode(&b).ok(),
+        Ok(RawObjectState::Present(b)) => V25ProductionCeremony::decode(&zeroize::Zeroizing::new(b)).ok(),
         _ => None,
     };
     match (ca, cb) {

@@ -22,8 +22,8 @@ use crate::v25_accept_v5_helpers::{
     V5AcceptState,
 };
 use crate::v25_accept_v5_ledger::{
-    assert_phase_ledger, make_board_a_admins, make_f4_probe_admins, EXPECTED_BOOT1_SIGS,
-    EXPECTED_F4_PROBE_SIGS,
+    assert_phase_ledger, make_board_a_admins, make_f4_probe_admins, merge_into_global_ledger,
+    EXPECTED_BOOT1_SIGS, EXPECTED_F4_PROBE_SIGS,
 };
 use crate::v25_harness::hex_prefixed;
 
@@ -56,6 +56,7 @@ pub fn run_v5_f4_refuse_v4_disk(state_path: &str) {
 
     let verified_probe_sigs =
         assert_phase_ledger(&probe_ledger, "v5-f4-refuse-v4-disk", EXPECTED_F4_PROBE_SIGS);
+    merge_into_global_ledger(state_path, "v5-f4-refuse-v4-disk", &probe_ledger);
     let payload = serde_json::json!({
         "phase": "v5-f4-refuse-v4-disk",
         "boot_state": format!("{:?}", st.boot_state),
@@ -393,9 +394,11 @@ pub fn run_v5_boot1(state_path: &str) {
     let st_end = tee.status_v25().expect("end-of-boot1 status");
     assert_eq!(st_end.v25_admin_nonce, nonce);
     assert_eq!(st_end.admin_xmss_last_leaves, last_accepted_leaves);
-    assert_eq!(st_end.active_slot_count, 3);
+    assert_eq!(st_end.slots.len(), 3);
+    assert_eq!(st_end.active_slot_count, 2);
 
     let verified_boot1_sigs = assert_phase_ledger(&sig_ledger, "v5-boot1", EXPECTED_BOOT1_SIGS);
+    merge_into_global_ledger(state_path, "v5-boot1", &sig_ledger);
     let persisted = V5AcceptState {
         device_attest_pk: dev_pk_a,
         init_id: init_id_a,

@@ -89,9 +89,8 @@ fn stage_b32_slot(
     let AdminResponseV25::Eip8483PopSigned { signature, .. } = eng.handle_admin_v25(&make_v5_admin_frame(
         ctx, admin, *nonce,
         &AdminActionV25::SignEip8483Pop(SignEip8483PopV25 {
-            slot_id: slot, role: Erc8517Role::Validator, pq_data: make_pq_data(Erc8517Role::Validator, &pk),
-            pop_leaf: Some(u32::MAX - 2), chain_id: CHAIN_ID, genesis_validators_root: GVR,
-            contract_domain: CONTRACT_DOMAIN, bls_pk: vinfo.bls_pk, erc8517_account: None, upper_path: Some(upper.clone()),
+            slot_id: slot, bls_pk: vinfo.bls_pk.unwrap(), pop_leaf: Some(u32::MAX - 2),
+            chain_id: CHAIN_ID, genesis_validators_root: GVR, upper_path: Some(upper.clone()),
         }),
     )).unwrap() else { panic!("expected PoP") };
     *nonce += 1;
@@ -280,7 +279,10 @@ fn m1_2_v6_cross_board_admin_replay_legacy_v5_and_retired_admin_xmss_watermarks(
         admin_policy: Some(pol(pk_b.clone())), policy_config: None,
         epoch_lease: None, slot_mode_override: None, directory_generation: 3,
     });
-    eng_a.handle_admin_v25(&sign_hybrid(2, &[0x31; 32], &pk_a, &cache_a, 2, &rot_to_b)).unwrap();
+    let rot_to_b_frame = sign_hybrid(2, &[0x31; 32], &pk_a, &cache_a, 2, &rot_to_b);
+    let rot_to_b_env: AdminCommandEnvelopeV25 = decode_frame(&rot_to_b_frame).unwrap();
+    let reused_leaf2_sig = rot_to_b_env.signatures[0].xmss_sig.clone().unwrap();
+    eng_a.handle_admin_v25(&rot_to_b_frame).unwrap();
     // Cold reopen + use B at leaf 0 to rotate back to A -> A carries watermark Some(2)!
     let mut eng_a = SignerEngine::open(
         eng_a.storage().clone(), DeterministicTestRng::new([0xA2; 32]), TestMonotonicClock::new(0),
@@ -292,11 +294,20 @@ fn m1_2_v6_cross_board_admin_replay_legacy_v5_and_retired_admin_xmss_watermarks(
     eng_a.handle_admin_v25(&sign_hybrid(3, &[0x32; 32], &pk_b, &cache_b, 0, &rot_back_a)).unwrap();
     assert_eq!(eng_a.handle_status_v25().unwrap().admin_xmss_last_leaves, vec![Some(2)]);
 
-    // A attempting to reuse leaf 2 MUST fail with UnauthorizedAdmin; leaf 3 succeeds!
-    assert_eq!(
-        eng_a.handle_admin_v25(&sign_hybrid(4, &[0x31; 32], &pk_a, &cache_a, 2, &action)),
-        Err(TaError::UnauthorizedAdmin)
-    );
+    // A attempting to replay leaf 2 (reusing the ALREADY-ISSUED leaf-2 XMSS sig, NEVER double-signing
+    // leaf 2 with a second message!) MUST fail with UnauthorizedAdmin; fresh leaf 3 succeeds!
+    let raw_act4 = postcard::to_allocvec(&action).unwrap();
+    let dig4 = compute_admin_signing_digest_v6(&ctx_a.0, &ctx_a.1, &GVR, CHAIN_ID, NetworkClass::Mainnet, 4, &raw_act4);
+    let replay_leaf2_frame = encode_frame(&AdminCommandEnvelopeV25 {
+        nonce: 4,
+        raw_action: raw_act4,
+        signatures: vec![AdminSignatureV25 {
+            signer_index: 0,
+            ed25519_sig: admin.sign(&dig4).to_bytes(),
+            xmss_sig: Some(reused_leaf2_sig),
+        }],
+    }).unwrap();
+    assert_eq!(eng_a.handle_admin_v25(&replay_leaf2_frame), Err(TaError::UnauthorizedAdmin));
     eng_a.handle_admin_v25(&sign_hybrid(4, &[0x31; 32], &pk_a, &cache_a, 3, &action)).unwrap();
 }
 

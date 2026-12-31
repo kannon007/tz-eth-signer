@@ -13,10 +13,11 @@ use crate::v25_accept_v5::{run_v5_boot1, run_v5_f4_refuse_v4_disk};
 use crate::v25_accept_v5_board_c::{run_v5_board_b_preinit, run_v5_board_c_replay};
 use crate::v25_accept_v5_boot2::{run_v5_boot2, run_v5_boot3_revoked};
 use crate::v25_accept_v5_handover::{run_v5_boot4_handover, run_v5_boot4_handover_reboot};
+use crate::v25_accept_v5_m2_interop::run_v5_m2_interop;
 use crate::v25_accept_v5_multislot_freeze::{
     run_v5_multislot_board_a_freeze, run_v5_multislot_board_b_preinit,
     run_v5_multislot_board_b_reboot, run_v5_multislot_board_b_unlock,
-    run_v5_multislot_board_c_replay, run_v5_multislot_reexport_f3,
+    run_v5_multislot_board_c_replay, run_v5_multislot_f3_mount_check, run_v5_multislot_reexport_f3,
 };
 use crate::v25_harness::{default_v25_policy, ALL_V25_CMDS};
 
@@ -111,7 +112,7 @@ pub fn run_f4_refuse_v5_disk(phase_label: &str, state_path: Option<&str>) {
     println!("{payload}");
 }
 
-/// Probes all 13 `CMD_*_V25` commands (`0x0009..=0x0015`) and asserts exact fail-closed errors:
+/// Probes all 15 `CMD_*_V25` commands (`0x0009..=0x0017`) and asserts exact fail-closed errors:
 /// - `default-bls-only`: every `CMD_*_V25` returns `TaError::InvalidFrame`
 /// - `experimental-locked`: every `CMD_*_V25` AND legacy PQ entrypoints return `TaError::InvalidScheme`
 /// while V4 `CMD_INIT`, `CMD_GET_STATUS`, `CMD_GET_PUBKEYS`, and BLS `CMD_SIGN_BATCH` remain healthy.
@@ -293,10 +294,12 @@ pub fn parse_and_run_v25_accept(args: &[String]) {
         "v5-boot4-handover-reboot" => run_v5_boot4_handover_reboot(state_path),
         "v5-multislot-board-b-preinit" => run_v5_multislot_board_b_preinit(state_path),
         "v5-multislot-board-a-freeze" => run_v5_multislot_board_a_freeze(state_path),
+        "v5-multislot-f3-mount-check" => run_v5_multislot_f3_mount_check(),
         "v5-multislot-reexport-f3" => run_v5_multislot_reexport_f3(state_path),
         "v5-multislot-board-c-replay" => run_v5_multislot_board_c_replay(state_path),
         "v5-multislot-board-b-unlock" => run_v5_multislot_board_b_unlock(state_path),
         "v5-multislot-board-b-reboot" => run_v5_multislot_board_b_reboot(state_path),
+        "v5-m2-interop" => run_v5_m2_interop(state_path),
         _ => usage(),
     }
 }
