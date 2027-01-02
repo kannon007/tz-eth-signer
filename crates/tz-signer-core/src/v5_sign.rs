@@ -31,6 +31,7 @@ pub use crate::v5_bls::execute_bls_batch_on_v5;
 /// unbounded WOTS subtree compute.
 pub const MAX_DPA_STRIKES_PER_BATCH: u8 = 1;
 
+#[allow(clippy::large_enum_variant)]
 enum PlannedPqV5 {
     Sign {
         slot_id: u8,

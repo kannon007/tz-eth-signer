@@ -11,9 +11,9 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use tz_signer_core::crypto::lean_vrf::vrf_node;
 use tz_signer_http::api_types::encode_hex_0x;
-use tz_signer_http::v25_vrf_witness::{Tzvr5WitnessFile, V25VrfWitnessCache};
 use tz_signer_http::v25_witness::{
-    v25_merkle_node, Tzw5WitnessFile, V25WitnessCache, TZW5_SUBTREE_SHIFT,
+    v25_merkle_node, Tzvr5WitnessFile, Tzw5WitnessFile, V25VrfWitnessCache, V25WitnessCache,
+    TZW5_SUBTREE_SHIFT,
 };
 use tz_signer_wire::pq_v25::{
     LeanXmssV25PublicKey, V25_PUBLIC_PARAM_LEN, V25_ROOT_LEN, V25_UPPER_PATH_LEN,
@@ -630,7 +630,7 @@ mod tests {
     use tz_signer_core::crypto::lean_vrf::{
         vrf_level10_root, vrf_prove_with_upper_path, vrf_verify,
     };
-    use tz_signer_http::v25_vrf_witness::TZVR5_FILE_LEN;
+    use tz_signer_http::v25_witness::TZVR5_FILE_LEN;
 
     #[test]
     fn tzr5v_header_roundtrip_tail_recovery_and_corruption_rejects() {

@@ -56,6 +56,7 @@ impl X25519SecretKey {
 
     /// Decrypts a variable-length quantum-safe envelope (`HKDF(X25519 || pq_psk)` + ChaCha20-Poly1305)
     /// bound to `(domain, gvr, chain_id, network_class, admin_nonce, ta_pk, eph_pk)`.
+    #[allow(clippy::too_many_arguments)]
     pub fn decrypt_pq_envelope(
         &self,
         domain: &[u8],
@@ -101,6 +102,7 @@ impl X25519SecretKey {
 
 /// Encrypts a variable-length secret payload with `HKDF(X25519 || pq_psk)` + ChaCha20-Poly1305.
 /// Used both by offline `tz-admin-cli` (for import) and in-TA `ExportEncryptedBackup`.
+#[allow(clippy::too_many_arguments)]
 pub fn encrypt_pq_envelope(
     domain: &[u8],
     ephemeral_sk: &Bytes32,
@@ -145,6 +147,8 @@ pub fn encrypt_pq_envelope(
     Ok((eph_pk, out))
 }
 
+type PqAeadParams = (Zeroizing<[u8; 32]>, Zeroizing<[u8; 12]>, Vec<u8>);
+
 #[allow(clippy::too_many_arguments)]
 fn derive_pq_aead_params(
     domain: &[u8],
@@ -156,7 +160,7 @@ fn derive_pq_aead_params(
     admin_nonce: u64,
     recipient_pk: &Bytes32,
     ephemeral_pk: &Bytes32,
-) -> Result<(Zeroizing<[u8; 32]>, Zeroizing<[u8; 12]>, Vec<u8>), CryptoError> {
+) -> Result<PqAeadParams, CryptoError> {
     // IKM = X25519_shared (32B) || pq_psk (32B) -> immune to Harvest-Now-Decrypt-Later.
     let mut ikm = Zeroizing::new([0u8; 64]);
     ikm[..32].copy_from_slice(x25519_shared);

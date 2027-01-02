@@ -663,9 +663,7 @@ mod tests {
     #[test]
     fn finalize_tree_validator_companion_tzr5v_and_builder_fail_closed() {
         use clap::Parser;
-        use tz_signer_core::ledger::storage::test_harness::{
-            DeterministicTestRng, MemoryStorage, TestMonotonicClock,
-        };
+        use tz_test_support::{DeterministicTestRng, MemoryStorage, TestMonotonicClock};
         use tz_signer_core::SignerEngine;
         use tz_signer_http::transport::InProcessTransport;
 
