@@ -57,9 +57,7 @@ mod m1_http_security {
         ).await;
 
         let pk0_hex = encode_hex_0x(pk0.as_bytes());
-        let sign_url0 = format!("/api/v1/v25/sign/{pk0_hex}");
         let eth2_url0 = format!("/api/v1/eth2/sign/{pk0_hex}");
-        let vrf_url0 = format!("/api/v1/v25/vrf/{pk0_hex}");
         let hdr = json!({
             "slot": "10", "proposer_index": "0",
             "parent_root": encode_hex_0x(&[0x11; 32]), "state_root": encode_hex_0x(&[0x22; 32]),
@@ -77,7 +75,7 @@ mod m1_http_security {
             ("level10_root_without_upper_path", json!({"type": "BLOCK_PROPOSAL", "fork_info": fork_info_json(), "block_header": hdr, "leaf_index": 1, "level10_root": l10})),
         ] {
             let before = counting.total_calls.load(Ordering::SeqCst);
-            let (st, _) = mtls_request_h1(cons_addr, Arc::clone(&cons_cli), Method::POST, &sign_url0, serde_json::to_vec(&body).unwrap(), "application/json").await;
+            let (st, _) = mtls_request_h1(cons_addr, Arc::clone(&cons_cli), Method::POST, &eth2_url0, serde_json::to_vec(&body).unwrap(), "application/json").await;
             assert_eq!((st, counting.total_calls.load(Ordering::SeqCst)), (StatusCode::BAD_REQUEST, before), "{label}");
         }
 
@@ -85,30 +83,26 @@ mod m1_http_security {
         for bad_slot in [1u8, 40u8] {
             let before = counting.sign_v25_calls.load(Ordering::SeqCst);
             let body = serde_json::to_vec(&json!({"type": "BLOCK_PROPOSAL", "fork_info": fork_info_json(), "block_header": hdr, "leaf_index": 1, "slot_id": bad_slot})).unwrap();
-            let (st, _) = mtls_request_h1(cons_addr, Arc::clone(&cons_cli), Method::POST, &sign_url0, body, "application/json").await;
+            let (st, _) = mtls_request_h1(cons_addr, Arc::clone(&cons_cli), Method::POST, &eth2_url0, body, "application/json").await;
             assert_eq!((st, counting.sign_v25_calls.load(Ordering::SeqCst)), (StatusCode::BAD_REQUEST, before));
         }
         let ok_sign = serde_json::to_vec(&json!({"type": "BLOCK_PROPOSAL", "fork_info": fork_info_json(), "block_header": hdr, "leaf_index": 1, "slot_id": 0})).unwrap();
-        assert_eq!(mtls_request_h1(cons_addr, Arc::clone(&cons_cli), Method::POST, &sign_url0, ok_sign, "application/json").await.0, StatusCode::OK);
+        assert_eq!(mtls_request_h1(cons_addr, Arc::clone(&cons_cli), Method::POST, &eth2_url0, ok_sign, "application/json").await.0, StatusCode::OK);
 
-        // 2b. Defect 3: PQ_VRF_PROOF slot_id anti-override on BOTH /api/v1/eth2/sign/{pk} & /api/v1/v25/vrf/{pk}!
-        for (url, base_req) in [
-            (&eth2_url0, json!({"type": "PQ_VRF_PROOF", "slot": "5"})),
-            (&vrf_url0, json!({"slot": "5"})),
-        ] {
-            for bad_slot in [1u8, 40u8] {
-                let before = counting.reveal_vrf_calls.load(Ordering::SeqCst);
-                let mut req = base_req.clone();
-                req["slot_id"] = json!(bad_slot);
-                let (st, body) = mtls_request_h1(cons_addr, Arc::clone(&cons_cli), Method::POST, url, serde_json::to_vec(&req).unwrap(), "application/json").await;
-                assert_eq!((st, counting.reveal_vrf_calls.load(Ordering::SeqCst)), (StatusCode::BAD_REQUEST, before), "VRF mismatch {url} slot {bad_slot}");
-                assert!(String::from_utf8_lossy(&body).contains(&format!("slot_id {bad_slot} does not match URL pubkey")));
-            }
-            let mut ok_req = base_req.clone();
-            ok_req["slot_id"] = json!(0);
-            let (st, _) = mtls_request_h1(cons_addr, Arc::clone(&cons_cli), Method::POST, url, serde_json::to_vec(&ok_req).unwrap(), "application/json").await;
-            assert_eq!(st, StatusCode::OK, "VRF matching slot_id=0 on {url}");
+        // 2b. Defect 3: PQ_VRF_PROOF slot_id anti-override on /api/v1/eth2/sign/{pk}.
+        let base_vrf = json!({"type": "PQ_VRF_PROOF", "slot": "5"});
+        for bad_slot in [1u8, 40u8] {
+            let before = counting.reveal_vrf_calls.load(Ordering::SeqCst);
+            let mut req = base_vrf.clone();
+            req["slot_id"] = json!(bad_slot);
+            let (st, body) = mtls_request_h1(cons_addr, Arc::clone(&cons_cli), Method::POST, &eth2_url0, serde_json::to_vec(&req).unwrap(), "application/json").await;
+            assert_eq!((st, counting.reveal_vrf_calls.load(Ordering::SeqCst)), (StatusCode::BAD_REQUEST, before), "VRF mismatch slot {bad_slot}");
+            assert!(String::from_utf8_lossy(&body).contains(&format!("slot_id {bad_slot} does not match URL pubkey")));
         }
+        let mut ok_vrf = base_vrf;
+        ok_vrf["slot_id"] = json!(0);
+        let (st, _) = mtls_request_h1(cons_addr, Arc::clone(&cons_cli), Method::POST, &eth2_url0, serde_json::to_vec(&ok_vrf).unwrap(), "application/json").await;
+        assert_eq!(st, StatusCode::OK, "VRF matching slot_id=0");
 
         // 3. M2 & M3 admin routes: 404 on --bind, operational on --admin-bind!
         let l10_frame = encode_frame(&ExportLevel10RootsRequestV25 { slot_id: 2, start_subtree: 0, count: 1 }).unwrap();
@@ -305,8 +299,7 @@ mod witness_e2e {
             ).await;
 
             let pk_hex = encode_hex_0x(pk.as_bytes());
-            let sign_url = format!("/api/v1/v25/sign/{pk_hex}");
-            let vrf_url = format!("/api/v1/v25/vrf/{pk_hex}");
+            let sign_url = format!("/api/v1/eth2/sign/{pk_hex}");
             let mk_req = |slot: &str, body_b: u8, leaf: u32| serde_json::to_vec(&json!({
                 "type": "BLOCK_PROPOSAL", "fork_info": fork_info_json(), "leaf_index": leaf,
                 "block_header": {
@@ -327,7 +320,7 @@ mod witness_e2e {
                 xmss_v25::verify(&pk, &msg, &sig).unwrap();
             }
             for slot in ["5", "6"] {
-                let (st, body) = mtls_request_h1(cons_addr, Arc::clone(&cons_cli), Method::POST, &vrf_url, format!(r#"{{"slot":"{slot}"}}"#).into_bytes(), "application/json").await;
+                let (st, body) = mtls_request_h1(cons_addr, Arc::clone(&cons_cli), Method::POST, &sign_url, format!(r#"{{"type":"PQ_VRF_PROOF","slot":"{slot}"}}"#).into_bytes(), "application/json").await;
                 assert_eq!(st, StatusCode::OK, "vrf slot {slot}: {}", String::from_utf8_lossy(&body));
             }
 

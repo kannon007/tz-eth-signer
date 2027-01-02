@@ -1,6 +1,6 @@
 //! Standard Web3Signer / Lodestar JSON DTOs for V5 `leanXMSS` Remote Signing API
-//! (`POST /api/v1/eth2/sign/{40B_pubkey}` and `POST /api/v1/v25/vrf/{pubkey}`), covering all
-//! 6 Izar consensus duties + `VOLUNTARY_EXIT` + `PQ_VRF_PROOF`.
+//! (`POST /api/v1/eth2/sign/{40B_pubkey}`), covering all 6 Izar consensus duties +
+//! `VOLUNTARY_EXIT` + `PQ_VRF_PROOF`.
 
 use serde::{Deserialize, Serialize};
 use tz_signer_wire::pq_v25::{V25ConsensusDuty, V25_ROOT_LEN, V25_UPPER_PATH_LEN};

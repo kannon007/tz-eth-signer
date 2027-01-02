@@ -138,6 +138,48 @@ fn transport_v25_read_only_and_capacity_contracts() {
     }
 }
 
+#[cfg(feature = "experimental-suites")]
+#[tokio::test]
+async fn deprecated_v25_parallel_routes_return_404_when_dev_routes_enabled() {
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let eng = SignerEngine::open(MemoryStorage::new(), DeterministicTestRng::new([0x21; 32]), TestMonotonicClock::new(0)).unwrap();
+    let sched = GroupCommitScheduler::spawn(
+        Arc::new(InProcessTransport::new(eng)) as Arc<dyn TeeTransport>,
+        Arc::new(WitnessCache::new(tmp.path()).unwrap()),
+        Duration::ZERO,
+    );
+    let cfg = HttpServerConfig { enable_v25_dev_routes: true, ..HttpServerConfig::default() };
+    let app = build_router(sched, &cfg);
+    let dummy_pk = format!("0x{}", "ab".repeat(40));
+
+    let status_resp = app
+        .clone()
+        .oneshot(Request::builder().method(Method::GET).uri("/api/v1/v25/status").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    #[cfg(feature = "v25-dev-unlocked")]
+    assert_eq!(status_resp.status(), StatusCode::OK);
+    #[cfg(not(feature = "v25-dev-unlocked"))]
+    assert_ne!(status_resp.status(), StatusCode::NOT_FOUND);
+
+    for (method, uri) in [
+        (Method::GET, "/api/v1/v25/pubkeys".to_string()),
+        (Method::POST, format!("/api/v1/v25/sign/{dummy_pk}")),
+        (Method::POST, format!("/api/v1/v25/vrf/{dummy_pk}")),
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(Request::builder().method(method).uri(&uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND, "deprecated route {uri} must return 404");
+    }
+}
+
 #[cfg(all(feature = "experimental-suites", feature = "v25-dev-unlocked"))]
 mod v25_unlocked_routes {
     use super::*;
@@ -212,20 +254,29 @@ mod v25_unlocked_routes {
         assert_eq!((sj["slots"][0]["xmss_pk"].as_str(), sj["slots"][0]["handover_state"].as_str(), sj["has_import_pq_psk"].as_bool()), (Some(encode_hex_0x(pk.as_bytes()).as_str()), Some("NativeFresh"), Some(false)));
         assert!(sj["device_attest_pk"].as_str().unwrap().len() == 66 && sj["import_x25519_pk"].as_str().unwrap().len() == 66 && sj["telemetry"].is_object());
 
-        let (st, body) = mtls_request_h1(cons_addr, Arc::clone(&cons_cli), Method::GET, "/api/v1/v25/pubkeys", vec![], "application/json").await;
-        assert_eq!((st, serde_json::from_slice::<Value>(&body).unwrap()[0]["xmss_pk"].as_str()), (StatusCode::OK, Some(encode_hex_0x(pk.as_bytes()).as_str())));
+        let (st, body) = mtls_request_h1(cons_addr, Arc::clone(&cons_cli), Method::GET, "/api/v1/eth2/publicKeys?scheme=leanxmss", vec![], "application/json").await;
+        assert_eq!((st, serde_json::from_slice::<Value>(&body).unwrap()[0].as_str()), (StatusCode::OK, Some(encode_hex_0x(pk.as_bytes()).as_str())));
+
+        let pk_hex = encode_hex_0x(pk.as_bytes());
+        for (method, url) in [
+            (Method::GET, "/api/v1/v25/pubkeys".to_string()),
+            (Method::POST, format!("/api/v1/v25/sign/{pk_hex}")),
+            (Method::POST, format!("/api/v1/v25/vrf/{pk_hex}")),
+        ] {
+            assert_eq!(mtls_request_h1(cons_addr, Arc::clone(&cons_cli), method, &url, vec![], "application/json").await.0, StatusCode::NOT_FOUND, "retired {url}");
+        }
 
         let (st, raw) = mtls_request_h1(admin_addr, Arc::clone(&admin_cli), Method::GET, "/api/v1/tz/v25/status", vec![], "application/octet-stream").await;
         assert_eq!((st, decode_ta_result::<StatusResponseV25>(&raw).unwrap().unwrap().active_slot_count), (StatusCode::OK, 1));
         let (st, raw) = mtls_request_h1(admin_addr, Arc::clone(&admin_cli), Method::GET, "/api/v1/tz/v25/pubkeys", vec![], "application/octet-stream").await;
         assert_eq!((st, decode_ta_result::<GetPubkeysResponseV25>(&raw).unwrap().unwrap().validators.len()), (StatusCode::OK, 1));
 
-        // 4. JSON sign on --bind + binary proxy sign/import/disable/export on --admin-bind.
+        // 4. Standard JSON sign on --bind + binary proxy sign/import/disable/export on --admin-bind.
         let sign_json = serde_json::to_vec(&json!({
             "type": "BLOCK_PROPOSAL", "fork_info": fork_info_json(), "leaf_index": 1,
             "block_header": { "slot": "10", "proposer_index": "0", "parent_root": encode_hex_0x(&[0x11; 32]), "state_root": encode_hex_0x(&[0x22; 32]), "body_root": encode_hex_0x(&[0xAB; 32]) }
         })).unwrap();
-        let (st, body) = mtls_request_h1(cons_addr, cons_cli, Method::POST, &format!("/api/v1/v25/sign/{}", encode_hex_0x(pk.as_bytes())), sign_json, "application/json").await;
+        let (st, body) = mtls_request_h1(cons_addr, cons_cli, Method::POST, &format!("/api/v1/eth2/sign/{pk_hex}"), sign_json, "application/json").await;
         assert_eq!(st, StatusCode::OK);
         let rj: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(rj["leaf_index"], 1);

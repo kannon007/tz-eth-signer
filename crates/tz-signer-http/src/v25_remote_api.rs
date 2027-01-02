@@ -1,18 +1,18 @@
 //! Standard Web3Signer / Lodestar Remote Signing API handlers for V5 `leanXMSS` & `leanVRF`:
 //! - `GET /api/v1/eth2/publicKeys?scheme=leanxmss`
 //! - `POST /api/v1/eth2/sign/{40B_pubkey}` (6 consensus duties + `VOLUNTARY_EXIT` + `PQ_VRF_PROOF`)
-//! - `POST /api/v1/v25/vrf/{40B_pubkey}`
 //! - Automatic `b = 32` leaf prediction + `.tzw5` / `.tzvr5` local witness resolution with
 //!   zero-SMC corruption eviction and single safe `CursorMismatch` cursor-refresh retry.
 
 use axum::body::Bytes;
-use axum::extract::{Path, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use subtle::ConstantTimeEq;
 use tz_signer_core::v25_duty::compute_v25_duty_signing_root;
-use tz_signer_wire::pq_v25::{GetPubkeysResponseV25, LeanXmssV25PublicKey, V5Mode};
+use tz_signer_wire::pq_v25::{
+    GetPubkeysResponseV25, LeanXmssV25PublicKey, V5Mode, ValidatorPubkeyInfoV25,
+};
 use tz_signer_wire::pq_v25_ext::{
     SignV25Request, SignV25Response, StatusResponseV25, ValidatorTargetV25,
 };
@@ -26,30 +26,49 @@ use tz_signer_wire::{
 use crate::api_types::{encode_hex_0x, prefers_text_plain};
 use crate::server::{json_err, ta_err_response, AppState};
 use crate::transport::decode_ta_result;
-use crate::v25_dto::{parse_v25_pubkey, V25SignResponseDto};
+use crate::v25_dto::V25SignResponseDto;
 use crate::v25_remote_dto::{
     parse_v25_remote_request, ParsedV25RemoteKind, V25VrfRevealResponseDto,
 };
 use crate::v25_witness::{verify_v25_upper_path_fold, verify_vrf_upper_path_fold};
 
-pub(crate) async fn handle_eth2_pubkeys_leanxmss(st: &AppState) -> Response {
-    let raw = match st.scheduler.invoke_raw(CMD_GET_PUBKEYS_V25, Vec::new()).await {
-        Ok(r) => r,
-        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.0),
-    };
+async fn fetch_v25_pubkeys_internal(st: &AppState) -> Result<GetPubkeysResponseV25, Response> {
+    let raw = st
+        .scheduler
+        .invoke_raw(CMD_GET_PUBKEYS_V25, Vec::new())
+        .await
+        .map_err(|e| json_err(StatusCode::INTERNAL_SERVER_ERROR, e.0))?;
     match decode_ta_result::<GetPubkeysResponseV25>(&raw) {
-        Ok(Ok(resp)) => {
-            let pks: Vec<String> = resp
-                .validators
-                .into_iter()
-                .filter(|v| v.xmss_root_finalized)
-                .filter_map(|v| v.xmss_pk.map(|pk| encode_hex_0x(pk.as_bytes())))
-                .collect();
-            (StatusCode::OK, Json(pks)).into_response()
-        }
-        Ok(Err(e)) => ta_err_response(e),
-        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.0),
+        Ok(Ok(resp)) => Ok(resp),
+        Ok(Err(e)) => Err(ta_err_response(e)),
+        Err(e) => Err(json_err(StatusCode::INTERNAL_SERVER_ERROR, e.0)),
     }
+}
+
+fn find_v25_validator_by_pk<'a>(
+    pubkeys: &'a GetPubkeysResponseV25,
+    pk_arr: &[u8; 40],
+) -> Option<&'a ValidatorPubkeyInfoV25> {
+    pubkeys.validators.iter().find(|v| {
+        v.xmss_pk
+            .as_ref()
+            .and_then(|x| x.try_to_array().ok())
+            .is_some_and(|a| bool::from(a.ct_eq(pk_arr)))
+    })
+}
+
+pub(crate) async fn handle_eth2_pubkeys_leanxmss(st: &AppState) -> Response {
+    let resp = match fetch_v25_pubkeys_internal(st).await {
+        Ok(r) => r,
+        Err(err_resp) => return err_resp,
+    };
+    let pks: Vec<String> = resp
+        .validators
+        .into_iter()
+        .filter(|v| v.xmss_root_finalized)
+        .filter_map(|v| v.xmss_pk.map(|pk| encode_hex_0x(pk.as_bytes())))
+        .collect();
+    (StatusCode::OK, Json(pks)).into_response()
 }
 
 async fn fetch_v25_status_internal(st: &AppState) -> Result<StatusResponseV25, Response> {
@@ -70,37 +89,19 @@ async fn lookup_vrf_root(
     pk_arr: &[u8; 40],
     slot_id: Option<u8>,
 ) -> Result<[u8; V25_VRF_ROOT_LEN], Response> {
-    let raw = st
-        .scheduler
-        .invoke_raw(CMD_GET_PUBKEYS_V25, Vec::new())
-        .await
-        .map_err(|e| json_err(StatusCode::INTERNAL_SERVER_ERROR, e.0))?;
-    let pubkeys = match decode_ta_result::<GetPubkeysResponseV25>(&raw) {
-        Ok(Ok(p)) => p,
-        Ok(Err(e)) => return Err(ta_err_response(e)),
-        Err(e) => return Err(json_err(StatusCode::INTERNAL_SERVER_ERROR, e.0)),
-    };
-    let found = pubkeys.validators.iter().find(|v| {
-        v.xmss_pk
-            .as_ref()
-            .and_then(|x| x.try_to_array().ok())
-            .is_some_and(|a| bool::from(a.ct_eq(pk_arr)))
-    });
-    match found {
-        Some(v) => {
-            if let Some(req_sid) = slot_id {
-                if v.slot_id.0 != u16::from(req_sid) {
-                    return Err(json_err(
-                        StatusCode::BAD_REQUEST,
-                        format!("slot_id {req_sid} does not match URL pubkey"),
-                    ));
-                }
-            }
-            v.vrf_root
-                .ok_or_else(|| json_err(StatusCode::FORBIDDEN, "validator slot has no VRF key".into()))
+    let pubkeys = fetch_v25_pubkeys_internal(st).await?;
+    let v = find_v25_validator_by_pk(&pubkeys, pk_arr)
+        .ok_or_else(|| json_err(StatusCode::NOT_FOUND, "unknown leanXMSS validator pubkey".into()))?;
+    if let Some(req_sid) = slot_id {
+        if v.slot_id.0 != u16::from(req_sid) {
+            return Err(json_err(
+                StatusCode::BAD_REQUEST,
+                format!("slot_id {req_sid} does not match URL pubkey"),
+            ));
         }
-        None => Err(json_err(StatusCode::NOT_FOUND, "unknown leanXMSS validator pubkey".into())),
     }
+    v.vrf_root
+        .ok_or_else(|| json_err(StatusCode::FORBIDDEN, "validator slot has no VRF key".into()))
 }
 
 fn predict_auto_leaf(
@@ -223,46 +224,6 @@ async fn execute_vrf_reveal(
     }
 }
 
-pub(crate) async fn handle_v25_vrf_endpoint(
-    State(st): State<AppState>,
-    Path(pubkey_str): Path<String>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let pk = match parse_v25_pubkey(&pubkey_str) {
-        Ok(pk) => pk,
-        Err(e) => return json_err(StatusCode::BAD_REQUEST, e.0),
-    };
-    let Ok(pk_arr) = pk.try_to_array() else {
-        return json_err(StatusCode::BAD_REQUEST, "invalid v25 pubkey".into());
-    };
-    let mut val: serde_json::Value = match serde_json::from_slice(&body) {
-        Ok(v) => v,
-        Err(e) => return json_err(StatusCode::BAD_REQUEST, format!("invalid JSON: {e}")),
-    };
-    if let Some(obj) = val.as_object_mut() {
-        obj.entry("type").or_insert_with(|| serde_json::Value::String("PQ_VRF_PROOF".into()));
-    }
-    let normalized = match serde_json::to_vec(&val) {
-        Ok(b) => b,
-        Err(e) => return json_err(StatusCode::BAD_REQUEST, e.to_string()),
-    };
-    match parse_v25_remote_request(&normalized) {
-        Ok(ParsedV25RemoteKind::Vrf { slot, slot_id, require_witness, upper_path, level10_root }) => {
-            execute_vrf_reveal(
-                &st,
-                pk,
-                &pk_arr,
-                &headers,
-                VrfRevealParams { slot, slot_id, require_witness, explicit_upper: upper_path, level10_root },
-            )
-            .await
-        }
-        Ok(_) => json_err(StatusCode::BAD_REQUEST, "expected PQ_VRF_PROOF payload".into()),
-        Err(e) => json_err(StatusCode::BAD_REQUEST, e.0),
-    }
-}
-
 pub(crate) async fn handle_eth2_sign_v25(
     st: &AppState,
     pk: LeanXmssV25PublicKey,
@@ -313,22 +274,12 @@ pub(crate) async fn handle_eth2_sign_v25(
     }
 
     if let Some(req_slot_id) = slot_id {
-        let raw_pks = match st.scheduler.invoke_raw(CMD_GET_PUBKEYS_V25, Vec::new()).await {
-            Ok(r) => r,
-            Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.0),
+        let pubkeys = match fetch_v25_pubkeys_internal(st).await {
+            Ok(p) => p,
+            Err(r) => return r,
         };
-        let pubkeys = match decode_ta_result::<GetPubkeysResponseV25>(&raw_pks) {
-            Ok(Ok(resp)) => resp,
-            Ok(Err(e)) => return ta_err_response(e),
-            Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.0),
-        };
-        let matched = pubkeys.validators.iter().any(|v| {
-            v.slot_id.0 == u16::from(req_slot_id)
-                && v.xmss_pk
-                    .as_ref()
-                    .and_then(|x| x.try_to_array().ok())
-                    .is_some_and(|arr| bool::from(arr.ct_eq(&pk_arr)))
-        });
+        let matched = find_v25_validator_by_pk(&pubkeys, &pk_arr)
+            .is_some_and(|v| v.slot_id.0 == u16::from(req_slot_id));
         if !matched {
             return json_err(
                 StatusCode::BAD_REQUEST,
