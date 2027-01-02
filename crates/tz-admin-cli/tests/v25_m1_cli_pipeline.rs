@@ -111,12 +111,15 @@ fn bug_a_b32_validator_dual_tzr5_tzr5v_pipeline_witness_sign_and_vrf_reveal() {
     let after_x = fs::read(&roots_path).unwrap();
     assert_eq!(&after_x[TZR5_HEADER_LEN..TZR5_HEADER_LEN + 16 * 20], &orig_x[TZR5_HEADER_LEN..]);
 
-    // 3. Builder slot rejects explicit --vrf-roots-file.
+    // 3. Builder slot rejects explicit --vrf-roots-file and runs cleanly without creating .tzr5v.
     let (tr_bld, _, signer_bld, _) = init_pq_board(tmp.path(), "adm_bld.json", [0x53; 32]);
     run_cli(Some(&tr_bld), &["v25-generate", "--slot-id", "0", "--log-lifetime", "32", "--role", "builder", "--signer", &signer_bld, "--tee"]).unwrap();
     let bx_s = tmp.path().join("bld.tzr5").to_string_lossy().to_string();
-    let bv_s = tmp.path().join("bld.tzr5.vrf").to_string_lossy().to_string();
+    let bv_p = tmp.path().join("bld.tzr5.vrf");
+    let bv_s = bv_p.to_string_lossy().to_string();
     assert!(run_cli(Some(&tr_bld), &["v25-finalize-tree", "--slot-id", "0", "--roots-file", &bx_s, "--vrf-roots-file", &bv_s, "--batch-size", "4", "--max-batches", "1", "--tee"]).unwrap_err().contains("forbidden for Builder"));
+    let ok_b = run_cli(Some(&tr_bld), &["v25-finalize-tree", "--slot-id", "0", "--roots-file", &bx_s, "--batch-size", "4", "--max-batches", "1", "--tee"]).unwrap();
+    assert_eq!((ok_b["completed_subtrees"].as_u64(), ok_b["vrf_roots_captured"].as_u64(), ok_b["vrf_roots_file"].is_null(), bv_p.exists()), (Some(1), Some(0), true, false));
 
     // Reject incomplete .tzr5 cleanly offline.
     let out_dir = tmp.path().join("witness_out");
@@ -354,4 +357,56 @@ fn m3_cli_whole_board_multislot_freeze_reexport_and_board_b_all_slots_import() {
         }).unwrap()
     });
     xmss_v25::verify(&LeanXmssV25PublicKey::from_bytes(pk0), &s0.signing_message.try_to_array().unwrap(), &s0.signature).unwrap();
+}
+
+#[test]
+fn tzr5v_checkpoint_recovery_and_build_witness_flag_validation() {
+    use tz_admin_cli::v25_witness_builder::{append_tzr5v_roots, open_or_recover_tzr5v};
+    let tmp = tempfile::tempdir().unwrap();
+    let pp = [0x3Au8; 20];
+    let p = tmp.path().join("slot2.tzr5.vrf");
+
+    let (mut f, mut hdr, rec) = open_or_recover_tzr5v(&p, 2, pp).unwrap();
+    assert_eq!((rec, hdr.completed_subtrees), (0, 0));
+    assert_eq!(append_tzr5v_roots(&mut f, &mut hdr, &[(0, [0x11; 40]), (1, [0x22; 40])]).unwrap(), 2);
+    assert_eq!(append_tzr5v_roots(&mut f, &mut hdr, &[(0, [0x11; 40])]).unwrap(), 0);
+    assert!(append_tzr5v_roots(&mut f, &mut hdr, &[(3, [0x22; 40])]).is_err());
+    drop(f);
+    assert_eq!(read_tzr5v_header(&p).unwrap(), Level10RootsHeader { slot_id: 2, public_param: pp, completed_subtrees: 2 });
+    assert!(read_tzr5_header(&p).is_err()); // cross-format magic reject
+
+    OpenOptions::new().append(true).open(&p).unwrap().write_all(&[0xEE; 17]).unwrap();
+    let (_, h2, rec2) = open_or_recover_tzr5v(&p, 2, pp).unwrap();
+    assert_eq!((rec2, h2.completed_subtrees, fs::metadata(&p).unwrap().len()), (17, 2, (TZR5_HEADER_LEN + 80) as u64));
+    assert!(open_or_recover_tzr5v(&p, 3, pp).is_err() && open_or_recover_tzr5v(&p, 2, [0x99; 20]).is_err());
+
+    let mut raw = fs::read(&p).unwrap();
+    raw[10] ^= 0x01;
+    let bad_chk = tmp.path().join("bad_chk.tzr5v");
+    fs::write(&bad_chk, &raw).unwrap();
+    assert!(open_or_recover_tzr5v(&bad_chk, 2, pp).unwrap_err().contains("checksum"));
+    let trunc = tmp.path().join("trunc.tzr5v");
+    fs::write(&trunc, &fs::read(&p).unwrap()[..TZR5_HEADER_LEN + 20]).unwrap();
+    assert!(open_or_recover_tzr5v(&trunc, 2, pp).unwrap_err().contains("truncated"));
+
+    // v25-build-witness unpaired flags & dual-file slot_id/public_param mismatch fail closed.
+    let (xp, vp) = (tmp.path().join("x.tzr5"), tmp.path().join("v.tzr5v"));
+    let (xs, vs, hex40) = (xp.to_string_lossy().to_string(), vp.to_string_lossy().to_string(), encode_hex_0x(&[0x11; 40]));
+    for (args, needle) in [
+        (vec!["v25-build-witness"], "provide"),
+        (vec!["v25-build-witness", "--roots-file", &xs], "--xmss-pk"),
+        (vec!["v25-build-witness", "--xmss-pk", &hex40], "--roots-file"),
+        (vec!["v25-build-witness", "--vrf-roots-file", &vs], "--vrf-root"),
+        (vec!["v25-build-witness", "--vrf-root", &hex40], "--vrf-roots-file"),
+        (vec!["v25-build-witness", "--roots-file", &xs, "--xmss-pk", &hex40], "--out-dir"),
+        (vec!["v25-build-witness", "--vrf-roots-file", &vs, "--vrf-root", &hex40], "--vrf-out-dir"),
+    ] {
+        assert!(run_cli(None, &args).unwrap_err().contains(needle), "expected {needle} for {args:?}");
+    }
+    fs::write(&xp, Level10RootsHeader { slot_id: 0, public_param: [0xAA; 20], completed_subtrees: 0 }.encode()).unwrap();
+    fs::write(&vp, Level10RootsHeader { slot_id: 1, public_param: [0xAA; 20], completed_subtrees: 0 }.encode_vrf()).unwrap();
+    let dual = ["v25-build-witness", "--roots-file", &xs, "--xmss-pk", &hex40, "--vrf-roots-file", &vs, "--vrf-root", &hex40, "--verify-only"];
+    assert!(run_cli(None, &dual).unwrap_err().contains("slot_id"));
+    fs::write(&vp, Level10RootsHeader { slot_id: 0, public_param: [0xBB; 20], completed_subtrees: 0 }.encode_vrf()).unwrap();
+    assert!(run_cli(None, &dual).unwrap_err().contains("public_param"));
 }

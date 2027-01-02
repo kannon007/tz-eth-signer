@@ -68,6 +68,47 @@ async fn closed_routes_by_default_on_consensus_and_admin_listeners() {
     let _ = tx.send(true);
 }
 
+#[tokio::test]
+async fn metrics_endpoint_exposes_real_witness_counters() {
+    use axum::body::Body;
+    use axum::http::Request;
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let wc = Arc::new(WitnessCache::new(tmp.path()).unwrap());
+    #[cfg(feature = "experimental-suites")]
+    {
+        use std::sync::atomic::Ordering;
+        wc.v25().mem_hits.store(3, Ordering::Relaxed);
+        wc.v25().disk_cold_loads.store(2, Ordering::Relaxed);
+        wc.v25().evictions.store(1, Ordering::Relaxed);
+        wc.v25_vrf().mem_hits.store(4, Ordering::Relaxed);
+        wc.v25_vrf().disk_cold_loads.store(5, Ordering::Relaxed);
+        wc.v25_vrf().evictions.store(6, Ordering::Relaxed);
+    }
+    let eng = SignerEngine::open(MemoryStorage::new(), DeterministicTestRng::new([0x11; 32]), TestMonotonicClock::new(0)).unwrap();
+    let sched = GroupCommitScheduler::spawn(Arc::new(InProcessTransport::new(eng)) as Arc<dyn TeeTransport>, wc, Duration::ZERO);
+    let resp = build_router(sched, &HttpServerConfig::default())
+        .oneshot(Request::builder().uri("/metrics").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let text = String::from_utf8(resp.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    #[cfg(feature = "experimental-suites")]
+    for line in [
+        "tz_signer_witness_mem_hits_total 7\n", "tz_signer_witness_cold_loads_total 7\n",
+        "tz_signer_v25_xmss_witness_mem_hits_total 3\n", "tz_signer_v25_xmss_witness_cold_loads_total 2\n",
+        "tz_signer_v25_xmss_witness_evictions_total 1\n", "tz_signer_v25_vrf_witness_mem_hits_total 4\n",
+        "tz_signer_v25_vrf_witness_cold_loads_total 5\n", "tz_signer_v25_vrf_witness_evictions_total 6\n",
+    ] { assert!(text.contains(line), "missing {line} in:\n{text}"); }
+    #[cfg(not(feature = "experimental-suites"))]
+    {
+        assert!(text.contains("tz_signer_witness_mem_hits_total 0\n"));
+        assert!(text.contains("tz_signer_witness_cold_loads_total 0\n"));
+        assert!(!text.contains("tz_signer_v25_"));
+    }
+}
+
 #[cfg(feature = "experimental-suites")]
 #[test]
 fn transport_v25_read_only_and_capacity_contracts() {

@@ -104,7 +104,20 @@ fn defect2_build_eip8559_v6_document_rejects_every_missing_or_zero_frozen_field(
         handover_digest: Some([0xAA; 32]),
         handover_attestation_sig: Some([0xBB; 64]),
     };
-    assert!(build_eip8559_v6_document(&base).is_ok());
+    let doc_f = build_eip8559_v6_document(&base).unwrap();
+    assert_eq!((doc_f.data[0].source_frozen, doc_f.data[0].handover_attestation.as_ref().unwrap().attest_schema_version.as_str()), (Some(true), "1"));
+    let mut unfrozen = base.clone();
+    unfrozen.frozen = false;
+    unfrozen.target_device_pk = None;
+    unfrozen.target_nonce = None;
+    unfrozen.transfer_id = None;
+    unfrozen.revocation_receipt = None;
+    unfrozen.source_anchor_gen = None;
+    unfrozen.source_manifest_hash = None;
+    unfrozen.handover_digest = None;
+    unfrozen.handover_attestation_sig = None;
+    let doc_u = build_eip8559_v6_document(&unfrozen).unwrap();
+    assert_eq!((doc_u.data[0].source_frozen, doc_u.data[0].handover_attestation.is_none()), (None, true));
 
     type ExpMut = (&'static str, fn(&mut Eip8559ExportResponseV25));
     let cases: [ExpMut; 16] = [

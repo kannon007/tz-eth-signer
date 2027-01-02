@@ -100,8 +100,9 @@ mod m1_http_security {
                 let before = counting.reveal_vrf_calls.load(Ordering::SeqCst);
                 let mut req = base_req.clone();
                 req["slot_id"] = json!(bad_slot);
-                let (st, _) = mtls_request_h1(cons_addr, Arc::clone(&cons_cli), Method::POST, url, serde_json::to_vec(&req).unwrap(), "application/json").await;
+                let (st, body) = mtls_request_h1(cons_addr, Arc::clone(&cons_cli), Method::POST, url, serde_json::to_vec(&req).unwrap(), "application/json").await;
                 assert_eq!((st, counting.reveal_vrf_calls.load(Ordering::SeqCst)), (StatusCode::BAD_REQUEST, before), "VRF mismatch {url} slot {bad_slot}");
+                assert!(String::from_utf8_lossy(&body).contains(&format!("slot_id {bad_slot} does not match URL pubkey")));
             }
             let mut ok_req = base_req.clone();
             ok_req["slot_id"] = json!(0);
@@ -190,6 +191,28 @@ mod witness_e2e {
         let cache3 = V25WitnessCache::new(tmp.path()).unwrap();
         assert!(cache3.load_verified_upper_path(&pk, leaf_index).is_err());
         assert!(!path.exists() && cache3.evictions.load(Ordering::Relaxed) == 1);
+
+        // Unified WitnessCache (.tzvr5 1,004 B): roundtrip, 2^32 range reject, RAM hit, cold load, NO legacy flat fallback.
+        use tz_signer_http::pq_witness::{WitnessCache, WitnessError};
+        use tz_signer_http::v25_witness::{fold_vrf_upper_path, Tzvr5WitnessFile, TZVR5_BODY_LEN, TZVR5_FILE_LEN};
+        use tz_signer_wire::pq_v25_vrf::V25_VRF_UPPER_PATH_LEN;
+        assert_eq!((TZW5_BODY_LEN, TZW5_FILE_LEN, TZVR5_BODY_LEN, TZVR5_FILE_LEN), (512, 544, 972, 1004));
+        let wtmp = tempfile::tempdir().unwrap();
+        let wc = WitnessCache::new(wtmp.path()).unwrap();
+        let (l10_v, up_v, slot) = ([0x44u8; 40], [[0x55u8; 40]; V25_VRF_UPPER_PATH_LEN], (3u64 << 10) + 9);
+        let vrf_root = fold_vrf_upper_path(slot, l10_v, &up_v);
+        let vf = Tzvr5WitnessFile::new(vrf_root, slot, l10_v, up_v).unwrap();
+        assert_eq!(Tzvr5WitnessFile::from_bytes(&vf.to_bytes()).unwrap(), vf);
+        assert!(Tzvr5WitnessFile::new(vrf_root, 1u64 << 32, l10_v, up_v).is_err());
+        let vp = wc.v25_vrf().store(vf.clone()).unwrap();
+        assert_eq!(wc.v25_vrf().load_verified_upper_path(&vrf_root, slot).unwrap().as_slice(), &up_v);
+        assert_eq!(wc.mem_hits(), 1);
+        let wc2 = WitnessCache::new(wtmp.path()).unwrap();
+        assert_eq!(wc2.v25_vrf().load_verified_upper_path(&vrf_root, slot).unwrap().as_slice(), &up_v);
+        assert_eq!((wc2.disk_cold_loads(), wc2.mem_hits()), (1, 0));
+        fs::remove_file(&vp).unwrap();
+        fs::write(wc2.v25_vrf().legacy_flat_file_path(&vrf_root, slot), vf.to_bytes()).unwrap();
+        assert!(matches!(WitnessCache::new(wtmp.path()).unwrap().v25_vrf().load_verified_upper_path(&vrf_root, slot), Err(WitnessError::MissingTree(_))));
     }
 
     #[cfg(feature = "v25-dev-unlocked")]

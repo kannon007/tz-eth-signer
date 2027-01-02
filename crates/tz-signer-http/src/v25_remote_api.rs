@@ -429,15 +429,11 @@ mod tests {
 
     #[test]
     fn p2_2_fixed_leaf_predictor_checked_overflow_returns_400() {
-        let huge = 1u64 << 61; // slot * 8 overflows u64
-        for d in [
-            Duty::Block(huge), Duty::Aggregate(huge), Duty::Ptc(huge), Duty::Preference(huge),
-            Duty::Envelope(huge), Duty::Vote(0, u64::MAX), Duty::Vote(0, u64::MAX - ATT + 1),
-        ] {
-            assert_eq!(predict_fixed_leaf(&d, 0), None, "must reject overflow for {d:?}");
+        let huge = 1u64 << 61;
+        for d in [Duty::Block(huge), Duty::Aggregate(huge), Duty::Ptc(huge), Duty::Preference(huge), Duty::Envelope(huge), Duty::Vote(0, u64::MAX), Duty::Vote(0, u64::MAX - ATT + 1)] {
+            assert_eq!(predict_fixed_leaf(&d, 0), None);
         }
         assert_eq!(predict_fixed_leaf(&Duty::Block(10), 0), Some((SLOT + 80) as u32));
-
         let pk = [0xAB; 40];
         let st = StatusResponseV25 {
             boot_state: BootStateV25::P5Sealed, storage_fault: None, init_id: Some([0x22; 32]),
@@ -445,117 +441,16 @@ mod tests {
             active_slot_count: 1, active_ceremony: None, telemetry: None,
             device_attest_pk: Some([0x33; 32]), import_x25519_pk: None, has_import_pq_psk: false,
             slots: vec![ValidatorSlotSummaryV25 {
-                slot_id: 0, mode: V5Mode::Fixed, role: Erc8517Role::Validator,
-                erc8517_account: None, xmss_pk: Some(LeanXmssV25PublicKey::from_bytes(pk)),
-                vrf_root: None, finalized: true, tombstoned: false, dpa_strikes: 0, next_leaf: 0,
+                slot_id: 0, mode: V5Mode::Fixed, role: Erc8517Role::Validator, erc8517_account: None,
+                xmss_pk: Some(LeanXmssV25PublicKey::from_bytes(pk)), vrf_root: None, finalized: true,
+                tombstoned: false, dpa_strikes: 0, next_leaf: 0,
                 handover_state: SlotHandoverStateV25::NativeFresh, expected_source_device_pk: None,
             }],
         };
-        let fi = ForkInfo {
-            fork: Fork { previous_version: [0; 4], current_version: [1; 4], epoch: 0 },
-            genesis_validators_root: [0x11; 32],
-        };
-        let blk = V25ConsensusDuty::BlockProposal {
-            header: BeaconBlockHeader { slot: huge, proposer_index: 0, parent_root: [0; 32], state_root: [0; 32], body_root: [0; 32] },
-            fork_info: fi,
-        };
-        let att = V25ConsensusDuty::Attestation {
-            attestation: AttestationData {
-                slot: 0, index: 0, beacon_block_root: [0; 32],
-                source: Checkpoint { epoch: 0, root: [0; 32] }, target: Checkpoint { epoch: u64::MAX, root: [0; 32] },
-            },
-            fork_info: fi,
-        };
+        let fi = ForkInfo { fork: Fork { previous_version: [0; 4], current_version: [1; 4], epoch: 0 }, genesis_validators_root: [0x11; 32] };
+        let blk = V25ConsensusDuty::BlockProposal { header: BeaconBlockHeader { slot: huge, proposer_index: 0, parent_root: [0; 32], state_root: [0; 32], body_root: [0; 32] }, fork_info: fi };
+        let att = V25ConsensusDuty::Attestation { attestation: AttestationData { slot: 0, index: 0, beacon_block_root: [0; 32], source: Checkpoint { epoch: 0, root: [0; 32] }, target: Checkpoint { epoch: u64::MAX, root: [0; 32] } }, fork_info: fi };
         assert_eq!(predict_auto_leaf(&st, &pk, &blk).unwrap_err().status(), StatusCode::BAD_REQUEST);
         assert_eq!(predict_auto_leaf(&st, &pk, &att).unwrap_err().status(), StatusCode::BAD_REQUEST);
-    }
-
-    #[tokio::test]
-    async fn flaw3_vrf_slot_id_mismatch_returns_400_without_vrf_cache_or_reveal_smc() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        use std::sync::Arc;
-        use std::time::Duration;
-        use axum::body::Body;
-        use axum::http::{Method, Request};
-        use http_body_util::BodyExt;
-        use tower::ServiceExt;
-        use tz_signer_wire::pq_v25::ValidatorPubkeyInfoV25;
-        use tz_signer_wire::{TaResult, ValidatorSlotId};
-        use crate::pq_witness::WitnessCache;
-        use crate::scheduler::GroupCommitScheduler;
-        use crate::server::{build_router, HttpServerConfig};
-        use crate::transport::{TeeError, TeeTransport};
-
-        struct SpyVrfTransport {
-            pk: [u8; 40],
-            vrf_root: [u8; 40],
-            reveal_calls: AtomicUsize,
-        }
-        impl TeeTransport for SpyVrfTransport {
-            fn invoke(&self, cmd: u32, _req: &[u8]) -> Result<Vec<u8>, TeeError> {
-                match cmd {
-                    CMD_GET_PUBKEYS_V25 => {
-                        let resp = GetPubkeysResponseV25 {
-                            validators: vec![ValidatorPubkeyInfoV25 {
-                                slot_id: ValidatorSlotId(1),
-                                bls_pk: None,
-                                xmss_pk: Some(LeanXmssV25PublicKey::from_bytes(self.pk)),
-                                vrf_root: Some(self.vrf_root),
-                                xmss_root_finalized: true,
-                            }],
-                        };
-                        encode_frame(&TaResult::Ok(resp)).map_err(|e| TeeError(e.to_string()))
-                    }
-                    CMD_REVEAL_VRF_V25 => {
-                        self.reveal_calls.fetch_add(1, Ordering::SeqCst);
-                        encode_frame(&TaResult::<RevealVrfResponseV25>::Err(TaError::PolicyViolation))
-                            .map_err(|e| TeeError(e.to_string()))
-                    }
-                    other => Err(TeeError(format!("unexpected cmd {other}"))),
-                }
-            }
-        }
-
-        let pk = [0x42u8; 40];
-        let vrf_root = [0x99u8; 40];
-        let tr = Arc::new(SpyVrfTransport { pk, vrf_root, reveal_calls: AtomicUsize::new(0) });
-        let tmp = tempfile::tempdir().unwrap();
-        let wc = Arc::new(WitnessCache::new(tmp.path()).unwrap());
-        let sched = GroupCommitScheduler::spawn(Arc::clone(&tr) as Arc<dyn TeeTransport>, Arc::clone(&wc), Duration::ZERO);
-        let router = build_router(sched, &HttpServerConfig { enable_v25_dev_routes: true, ..Default::default() });
-        let pk_hex = encode_hex_0x(&pk);
-
-        // 1. Mismatched slot_id=3 on BOTH endpoints -> 400 Bad Request, 0 reveal SMCs, 0 cache hits/loads.
-        let body_mismatch = serde_json::json!({
-            "type": "PQ_VRF_PROOF", "slot": "5", "slot_id": 3, "require_witness": true
-        }).to_string();
-        for uri in [format!("/api/v1/eth2/sign/{pk_hex}"), format!("/api/v1/v25/vrf/{pk_hex}")] {
-            let req = Request::builder()
-                .method(Method::POST)
-                .uri(&uri)
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(body_mismatch.clone()))
-                .unwrap();
-            let resp = router.clone().oneshot(req).await.unwrap();
-            assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "expected 400 for {uri}");
-            let bytes = resp.into_body().collect().await.unwrap().to_bytes();
-            let text = String::from_utf8(bytes.to_vec()).unwrap();
-            assert!(text.contains("slot_id 3 does not match URL pubkey"), "got: {text}");
-        }
-        assert_eq!(tr.reveal_calls.load(Ordering::SeqCst), 0);
-        assert_eq!(wc.v25_vrf().mem_hits.load(Ordering::Relaxed), 0);
-        assert_eq!(wc.v25_vrf().disk_cold_loads.load(Ordering::Relaxed), 0);
-
-        // 2. Matching slot_id=1 passes lookup_vrf_root and reaches CMD_REVEAL_VRF_V25.
-        let body_match = serde_json::json!({ "type": "PQ_VRF_PROOF", "slot": "5", "slot_id": 1 }).to_string();
-        let req = Request::builder()
-            .method(Method::POST)
-            .uri(format!("/api/v1/v25/vrf/{pk_hex}"))
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(body_match))
-            .unwrap();
-        let resp = router.oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
-        assert_eq!(tr.reveal_calls.load(Ordering::SeqCst), 1);
     }
 }
