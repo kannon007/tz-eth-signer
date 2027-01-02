@@ -186,12 +186,9 @@ fn bug_a_b32_validator_dual_tzr5_tzr5v_pipeline_witness_sign_and_vrf_reveal() {
     let real_pk = done.xmss_pk.unwrap();
     let real_pk_hex = encode_hex_0x(real_pk.as_bytes());
 
-    let prom = run_cli(Some(&tr_fin), &["v25-promote", "--slot-id", "0", "--signer", &signer, "--tee"]).unwrap();
-    let bls_pk = prom["bls_pk"].as_str().unwrap().to_string();
-    let vrf_root_hex = prom["vrf_root"].as_str().unwrap().to_string();
-    let vrf_root: [u8; V25_VRF_ROOT_LEN] = hex::decode(vrf_root_hex.trim_start_matches("0x")).unwrap().try_into().unwrap();
-
-    // Write complete 2^22 .tzr5 and .tzr5v files and run offline `v25-build-witness` for subtree 4_194_303!
+    // Write complete 2^22 .tzr5 and .tzr5v files and verify P2-1:
+    // - Before promote (unpromoted finalized ceremony): vrf_offline_fold_verified == false (computed_vrf_root populated)
+    // - After promote (active Validator slot with vrf_root): vrf_offline_fold_verified == true
     let full_x = tmp.path().join("full.tzr5");
     let full_v = tmp.path().join("full.tzr5.vrf");
     {
@@ -211,11 +208,39 @@ fn bug_a_b32_validator_dual_tzr5_tzr5v_pipeline_witness_sign_and_vrf_reveal() {
         }
     }
     let (fx_s, fv_s, sub_s) = (full_x.to_string_lossy().to_string(), full_v.to_string_lossy().to_string(), last_subtree.to_string());
+    let fin_pre_prom = run_cli(Some(&tr_fin), &[
+        "v25-finalize-tree", "--slot-id", "0", "--roots-file", &fx_s, "--vrf-roots-file", &fv_s, "--tee",
+    ]).unwrap();
+    assert_eq!(
+        (fin_pre_prom["finalized"].as_bool(), fin_pre_prom["offline_fold_verified"].as_bool(), fin_pre_prom["vrf_offline_fold_verified"].as_bool()),
+        (Some(true), Some(true), Some(false))
+    );
+
+    let prom = run_cli(Some(&tr_fin), &["v25-promote", "--slot-id", "0", "--signer", &signer, "--tee"]).unwrap();
+    let bls_pk = prom["bls_pk"].as_str().unwrap().to_string();
+    let vrf_root_hex = prom["vrf_root"].as_str().unwrap().to_string();
+    let vrf_root: [u8; V25_VRF_ROOT_LEN] = hex::decode(vrf_root_hex.trim_start_matches("0x")).unwrap().try_into().unwrap();
+    assert_eq!(fin_pre_prom["computed_vrf_root"].as_str(), Some(vrf_root_hex.as_str()));
+
+    let fin_post_prom = run_cli(Some(&tr_fin), &[
+        "v25-finalize-tree", "--slot-id", "0", "--roots-file", &fx_s, "--vrf-roots-file", &fv_s, "--tee",
+    ]).unwrap();
+    assert_eq!(
+        (fin_post_prom["promoted_rebuild"].as_bool(), fin_post_prom["offline_fold_verified"].as_bool(), fin_post_prom["vrf_offline_fold_verified"].as_bool()),
+        (Some(true), Some(true), Some(true))
+    );
+
     let vo = run_cli(None, &[
         "v25-build-witness", "--roots-file", &fx_s, "--xmss-pk", &real_pk_hex,
         "--vrf-roots-file", &fv_s, "--vrf-root", &vrf_root_hex, "--verify-only",
     ]).unwrap();
     assert_eq!((vo["verified"].as_bool(), vo["xmss"]["verified"].as_bool(), vo["vrf"]["verified"].as_bool()), (Some(true), Some(true), Some(true)));
+    let mut bad_vrf = vrf_root;
+    bad_vrf[0] ^= 0x01;
+    let bad_vrf_hex = encode_hex_0x(&bad_vrf);
+    assert!(run_cli(None, &[
+        "v25-build-witness", "--vrf-roots-file", &fv_s, "--vrf-root", &bad_vrf_hex, "--verify-only",
+    ]).unwrap_err().contains("vrf_root mismatch"));
 
     let (x_out_s, v_out_s) = (
         out_dir.join("v25").to_string_lossy().to_string(),
@@ -368,9 +393,18 @@ fn tzr5v_checkpoint_recovery_and_build_witness_flag_validation() {
 
     let (mut f, mut hdr, rec) = open_or_recover_tzr5v(&p, 2, pp).unwrap();
     assert_eq!((rec, hdr.completed_subtrees), (0, 0));
+    // P2-2: pre-validate entire batch before writing — duplicate or gap leaves zero dirty bytes on disk!
+    let empty_bytes = fs::read(&p).unwrap();
+    assert!(append_tzr5v_roots(&mut f, &mut hdr, &[(0, [0x11; 40]), (0, [0x22; 40])]).is_err());
+    assert!(append_tzr5v_roots(&mut f, &mut hdr, &[(0, [0x11; 40]), (2, [0x33; 40])]).is_err());
+    assert_eq!((hdr.completed_subtrees, fs::read(&p).unwrap()), (0, empty_bytes));
     assert_eq!(append_tzr5v_roots(&mut f, &mut hdr, &[(0, [0x11; 40]), (1, [0x22; 40])]).unwrap(), 2);
+    let committed_bytes = fs::read(&p).unwrap();
     assert_eq!(append_tzr5v_roots(&mut f, &mut hdr, &[(0, [0x11; 40])]).unwrap(), 0);
+    assert!(append_tzr5v_roots(&mut f, &mut hdr, &[(0, [0x11; 40]), (0, [0x99; 40])]).is_err());
+    assert!(append_tzr5v_roots(&mut f, &mut hdr, &[(2, [0x33; 40]), (4, [0x55; 40])]).is_err());
     assert!(append_tzr5v_roots(&mut f, &mut hdr, &[(3, [0x22; 40])]).is_err());
+    assert_eq!((hdr.completed_subtrees, fs::read(&p).unwrap()), (2, committed_bytes));
     drop(f);
     assert_eq!(read_tzr5v_header(&p).unwrap(), Level10RootsHeader { slot_id: 2, public_param: pp, completed_subtrees: 2 });
     assert!(read_tzr5_header(&p).is_err()); // cross-format magic reject

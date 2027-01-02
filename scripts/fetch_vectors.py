@@ -5,7 +5,7 @@ Downloads and verifies exact SHA-256 pinned official upstream archives:
   1. eth-clients/slashing-protection-interchange-tests v5.3.0 (38/38 EIP-3076 JSON tests)
   2. ethereum/bls12-381-tests v0.1.2 (98 official BLS12-381 JSON vectors)
   3. ethereum/consensus-specs v1.6.1 general.tar.gz (Altair BLS vectors)
-  4. ethereum/consensus-specs v1.7.0-beta.6 mainnet.tar.gz (1,155 SSZ static cases, Phase0..Gloas)
+  4. ethereum/consensus-specs v1.7.0-beta.6 mainnet.tar.gz (994 SSZ static cases, Phase0..Gloas)
   5. ethereum/remote-signing-api v1.4.0 (OpenAPI schemas & 18 signing request examples)
   6. ethereum/ercs ERCS/erc-2335.md (official EIP-2335 Scrypt & PBKDF2 keystore test vectors)
 

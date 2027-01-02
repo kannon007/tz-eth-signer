@@ -213,6 +213,13 @@ mod witness_e2e {
         fs::remove_file(&vp).unwrap();
         fs::write(wc2.v25_vrf().legacy_flat_file_path(&vrf_root, slot), vf.to_bytes()).unwrap();
         assert!(matches!(WitnessCache::new(wtmp.path()).unwrap().v25_vrf().load_verified_upper_path(&vrf_root, slot), Err(WitnessError::MissingTree(_))));
+        // Corrupt .tzvr5 (flipped byte) -> CorruptFile + immediate eviction from disk.
+        let mut bad_v = vf.to_bytes();
+        bad_v[120] ^= 0xFF;
+        fs::write(&vp, &bad_v).unwrap();
+        let wc_bad_v = WitnessCache::new(wtmp.path()).unwrap();
+        assert!(matches!(wc_bad_v.v25_vrf().load_verified_upper_path(&vrf_root, slot), Err(WitnessError::CorruptFile(_))));
+        assert!(!vp.exists() && wc_bad_v.v25_vrf().evictions.load(Ordering::Relaxed) == 1);
     }
 
     #[cfg(feature = "v25-dev-unlocked")]

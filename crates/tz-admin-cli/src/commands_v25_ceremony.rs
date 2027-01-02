@@ -226,7 +226,7 @@ pub(crate) fn run_v25_finalize_tree(tr: &dyn TeeTransport, args: &V25FinalizeTre
                 None => None,
             };
             computed_vrf_root = Some(fold_vrf_roots_file(vp, expected.as_ref())?);
-            vrf_offline_verified = true;
+            vrf_offline_verified = expected.is_some();
         }
     }
 

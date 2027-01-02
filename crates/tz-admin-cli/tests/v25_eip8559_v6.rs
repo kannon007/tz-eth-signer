@@ -119,29 +119,30 @@ fn defect2_build_eip8559_v6_document_rejects_every_missing_or_zero_frozen_field(
     let doc_u = build_eip8559_v6_document(&unfrozen).unwrap();
     assert_eq!((doc_u.data[0].source_frozen, doc_u.data[0].handover_attestation.is_none()), (None, true));
 
-    type ExpMut = (&'static str, fn(&mut Eip8559ExportResponseV25));
+    type ExpMut = (&'static str, &'static str, fn(&mut Eip8559ExportResponseV25));
     let cases: [ExpMut; 16] = [
-        ("target_device_pk=None", |r| r.target_device_pk = None),
-        ("target_device_pk=0", |r| r.target_device_pk = Some([0; 32])),
-        ("target_nonce=None", |r| r.target_nonce = None),
-        ("target_nonce=0", |r| r.target_nonce = Some([0; 32])),
-        ("transfer_id=None", |r| r.transfer_id = None),
-        ("transfer_id=0", |r| r.transfer_id = Some([0; 32])),
-        ("revocation_receipt=None", |r| r.revocation_receipt = None),
-        ("revocation_receipt=0", |r| r.revocation_receipt = Some([0; 48])),
-        ("source_anchor_gen=None", |r| r.source_anchor_gen = None),
-        ("source_anchor_gen=0", |r| r.source_anchor_gen = Some(0)),
-        ("source_manifest_hash=None", |r| r.source_manifest_hash = None),
-        ("source_manifest_hash=0", |r| r.source_manifest_hash = Some([0; 32])),
-        ("handover_digest=None", |r| r.handover_digest = None),
-        ("handover_digest=0", |r| r.handover_digest = Some([0; 32])),
-        ("handover_attestation_sig=None", |r| r.handover_attestation_sig = None),
-        ("handover_attestation_sig=0", |r| r.handover_attestation_sig = Some([0; 64])),
+        ("target_device_pk", "None", |r| r.target_device_pk = None),
+        ("target_device_pk", "0", |r| r.target_device_pk = Some([0; 32])),
+        ("target_nonce", "None", |r| r.target_nonce = None),
+        ("target_nonce", "0", |r| r.target_nonce = Some([0; 32])),
+        ("transfer_id", "None", |r| r.transfer_id = None),
+        ("transfer_id", "0", |r| r.transfer_id = Some([0; 32])),
+        ("revocation_receipt", "None", |r| r.revocation_receipt = None),
+        ("revocation_receipt", "0", |r| r.revocation_receipt = Some([0; 48])),
+        ("source_anchor_gen", "None", |r| r.source_anchor_gen = None),
+        ("source_anchor_gen", "0", |r| r.source_anchor_gen = Some(0)),
+        ("source_manifest_hash", "None", |r| r.source_manifest_hash = None),
+        ("source_manifest_hash", "0", |r| r.source_manifest_hash = Some([0; 32])),
+        ("handover_digest", "None", |r| r.handover_digest = None),
+        ("handover_digest", "0", |r| r.handover_digest = Some([0; 32])),
+        ("handover_attestation_sig", "None", |r| r.handover_attestation_sig = None),
+        ("handover_attestation_sig", "0", |r| r.handover_attestation_sig = Some([0; 64])),
     ];
-    for (label, mutate) in cases {
+    for (field, kind, mutate) in cases {
         let mut bad = base.clone();
         mutate(&mut bad);
-        assert!(build_eip8559_v6_document(&bad).is_err(), "expected Err for {label}");
+        let err = build_eip8559_v6_document(&bad).unwrap_err();
+        assert_eq!(err, format!("frozen EIP-8559 export response missing/zero {field}"), "unexpected err for {field}={kind}");
     }
 }
 

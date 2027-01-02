@@ -1,7 +1,6 @@
-use alloc::vec::Vec;
 use core::fmt;
 
-use blst::min_pk::{AggregatePublicKey, PublicKey, SecretKey, Signature};
+use blst::min_pk::{PublicKey, SecretKey, Signature};
 use blst::BLST_ERROR;
 use subtle::ConstantTimeEq;
 use tz_signer_wire::{Bytes32, Bytes48, Bytes96};
@@ -11,13 +10,6 @@ use crate::crypto::CryptoError;
 
 /// Ethereum 2.0 Proof-of-Possession BLS12-381 Domain Separation Tag.
 pub const ETH2_BLS_DST: &[u8] = b"BLS_SIG_BLS12381G2_XMD:SHA-256_SSWU_RO_POP_";
-
-/// Compressed G2 point at infinity (`0xc0 || 0x00 * 95`).
-pub const G2_POINT_AT_INFINITY: Bytes96 = {
-    let mut b = [0u8; 96];
-    b[0] = 0xc0;
-    b
-};
 
 /// Zeroizing BLS12-381 validator secret key wrapper (canonical big-endian scalar `< r`).
 #[derive(Clone, Zeroize, ZeroizeOnDrop)]
@@ -97,51 +89,4 @@ pub fn verify_message(pubkey: &Bytes48, msg: &[u8], signature: &Bytes96) -> bool
         return false;
     };
     sig.verify(true, msg, ETH2_BLS_DST, &[], &pk, true) == BLST_ERROR::BLST_SUCCESS
-}
-
-/// Ethereum Altair+ `eth_fast_aggregate_verify`.
-pub fn eth_fast_aggregate_verify(pubkeys: &[Bytes48], msg: &[u8], signature: &Bytes96) -> bool {
-    if pubkeys.is_empty() {
-        return *signature == G2_POINT_AT_INFINITY;
-    }
-    fast_aggregate_verify(pubkeys, msg, signature)
-}
-
-pub fn fast_aggregate_verify(pubkeys: &[Bytes48], msg: &[u8], signature: &Bytes96) -> bool {
-    if pubkeys.is_empty() {
-        return false;
-    }
-    let mut parsed = Vec::with_capacity(pubkeys.len());
-    for pk_bytes in pubkeys {
-        let Ok(pk) = validate_public_key(pk_bytes) else {
-            return false;
-        };
-        parsed.push(pk);
-    }
-    let pk_refs: Vec<&PublicKey> = parsed.iter().collect();
-    let Ok(agg) = AggregatePublicKey::aggregate(&pk_refs, false) else {
-        return false;
-    };
-    let Ok(sig) = Signature::from_bytes(signature) else {
-        return false;
-    };
-    sig.verify(true, msg, ETH2_BLS_DST, &[], &agg.to_public_key(), true) == BLST_ERROR::BLST_SUCCESS
-}
-
-pub fn aggregate_verify(pubkeys: &[Bytes48], msgs: &[&[u8]], signature: &Bytes96) -> bool {
-    if pubkeys.is_empty() || pubkeys.len() != msgs.len() {
-        return false;
-    }
-    let mut parsed = Vec::with_capacity(pubkeys.len());
-    for pk_bytes in pubkeys {
-        let Ok(pk) = validate_public_key(pk_bytes) else {
-            return false;
-        };
-        parsed.push(pk);
-    }
-    let pk_refs: Vec<&PublicKey> = parsed.iter().collect();
-    let Ok(sig) = Signature::from_bytes(signature) else {
-        return false;
-    };
-    sig.aggregate_verify(true, msgs, ETH2_BLS_DST, &pk_refs, true) == BLST_ERROR::BLST_SUCCESS
 }

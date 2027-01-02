@@ -1666,6 +1666,7 @@ name = "tz-signer-tests"
 version = "0.6.0"
 dependencies = [
  "axum",
+ "blst",
  "ed25519-dalek",
  "hex",
  "postcard",

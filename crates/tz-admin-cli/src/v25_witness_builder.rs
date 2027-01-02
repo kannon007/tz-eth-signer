@@ -146,25 +146,35 @@ pub fn append_roots<const ROOT_LEN: usize>(
     file: &mut File, hdr: &mut Level10RootsHeader, magic: [u8; 4], version: u8, ext: &str, roots: &[(u32, [u8; ROOT_LEN])],
 ) -> Result<usize, String> {
     if roots.is_empty() { return Ok(0); }
-    let offset = TZR5_HEADER_LEN as u64 + u64::from(hdr.completed_subtrees) * (ROOT_LEN as u64);
-    file.seek(SeekFrom::Start(offset)).map_err(|e| format!("seek {ext} append: {e}"))?;
-    let (mut appended, mut next) = (0usize, hdr.completed_subtrees);
-    for &(idx, root) in roots {
-        if idx < next { continue; }
+    let initial_completed = hdr.completed_subtrees;
+    let (mut prev_idx, mut next) = (None::<u32>, initial_completed);
+    let mut to_append: Vec<&[u8; ROOT_LEN]> = Vec::new();
+    for (idx, root) in roots {
+        let idx = *idx;
+        if let Some(prev) = prev_idx {
+            if idx <= prev {
+                return Err(format!("{ext} non-monotonic or duplicate subtree index {idx} (prev {prev})"));
+            }
+        }
+        prev_idx = Some(idx);
+        if idx < initial_completed { continue; }
         if idx != next { return Err(format!("{ext} non-contiguous level-10 subtree index {idx} (expected {next})")); }
         if next >= TZR5_TOTAL_SUBTREES { return Err(format!("{ext} completed_subtrees overflow (> {TZR5_TOTAL_SUBTREES})")); }
-        file.write_all(&root).map_err(|e| format!("write {ext} root {idx}: {e}"))?;
+        to_append.push(root);
         next = next.checked_add(1).ok_or("completed_subtrees overflow")?;
-        appended += 1;
     }
-    if appended > 0 {
-        file.sync_data().map_err(|e| format!("sync_data {ext} payload before header update: {e}"))?;
-        hdr.completed_subtrees = next;
-        file.seek(SeekFrom::Start(0)).map_err(|e| format!("seek {ext} header: {e}"))?;
-        file.write_all(&hdr.encode_with_magic(magic, version)).map_err(|e| format!("update {ext} header: {e}"))?;
-        file.sync_all().map_err(|e| format!("fsync {ext} header: {e}"))?;
-    }
-    Ok(appended)
+    if to_append.is_empty() { return Ok(0); }
+    let mut payload = Vec::with_capacity(to_append.len() * ROOT_LEN);
+    for r in &to_append { payload.extend_from_slice(*r); }
+    let offset = TZR5_HEADER_LEN as u64 + u64::from(initial_completed) * (ROOT_LEN as u64);
+    file.seek(SeekFrom::Start(offset)).map_err(|e| format!("seek {ext} append: {e}"))?;
+    file.write_all(&payload).map_err(|e| format!("write {ext} payload: {e}"))?;
+    file.sync_data().map_err(|e| format!("sync_data {ext} payload before header update: {e}"))?;
+    hdr.completed_subtrees = next;
+    file.seek(SeekFrom::Start(0)).map_err(|e| format!("seek {ext} header: {e}"))?;
+    file.write_all(&hdr.encode_with_magic(magic, version)).map_err(|e| format!("update {ext} header: {e}"))?;
+    file.sync_all().map_err(|e| format!("fsync {ext} header: {e}"))?;
+    Ok(to_append.len())
 }
 
 pub fn append_tzr5_roots(file: &mut File, hdr: &mut Tzr5Header, roots: &[(u32, [u8; V25_ROOT_LEN])]) -> Result<usize, String> {

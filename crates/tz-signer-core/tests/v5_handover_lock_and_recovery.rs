@@ -92,6 +92,7 @@ fn board_a_to_board_b_handover_lock_rejections_tombstone_unlock_and_no_auto_unlo
     // Board B unlocks cleanly, rejects old leaf 1, signs leaf 2, persists Tombstone audit across cold reload.
     let imp_ok = eng_b.handle_eip8559_import_v25(&make_v5_admin_frame(ctx_b, &admin, 2, &AdminActionV25::Eip8559Import(valid_imp))).unwrap();
     assert!(imp_ok.unlocked_handover_lock && imp_ok.verified_tombstone);
+    assert_eq!(eng_b.handle_status_v25().unwrap().slots[0].handover_state, SlotHandoverStateV25::UnlockedByTombstone);
     assert_eq!(eng_b.handle_sign_v25(&sign_req(3, Some(1), make_block_duty(65, 0x65))), Err(TaError::LeafReuseViolation));
     let sig_b = eng_b.handle_sign_v25(&sign_req(3, Some(2), make_block_duty(65, 0x65))).unwrap();
     xmss_v25::verify(&val_pk, &sig_b.signing_message.try_to_array().unwrap(), &sig_b.signature).unwrap();
@@ -165,6 +166,7 @@ fn imported_b32_ceremony_and_emergency_skip_ahead_fixed_orbit_and_dpa_guards() {
         eng.handle_admin_v25(&make_v5_admin_frame(ctx_f, &admin, 3, &AdminActionV25::EmergencySkipAheadRecover(mk_r(0xF1, full_iv, new_lease, Some(319), Some(8), Some(9))))).unwrap(),
         AdminResponseV25::EmergencyRecovered { slot_id: 2, merged_interval_count: 3, .. }
     ));
+    assert_eq!(eng.handle_status_v25().unwrap().slots[0].handover_state, SlotHandoverStateV25::UnlockedByEmergencySkip);
 
     // 3. Orbit pruned imported slot: reject non-[0,hi), unlock, reject repeat, reload & sign leaf 20.
     let mut eng_orb = init_v5_engine_with(MemoryStorage::new(), &admin, CHAIN_ID, V5Mode::Orbit, lease);
@@ -178,6 +180,7 @@ fn imported_b32_ceremony_and_emergency_skip_ahead_fixed_orbit_and_dpa_guards() {
     assert_eq!(eng_orb.handle_admin_v25(&make_v5_admin_frame(ctx_orb, &admin, 2, &AdminActionV25::EmergencySkipAheadRecover(mk_orb(0xA1, 5, 20)))), Err(TaError::PolicyViolation));
     let ok_orb = mk_orb(0xA2, 0, 19);
     assert!(matches!(eng_orb.handle_admin_v25(&make_v5_admin_frame(ctx_orb, &admin, 2, &AdminActionV25::EmergencySkipAheadRecover(ok_orb.clone()))).unwrap(), AdminResponseV25::EmergencyRecovered { skipped_leaf_count: 20, .. }));
+    assert_eq!(eng_orb.handle_status_v25().unwrap().slots[0].handover_state, SlotHandoverStateV25::UnlockedByEmergencySkip);
     assert_eq!(eng_orb.handle_admin_v25(&make_v5_admin_frame(ctx_orb, &admin, 3, &AdminActionV25::EmergencySkipAheadRecover(ok_orb))), Err(TaError::PolicyViolation));
     let mut rel_orb = reopen_eng(eng_orb.storage().clone(), 0x65);
     assert_eq!(rel_orb.v5_store().cold.as_ref().unwrap().slot(0).unwrap().handover_audit, Some(HandoverAuditRecord::EmergencySkipAhead { recovery_id: [0xA2; 32], skipped_leaf_count: 20 }));
