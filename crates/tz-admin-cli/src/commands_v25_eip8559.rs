@@ -1,5 +1,6 @@
 //! V5 EIP-8559 Draft v6 JSON handover subcommand handlers:
-//! `v25-export-eip8559` (single-slot v2, whole-board v3, or F3 `--reexport-frozen`)
+//! `v25-export-eip8559` (single-slot, whole-board native #13059 EIP-8559 v6
+//! `attest_schema_version = "1"`, or F3 `--reexport-frozen`)
 //! and `v25-import-eip8559` (canonical `{metadata, data[]}` parser, single-slot or `--all-slots`).
 
 use std::fs;
@@ -46,7 +47,9 @@ fn random_nonzero_bytes_32() -> Result<[u8; 32], String> {
     }
 }
 
-fn parse_target_binding(args: &V25ExportEip8559Args) -> Result<(Option<[u8; 32]>, Option<[u8; 32]>), String> {
+type TargetBinding = (Option<[u8; 32]>, Option<[u8; 32]>);
+
+fn parse_target_binding(args: &V25ExportEip8559Args) -> Result<TargetBinding, String> {
     if !args.freeze_for_handover {
         if args.target_device_pk.is_some()
             || args.target_status_file.is_some()

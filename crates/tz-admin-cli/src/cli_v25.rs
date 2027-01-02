@@ -203,7 +203,8 @@ pub struct V25ExportEip8559Args {
     pub slot_id: Option<u8>,
     #[arg(long, default_value_t = false)]
     pub freeze_for_handover: bool,
-    /// Freeze ALL active (`!tombstoned`) slots atomically in one `attest_schema_version = 3` bundle.
+    /// Freeze ALL active (`!tombstoned`) slots atomically in one native #13059 EIP-8559 v6
+    /// (`attest_schema_version = "1"`) bundle.
     #[arg(long, default_value_t = false)]
     pub all_active_slots: bool,
     /// Read-only F3 idempotent re-export of a previously persisted whole-board frozen bundle
@@ -237,7 +238,8 @@ pub struct V25ImportEip8559Args {
     pub file: PathBuf,
     #[arg(long)]
     pub slot_id: Option<u8>,
-    /// Import all validator entries present in a whole-board (`attest_schema_version = 3`) JSON file.
+    /// Import all validator entries present in a whole-board native #13059 EIP-8559 v6
+    /// (`attest_schema_version = "1"`) JSON file.
     #[arg(long, default_value_t = false)]
     pub all_slots: bool,
     #[arg(long)]
@@ -335,6 +337,10 @@ pub struct V25FinalizeTreeArgs {
     /// Authenticated `.tzr5` public level-10 roots checkpoint file (64 B header + 20 B * subtrees).
     #[arg(long)]
     pub roots_file: PathBuf,
+    /// Optional companion `.tzr5v` VRF level-10 roots checkpoint file (64 B header + 40 B * subtrees;
+    /// defaults to `<roots_file>.vrf` for Validator slots, forbidden for Builder slots).
+    #[arg(long)]
+    pub vrf_roots_file: Option<PathBuf>,
     /// Number of 256-leaf subchunks per `CMD_FINALIZE_BATCH_V25` call (`1..=64`, default `64`).
     #[arg(long, default_value_t = 64)]
     pub batch_size: u16,
@@ -344,8 +350,9 @@ pub struct V25FinalizeTreeArgs {
     /// Optional global subchunk stop cursor (`chunk * 4096 + subchunk`, exclusive).
     #[arg(long)]
     pub end_subchunk: Option<u32>,
-    /// Automatically call read-only `CMD_EXPORT_LEVEL10_ROOTS_V25` to backfill missing `.tzr5`
-    /// level-10 roots when the TA ceremony cursor is ahead of the local checkpoint (default `true`).
+    /// Automatically call read-only `CMD_EXPORT_LEVEL10_ROOTS_V25` / `CMD_EXPORT_VRF_LEVEL10_ROOTS_V25`
+    /// to backfill missing `.tzr5` / `.tzr5v` level-10 roots when the TA ceremony cursor is ahead
+    /// of the local checkpoint (default `true`).
     #[arg(
         long,
         default_value_t = true,
@@ -362,17 +369,26 @@ pub struct V25FinalizeTreeArgs {
 pub struct V25BuildWitnessArgs {
     /// Complete `.tzr5` public level-10 roots file (`64 + 2^22 * 20 = 83,886,144 B`).
     #[arg(long)]
-    pub roots_file: PathBuf,
+    pub roots_file: Option<PathBuf>,
     /// Validator 40-byte `leanXMSS` v0.25 public key (`0x...80-hex`, `P || root`).
     #[arg(long)]
-    pub xmss_pk: String,
+    pub xmss_pk: Option<String>,
     /// Output `.tzw5` witness cache root directory (writes two-level sharded `<pk>/<b0>/<b1>/<subtree>.tzw5`).
     #[arg(long)]
     pub out_dir: Option<PathBuf>,
+    /// Complete `.tzr5v` public VRF level-10 roots file (`64 + 2^22 * 40 = 167,772,224 B`).
+    #[arg(long)]
+    pub vrf_roots_file: Option<PathBuf>,
+    /// Validator 40-byte `leanVRF` Merkle root (`0x...80-hex`).
+    #[arg(long)]
+    pub vrf_root: Option<String>,
+    /// Output `.tzvr5` VRF witness cache root directory (writes two-level sharded `<vrf_root>/<b0>/<b1>/<subtree>.tzvr5`).
+    #[arg(long)]
+    pub vrf_out_dir: Option<PathBuf>,
     /// Starting height-10 subtree index (`0..2^22`, default `0`).
     #[arg(long, default_value_t = 0)]
     pub start_subtree: u32,
-    /// Number of consecutive height-10 subtrees (`1,024` leaves each) to materialize as `.tzw5` files.
+    /// Number of consecutive height-10 subtrees (`1,024` leaves each) to materialize as witness files.
     #[arg(long)]
     pub count: Option<u32>,
     /// Optional inclusive starting leaf index (maps to `leaf_start >> 10`).
@@ -381,7 +397,7 @@ pub struct V25BuildWitnessArgs {
     /// Optional inclusive ending leaf index (maps to `leaf_end >> 10`).
     #[arg(long)]
     pub leaf_end: Option<u32>,
-    /// Offline-verify that `.tzr5` folds to `xmss_pk.root()` without writing any `.tzw5` files.
+    /// Offline-verify that `.tzr5` / `.tzr5v` fold to their expected roots without writing witness files.
     #[arg(long, default_value_t = false)]
     pub verify_only: bool,
 }
