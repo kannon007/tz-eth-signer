@@ -23,7 +23,7 @@ use tz_signer_core::fork::lip46::{
     decode_lip46_error_selector, decode_lip46_register_pq_material,
     encode_lip46_register_pq_material, Lip46Registration,
 };
-use tz_signer_core::ledger::storage::test_harness::{
+use tz_test_support::{
     DeterministicTestRng, MemoryStorage, TestMonotonicClock,
 };
 use tz_signer_core::SignerEngine;

@@ -700,7 +700,8 @@ mod tests {
 
     #[test]
     fn build_eip8559_v6_document_rejects_every_missing_or_zero_frozen_field() {
-        let mut cases: Vec<(&str, Box<dyn Fn(&mut Eip8559ExportResponseV25)>)> = vec![
+        type FrozenCase = (&'static str, Box<dyn Fn(&mut Eip8559ExportResponseV25)>);
+        let mut cases: Vec<FrozenCase> = vec![
             ("target_device_pk", Box::new(|r| r.target_device_pk = None)),
             ("target_device_pk", Box::new(|r| r.target_device_pk = Some([0; 32]))),
             ("target_nonce", Box::new(|r| r.target_nonce = None)),

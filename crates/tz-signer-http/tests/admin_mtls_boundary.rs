@@ -23,7 +23,7 @@ use rustls_pki_types::ServerName;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 use tokio_rustls::TlsConnector;
-use tz_signer_core::ledger::storage::test_harness::{
+use tz_test_support::{
     DeterministicTestRng, MemoryStorage, TestMonotonicClock,
 };
 use tz_signer_core::SignerEngine;
@@ -248,6 +248,7 @@ async fn p2_3_live_dual_tier_mtls_isolation_and_bind_404_on_tz_routes() {
         Duration::ZERO,
     );
 
+    #[allow(clippy::needless_update)]
     let cfg = HttpServerConfig {
         enable_admin_http: true,
         enable_metrics: true,

@@ -13,7 +13,7 @@ use tz_signer_wire::{
     AdminAction, AdminCommandEnvelope, AdminSignature, Bytes32, Bytes64, NetworkClass, Root,
 };
 
-pub use tz_signer_core::ledger::storage::test_harness::{
+pub use tz_test_support::{
     DeterministicTestRng, MemoryStorage, TestMonotonicClock,
 };
 

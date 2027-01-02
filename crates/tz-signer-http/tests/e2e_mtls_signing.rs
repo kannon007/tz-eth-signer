@@ -75,6 +75,7 @@ async fn bls_mtls_h1_h2_signing_slashing_policy_metrics_404_and_removed_pq_404()
         Arc::new(WitnessCache::new(tmp.path()).unwrap()),
         Duration::from_millis(2),
     );
+    #[allow(clippy::needless_update)]
     let router = build_router(
         Arc::clone(&sched),
         &HttpServerConfig {
@@ -263,6 +264,7 @@ async fn enable_metrics_false_returns_404_and_upcheck_503_after_shutdown() {
         Arc::new(WitnessCache::new(tmp.path()).unwrap()),
         Duration::ZERO,
     );
+    #[allow(clippy::needless_update)]
     let router = build_router(
         Arc::clone(&sched),
         &HttpServerConfig {
@@ -359,6 +361,7 @@ async fn pre_auth_tls_isolation_graceful_drain_and_cli_bool_flags() {
         Arc::new(WitnessCache::new(tmp.path()).unwrap()),
         Duration::ZERO,
     );
+    #[allow(clippy::needless_update)]
     let router = build_admin_router(
         sched,
         &HttpServerConfig {

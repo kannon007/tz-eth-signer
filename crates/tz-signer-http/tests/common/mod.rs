@@ -6,7 +6,6 @@ pub mod v25;
 
 use std::io::{BufReader, Cursor};
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use ed25519_dalek::{Signer as _, SigningKey};
@@ -21,26 +20,18 @@ use serde_json::{json, Value};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tz_signer_core::crypto::admin_auth;
-use tz_signer_core::ledger::storage::test_harness::{DeterministicTestRng, MemoryStorage};
-use tz_signer_core::{MonotonicClock, SignerEngine};
+use tz_signer_core::SignerEngine;
 use tz_signer_http::api_types::encode_hex_0x;
 use tz_signer_http::transport::{InProcessTransport, TeeTransport};
 use tz_signer_wire::*;
+pub use tz_test_support::AtomicClock;
+use tz_test_support::{DeterministicTestRng, MemoryStorage};
 
 pub const GVR: Root = [0x4b; 32];
 pub const GFV: Version = [0x00, 0x00, 0x00, 0x00];
 pub const CAPELLA_FV: Version = [0x03, 0x00, 0x00, 0x00];
 pub const CHAIN_ID: u64 = 1;
 pub const FEE_RECIPIENT: Bytes20 = [0xaa; 20];
-
-pub struct AtomicClock(AtomicU64);
-impl AtomicClock {
-    pub fn new(ms: u64) -> Self { Self(AtomicU64::new(ms)) }
-    pub fn advance(&self, delta: u64) { self.0.fetch_add(delta, Ordering::Relaxed); }
-}
-impl MonotonicClock for AtomicClock {
-    fn now_ms(&self) -> u64 { self.0.load(Ordering::Relaxed) }
-}
 
 pub struct MtlsFixture {
     pub ca_pem: Vec<u8>,

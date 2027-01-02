@@ -457,7 +457,7 @@ mod tests {
         };
         let blk = V25ConsensusDuty::BlockProposal {
             header: BeaconBlockHeader { slot: huge, proposer_index: 0, parent_root: [0; 32], state_root: [0; 32], body_root: [0; 32] },
-            fork_info: fi.clone(),
+            fork_info: fi,
         };
         let att = V25ConsensusDuty::Attestation {
             attestation: AttestationData {
