@@ -120,6 +120,43 @@ fn is_raw_missing<S: SecureStorage>(storage: &S, id: &[u8]) -> bool {
     matches!(storage.read_raw_object(id), Ok(RawObjectState::Missing))
 }
 
+fn read_active_obj<S: SecureStorage, T>(
+    storage: &S,
+    manifest: &ManifestV5,
+    bit: u8,
+    id_a: &[u8],
+    id_b: &[u8],
+    decode: impl FnOnce(&[u8]) -> Option<(T, ObjectMeta)>,
+) -> (ObjProbe<ObjectMeta>, Option<T>) {
+    let id = if manifest.active_side_is_b(bit) { id_b } else { id_a };
+    let mut val = None;
+    let probe = read_probe(storage, id, |b| {
+        let (v, m) = decode(b)?;
+        val = Some(v);
+        Some(m)
+    });
+    (probe, val)
+}
+
+fn read_pre_seal_pair<S: SecureStorage, T>(
+    storage: &S,
+    id_a: &[u8],
+    id_b: &[u8],
+    decode: impl FnOnce(&[u8]) -> Option<(T, ObjectMeta)>,
+) -> (ObjProbe<ObjectMeta>, Option<T>, Option<[u8; 32]>) {
+    if !is_raw_missing(storage, id_b) {
+        return (ObjProbe::Corrupt, None, None);
+    }
+    let (mut val, mut hash) = (None, None);
+    let probe = read_probe(storage, id_a, |b| {
+        let (v, m) = decode(b)?;
+        hash = Some(m.hash);
+        val = Some(v);
+        Some(m)
+    });
+    (probe, val, hash)
+}
+
 fn decode_swm_meta(raw: &[u8]) -> Option<(SwmTableV5, ObjectMeta)> {
     let swm = SwmTableV5::decode(raw)?;
     let meta = ObjectMeta {
@@ -132,17 +169,13 @@ fn decode_swm_meta(raw: &[u8]) -> Option<(SwmTableV5, ObjectMeta)> {
 }
 
 fn load_latest_ceremony<S: SecureStorage>(storage: &S) -> (Option<V25ProductionCeremony>, bool) {
-    let ca = match storage.read_raw_object(V5_OBJ_CEREMONY_A) {
-        Ok(RawObjectState::Present(b)) => V25ProductionCeremony::decode(&zeroize::Zeroizing::new(b)).ok(),
+    let load = |id| match storage.read_raw_object(id) {
+        Ok(RawObjectState::Present(b)) => V25ProductionCeremony::decode(&Zeroizing::new(b)).ok(),
         _ => None,
     };
-    let cb = match storage.read_raw_object(V5_OBJ_CEREMONY_B) {
-        Ok(RawObjectState::Present(b)) => V25ProductionCeremony::decode(&zeroize::Zeroizing::new(b)).ok(),
-        _ => None,
-    };
-    match (ca, cb) {
-        (Some(a), Some(b)) => if b.gen > a.gen { (Some(b), true) } else { (Some(a), false) },
-        (Some(a), None) => (Some(a), false),
+    match (load(V5_OBJ_CEREMONY_A), load(V5_OBJ_CEREMONY_B)) {
+        (Some(a), Some(b)) if b.gen > a.gen => (Some(b), true),
+        (Some(a), _) => (Some(a), false),
         (None, Some(b)) => (Some(b), true),
         (None, None) => (None, false),
     }
@@ -281,32 +314,22 @@ impl V5CleanSlateStore {
         };
         probe.manifest = ObjProbe::Valid(manifest);
 
-        let vault_id = if manifest.active_side_is_b(ACTIVE_SIDE_VAULT_BIT) { V5_OBJ_VAULT_B } else { V5_OBJ_VAULT_A };
-        let sdir_id = if manifest.active_side_is_b(ACTIVE_SIDE_SDIR_BIT) { V5_OBJ_SDIR_B } else { V5_OBJ_SDIR_A };
-        let swm_id = if manifest.active_side_is_b(ACTIVE_SIDE_SWM_BIT) { V5_OBJ_SWM_B } else { V5_OBJ_SWM_A };
-        let cold_id = if manifest.active_side_is_b(ACTIVE_SIDE_COLD_BIT) { V5_OBJ_COLD_B } else { V5_OBJ_COLD_A };
-
-        let (mut vault_opt, mut sdir_opt, mut swm_opt, mut cold_opt) = (None, None, None, None);
-        probe.vault = read_probe(storage, vault_id, |b| {
-            let (v, m) = VaultV5::decode(b).ok()?;
-            vault_opt = Some(v);
-            Some(m)
-        });
-        probe.sdir = read_probe(storage, sdir_id, |b| {
-            let (s, m) = SDirV5::decode(b).ok()?;
-            sdir_opt = Some(s);
-            Some(m)
-        });
-        probe.swm = read_probe(storage, swm_id, |b| {
-            let (s, m) = decode_swm_meta(b)?;
-            swm_opt = Some(s);
-            Some(m)
-        });
-        probe.cold = read_probe(storage, cold_id, |b| {
-            let (c, m) = ColdV5::decode(b).ok()?;
-            cold_opt = Some(c);
-            Some(m)
-        });
+        let (vp, vault_opt) = read_active_obj(
+            storage, &manifest, ACTIVE_SIDE_VAULT_BIT, V5_OBJ_VAULT_A, V5_OBJ_VAULT_B,
+            |b| VaultV5::decode(b).ok(),
+        );
+        let (dp, sdir_opt) = read_active_obj(
+            storage, &manifest, ACTIVE_SIDE_SDIR_BIT, V5_OBJ_SDIR_A, V5_OBJ_SDIR_B,
+            |b| SDirV5::decode(b).ok(),
+        );
+        let (sp, swm_opt) = read_active_obj(
+            storage, &manifest, ACTIVE_SIDE_SWM_BIT, V5_OBJ_SWM_A, V5_OBJ_SWM_B, decode_swm_meta,
+        );
+        let (cp, cold_opt) = read_active_obj(
+            storage, &manifest, ACTIVE_SIDE_COLD_BIT, V5_OBJ_COLD_A, V5_OBJ_COLD_B,
+            |b| ColdV5::decode(b).ok(),
+        );
+        (probe.vault, probe.sdir, probe.swm, probe.cold) = (vp, dp, sp, cp);
 
         let c = classify_disk(&probe);
         if !c.is_operational() {
@@ -327,78 +350,35 @@ impl V5CleanSlateStore {
             ));
         }
         let (ceremony, ceremony_side_is_b) = load_latest_ceremony(storage);
-        let (boot_state, storage_fault) = classification_to_wire(c);
-        Self {
-            classification: c,
-            boot_state,
-            storage_fault,
-            init_id: Some(manifest.init_id),
-            anchor: Some(anchor),
-            manifest: Some(manifest),
-            manifest_side_is_b,
-            boot_seal_b_hash: Some(manifest.hashes.boot_seal_b_hash),
-            vault: Some(vault),
-            vault_hash: Some(manifest.hashes.vault_hash),
-            sdir: Some(sdir),
-            sdir_hash: Some(manifest.hashes.sdir_hash),
-            swm: Some(swm),
-            swm_hash: Some(manifest.hashes.swm_hash),
-            cold: Some(cold),
-            cold_hash: Some(manifest.hashes.cold_hash),
-            ceremony,
-            ceremony_side_is_b,
-            revoked_freeze_bundle: None,
-            revoked_device_attest_sk: None,
-            burst: IntraBootBurstGuard::new(),
-            last_batch_est_rpmb_payload_frames: 0,
-        }
+        let mut s = Self::from_fault(c);
+        s.init_id = Some(manifest.init_id);
+        s.anchor = Some(anchor);
+        s.manifest = Some(manifest);
+        s.manifest_side_is_b = manifest_side_is_b;
+        s.boot_seal_b_hash = Some(manifest.hashes.boot_seal_b_hash);
+        s.vault = Some(vault);
+        s.vault_hash = Some(manifest.hashes.vault_hash);
+        s.sdir = Some(sdir);
+        s.sdir_hash = Some(manifest.hashes.sdir_hash);
+        s.swm = Some(swm);
+        s.swm_hash = Some(manifest.hashes.swm_hash);
+        s.cold = Some(cold);
+        s.cold_hash = Some(manifest.hashes.cold_hash);
+        s.ceremony = ceremony;
+        s.ceremony_side_is_b = ceremony_side_is_b;
+        s
     }
 
     fn open_pre_seal<S: SecureStorage>(storage: &S, mut probe: DiskProbe) -> Self {
-        let (mut vault_opt, mut vault_hash) = (None, None);
-        probe.vault = if !is_raw_missing(storage, V5_OBJ_VAULT_B) {
-            ObjProbe::Corrupt
-        } else {
-            read_probe(storage, V5_OBJ_VAULT_A, |b| {
-                let (v, m) = VaultV5::decode(b).ok()?;
-                vault_hash = Some(m.hash);
-                vault_opt = Some(v);
-                Some(m)
-            })
-        };
-        let (mut sdir_opt, mut sdir_hash) = (None, None);
-        probe.sdir = if !is_raw_missing(storage, V5_OBJ_SDIR_B) {
-            ObjProbe::Corrupt
-        } else {
-            read_probe(storage, V5_OBJ_SDIR_A, |b| {
-                let (s, m) = SDirV5::decode(b).ok()?;
-                sdir_hash = Some(m.hash);
-                sdir_opt = Some(s);
-                Some(m)
-            })
-        };
-        let (mut swm_opt, mut swm_hash) = (None, None);
-        probe.swm = if !is_raw_missing(storage, V5_OBJ_SWM_B) {
-            ObjProbe::Corrupt
-        } else {
-            read_probe(storage, V5_OBJ_SWM_A, |b| {
-                let (s, m) = decode_swm_meta(b)?;
-                swm_hash = Some(m.hash);
-                swm_opt = Some(s);
-                Some(m)
-            })
-        };
-        let (mut cold_opt, mut cold_hash) = (None, None);
-        probe.cold = if !is_raw_missing(storage, V5_OBJ_COLD_B) {
-            ObjProbe::Corrupt
-        } else {
-            read_probe(storage, V5_OBJ_COLD_A, |b| {
-                let (c, m) = ColdV5::decode(b).ok()?;
-                cold_hash = Some(m.hash);
-                cold_opt = Some(c);
-                Some(m)
-            })
-        };
+        let (vp, vault_opt, vault_hash) =
+            read_pre_seal_pair(storage, V5_OBJ_VAULT_A, V5_OBJ_VAULT_B, |b| VaultV5::decode(b).ok());
+        let (dp, sdir_opt, sdir_hash) =
+            read_pre_seal_pair(storage, V5_OBJ_SDIR_A, V5_OBJ_SDIR_B, |b| SDirV5::decode(b).ok());
+        let (sp, swm_opt, swm_hash) =
+            read_pre_seal_pair(storage, V5_OBJ_SWM_A, V5_OBJ_SWM_B, decode_swm_meta);
+        let (cp, cold_opt, cold_hash) =
+            read_pre_seal_pair(storage, V5_OBJ_COLD_A, V5_OBJ_COLD_B, |b| ColdV5::decode(b).ok());
+        (probe.vault, probe.sdir, probe.swm, probe.cold) = (vp, dp, sp, cp);
         probe.manifest = if !is_raw_missing(storage, V5_OBJ_MANIFEST_B) {
             ObjProbe::Corrupt
         } else {
@@ -409,31 +389,18 @@ impl V5CleanSlateStore {
         if c.is_hard_stop() {
             return Self::from_fault(c);
         }
-        let (boot_state, storage_fault) = classification_to_wire(c);
-        Self {
-            classification: c,
-            boot_state,
-            storage_fault,
-            init_id: c.init_id(),
-            anchor: None,
-            manifest: match probe.manifest { ObjProbe::Valid(m) => Some(m), _ => None },
-            manifest_side_is_b: false,
-            boot_seal_b_hash: match probe.boot_seal_b { ObjProbe::Valid(b) => b.hash().ok(), _ => None },
-            vault: vault_opt,
-            vault_hash,
-            sdir: sdir_opt,
-            sdir_hash,
-            swm: swm_opt,
-            swm_hash,
-            cold: cold_opt,
-            cold_hash,
-            ceremony: None,
-            ceremony_side_is_b: false,
-            revoked_freeze_bundle: None,
-            revoked_device_attest_sk: None,
-            burst: IntraBootBurstGuard::new(),
-            last_batch_est_rpmb_payload_frames: 0,
-        }
+        let mut s = Self::from_fault(c);
+        s.manifest = match probe.manifest { ObjProbe::Valid(m) => Some(m), _ => None };
+        s.boot_seal_b_hash = match probe.boot_seal_b { ObjProbe::Valid(b) => b.hash().ok(), _ => None };
+        s.vault = vault_opt;
+        s.vault_hash = vault_hash;
+        s.sdir = sdir_opt;
+        s.sdir_hash = sdir_hash;
+        s.swm = swm_opt;
+        s.swm_hash = swm_hash;
+        s.cold = cold_opt;
+        s.cold_hash = cold_hash;
+        s
     }
 
     pub fn require_operational(&self) -> Result<(), TaError> {
@@ -444,5 +411,25 @@ impl V5CleanSlateStore {
             return Err(TaError::NotInitialized);
         }
         Ok(())
+    }
+
+    pub(crate) fn operational_refs(
+        &self,
+    ) -> Result<(&VaultV5, &SDirV5, &SwmTableV5, &ColdV5), TaError> {
+        self.require_operational()?;
+        Ok((
+            self.vault.as_ref().ok_or(TaError::NotInitialized)?,
+            self.sdir.as_ref().ok_or(TaError::NotInitialized)?,
+            self.swm.as_ref().ok_or(TaError::NotInitialized)?,
+            self.cold.as_ref().ok_or(TaError::NotInitialized)?,
+        ))
+    }
+
+    pub(crate) fn dir_swm_cold(&self) -> Result<(&SDirV5, &SwmTableV5, &ColdV5), TaError> {
+        Ok((
+            self.sdir.as_ref().ok_or(TaError::NotInitialized)?,
+            self.swm.as_ref().ok_or(TaError::NotInitialized)?,
+            self.cold.as_ref().ok_or(TaError::NotInitialized)?,
+        ))
     }
 }

@@ -14,6 +14,7 @@ use crate::fork::pq_consensus::{
 };
 use crate::fork::ssz_root::compute_payload_signing_root;
 use crate::ledger::storage::SecureStorage;
+use crate::v5_dir_cold::check_cold_active_unlocked;
 use crate::v5_sign::persisted_high_slot_v5;
 use crate::v5_store::V5CleanSlateStore;
 
@@ -23,7 +24,7 @@ pub fn execute_bls_batch_on_v5<S: SecureStorage>(
     req: &SignBatchRequest,
     now_ms: u64,
 ) -> Result<SignBatchResponse, TaError> {
-    store.require_operational()?;
+    let (vault, sdir, swm, cold) = store.operational_refs()?;
     if req.items.is_empty() || req.items.len() > MAX_BATCH_SIZE {
         return Err(TaError::BatchLimitExceeded);
     }
@@ -34,10 +35,6 @@ pub fn execute_bls_batch_on_v5<S: SecureStorage>(
     {
         return Err(TaError::InvalidScheme);
     }
-    let vault = store.vault.as_ref().ok_or(TaError::NotInitialized)?;
-    let sdir = store.sdir.as_ref().ok_or(TaError::NotInitialized)?;
-    let swm = store.swm.as_ref().ok_or(TaError::NotInitialized)?;
-    let cold = store.cold.as_ref().ok_or(TaError::NotInitialized)?;
     let ctx = vault.signing_context();
     let spe = vault.slots_per_epoch;
     let lease_min_slot = vault.epoch_lease.min_epoch.saturating_mul(spe);
@@ -64,15 +61,7 @@ pub fn execute_bls_batch_on_v5<S: SecureStorage>(
                 return Err(TaError::UnknownValidator);
             }
             let cold_slot = cold.slot(slot_id).ok_or(TaError::UnknownValidator)?;
-            if cold_slot.tombstoned {
-                return Err(TaError::ValidatorDisabled);
-            }
-            if cold_slot.is_dpa_locked() {
-                return Err(TaError::ValidatorLockedDpa);
-            }
-            if cold_slot.is_handover_locked() {
-                return Err(TaError::ValidatorHandoverLocked);
-            }
+            check_cold_active_unlocked(cold_slot)?;
             check_payload_policy(
                 &vault.genesis_validators_root,
                 &vault.genesis_fork_version,

@@ -4,6 +4,7 @@ use alloc::vec::Vec;
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 use tz_signer_wire::pq_v25::{Erc8517Role, LeanXmssV25PublicKey, V5Mode, V5_MAX_VALIDATORS_WIRE};
+use tz_signer_wire::pq_v25_ext::ValidatorTargetV25;
 use tz_signer_wire::pq_v25_handover::SlotHandoverStateV25;
 use tz_signer_wire::{Bytes48, Root, TaError};
 use tz_v5::boot_classify::ObjectMeta;
@@ -101,6 +102,15 @@ impl SDirV5 {
         self.entries
             .iter()
             .find(|e| e.xmss_pk.is_some_and(|k| bool::from(k.ct_eq(&arr))))
+    }
+
+    pub(crate) fn resolve_target(&self, target: &ValidatorTargetV25) -> Result<u8, TaError> {
+        match target {
+            ValidatorTargetV25::Slot(id) => Ok(*id),
+            ValidatorTargetV25::Pubkey(pk) => {
+                Ok(self.entry_by_xmss(pk).ok_or(TaError::UnknownValidator)?.slot_id)
+            }
+        }
     }
 
     pub fn has_erc8517_collision(&self, chain_id: u64, role: Erc8517Role, account: u32) -> bool {
@@ -252,17 +262,10 @@ impl V5ColdSlot {
     }
 
     pub fn new_handover_locked(slot_id: u8, expected_source_device_pk: Option<[u8; 32]>) -> Self {
-        Self {
-            slot_id,
-            closed_intervals: Vec::new(),
-            dpa_strikes: 0,
-            tombstoned: false,
-            pending_pop: None,
-            last_handover_transfer_id: None,
-            handover_state: SlotHandoverState::HandoverLocked,
-            expected_source_device_pk,
-            handover_audit: None,
-        }
+        let mut s = Self::new(slot_id);
+        s.handover_state = SlotHandoverState::HandoverLocked;
+        s.expected_source_device_pk = expected_source_device_pk;
+        s
     }
 
     pub fn is_handover_locked(&self) -> bool {
@@ -284,6 +287,33 @@ impl V5ColdSlot {
     pub fn is_dpa_locked(&self) -> bool {
         self.dpa_strikes >= crate::v25_state::V25_DPA_MAX_STRIKES
     }
+}
+
+/// Validates cold-slot active & unlocked status:
+/// `ValidatorDisabled` -> `ValidatorLockedDpa` -> `ValidatorHandoverLocked`.
+pub(crate) fn check_cold_active_unlocked(cold_slot: &V5ColdSlot) -> Result<(), TaError> {
+    if cold_slot.tombstoned { return Err(TaError::ValidatorDisabled); }
+    if cold_slot.is_dpa_locked() { return Err(TaError::ValidatorLockedDpa); }
+    if cold_slot.is_handover_locked() { return Err(TaError::ValidatorHandoverLocked); }
+    Ok(())
+}
+
+/// Validates a PQ slot's directory + cold state in canonical error precedence order.
+pub(crate) fn check_pq_slot_ready<C: core::ops::Deref<Target = V5ColdSlot>>(
+    entry: &V5SdirEntry,
+    cold_slot: Option<C>,
+    expect_registered: bool,
+) -> Result<C, TaError> {
+    if entry.tombstoned { return Err(TaError::ValidatorDisabled); }
+    let cold_slot = cold_slot.ok_or(TaError::UnknownValidator)?;
+    check_cold_active_unlocked(&cold_slot)?;
+    match (expect_registered, entry.registered) {
+        (true, false) => return Err(TaError::UnknownValidator),
+        (false, true) => return Err(TaError::PolicyViolation),
+        _ => {}
+    }
+    if !entry.xmss_finalized { return Err(TaError::ValidatorPendingRoot); }
+    Ok(cold_slot)
 }
 
 /// Authenticated `tz_signer_cold_v5_{a,b}` (`<= 16 KiB` for 48 slots).

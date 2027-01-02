@@ -5,9 +5,7 @@ use alloc::vec::Vec;
 use subtle::ConstantTimeEq;
 use tz_signer_wire::admin_auth_v25::AdminResponseV25;
 use tz_signer_wire::commands::IMPORT_KEY_V5_DOMAIN;
-use tz_signer_wire::pq_v25::{
-    Erc8517Role, LeanXmssV25PublicKey, ValidatorPubkeyInfoV25, V5_MAX_VALIDATORS_WIRE,
-};
+use tz_signer_wire::pq_v25::Erc8517Role;
 use tz_signer_wire::pq_v25_handover::{
     EmergencySkipAheadRecoverV25, ImportValidatorV25, V5KeyImportSecret,
 };
@@ -18,17 +16,17 @@ use zeroize::Zeroizing;
 
 use crate::crypto::admin_auth::{validate_ed25519_pk, X25519SecretKey};
 use crate::crypto::bls::BlsSecretKey;
-use crate::crypto::lean_vrf::vrf_pruned_root_and_l10_cache;
 use crate::ledger::storage::SecureStorage;
 use crate::v25_state::V25ProductionCeremony;
-use crate::v5_cache::{write_pcache, write_vrfcache};
+use crate::v5_cache::write_pcache;
 use crate::v5_commit::advance_cursors_past_closed;
 use crate::v5_pop::slot_coverage_end;
-use crate::v5_store::V5CleanSlateStore;
-use crate::v5_types::{
-    initial_state_for_mode, mode_to_tz_v5, HandoverAuditRecord, SlotHandoverState, V5ColdSlot,
-    V5SdirEntry, V5VaultSlot, VaultV5,
+use crate::v5_slots::{
+    begin_streaming_ceremony, check_new_slot_available, insert_slot_and_commit,
+    provision_pruned_xmss_vrf, NewSlotSpecV5,
 };
+use crate::v5_store::V5CleanSlateStore;
+use crate::v5_types::{HandoverAuditRecord, SlotHandoverState, V5ColdSlot, VaultV5};
 use crate::vault::validate_epoch_lease;
 
 /// Decrypts an `ImportValidatorV25` envelope (`HKDF(X25519 || import_pq_psk_or_init_id)` +
@@ -37,25 +35,12 @@ use crate::vault::validate_epoch_lease;
 pub fn execute_import_validator_v5<S: SecureStorage>(
     store: &mut V5CleanSlateStore,
     storage: &mut S,
-    mut staged_vault: VaultV5,
+    staged_vault: VaultV5,
     req: &ImportValidatorV25,
 ) -> Result<AdminResponseV25, TaError> {
     req.validate_shape()?;
-    let sdir = store.sdir.as_ref().ok_or(TaError::NotInitialized)?;
-    let swm = store.swm.as_ref().ok_or(TaError::NotInitialized)?;
-    let cold = store.cold.as_ref().ok_or(TaError::NotInitialized)?;
-
-    if sdir.entry(req.slot_id).is_some() || staged_vault.slot(req.slot_id).is_some() {
-        return Err(TaError::AlreadyInitialized);
-    }
-    if sdir.entries.len() >= V5_MAX_VALIDATORS_WIRE {
-        return Err(TaError::CapacityExceeded);
-    }
-    if let Some(acct) = req.erc8517_account {
-        if sdir.has_erc8517_collision(staged_vault.chain_id, req.role, acct) {
-            return Err(TaError::PolicyViolation);
-        }
-    }
+    let (sdir, _, _) = store.dir_swm_cold()?;
+    check_new_slot_available(sdir, &staged_vault, req.slot_id, req.role, req.erc8517_account)?;
     if let Some(expected_pk) = req.expected_source_device_pk {
         validate_ed25519_pk(&expected_pk).map_err(|_| TaError::PolicyViolation)?;
         if bool::from(expected_pk.ct_eq(&staged_vault.device_attest_pk())) {
@@ -106,9 +91,6 @@ pub fn execute_import_validator_v5<S: SecureStorage>(
     };
 
     if req.is_streaming_ceremony() {
-        if store.ceremony.as_ref().is_some_and(|c| !c.promoted) {
-            return Err(TaError::AlreadyInitialized);
-        }
         let ceremony = V25ProductionCeremony::new_imported(
             req.slot_id,
             req.mode,
@@ -119,88 +101,33 @@ pub fn execute_import_validator_v5<S: SecureStorage>(
             req.expected_source_device_pk,
             bls_sk,
         );
-        store.save_ceremony(storage, ceremony)?;
-        store.commit_snapshot(storage, Some(staged_vault), None, None, None)?;
-        return Ok(AdminResponseV25::CeremonyInitialized { slot_id: req.slot_id });
+        return begin_streaming_ceremony(store, storage, staged_vault, ceremony);
     }
 
-    let (pk, cache) = lean_xmss_v25::generate_from_seed_log_lifetime(&secret.xmss_seed, req.log_lifetime)
-        .ok_or(TaError::CapacityExceeded)?;
-    let cache = Zeroizing::new(cache);
-    let pk_bytes = pk.to_bytes();
-    if sdir.has_xmss_pk(&pk_bytes) {
-        return Err(TaError::PolicyViolation);
-    }
-    let vrf_root = if let Some(vs) = vrf_seed {
-        let (root, vcache) =
-            vrf_pruned_root_and_l10_cache(&vs, req.log_lifetime).ok_or(TaError::CapacityExceeded)?;
-        if root == [0u8; 40] {
-            return Err(TaError::CryptoError);
-        }
-        write_vrfcache(storage, req.slot_id, &vcache)?;
-        Some(root)
-    } else {
-        None
-    };
+    let (pk_bytes, vrf_root, cache) = provision_pruned_xmss_vrf(
+        storage,
+        sdir,
+        req.slot_id,
+        req.role,
+        req.log_lifetime,
+        &secret.xmss_seed,
+        vrf_seed.as_ref(),
+    )?;
     write_pcache(storage, req.slot_id, cache.as_slice())?;
 
-    let mut next_sdir = sdir.clone();
-    next_sdir.directory_gen = next_sdir
-        .directory_gen
-        .checked_add(1)
-        .ok_or(TaError::StorageError)?;
-    next_sdir.entries.push(V5SdirEntry {
-        slot_id: req.slot_id,
-        role: req.role,
-        mode: req.mode,
-        bls_pk,
-        xmss_pk: Some(pk_bytes),
-        vrf_root,
-        xmss_finalized: true,
-        registered: true,
-        tombstoned: false,
-        erc8517_chain_id: req.erc8517_account.map(|_| staged_vault.chain_id),
-        erc8517_account: req.erc8517_account,
-        log_lifetime: req.log_lifetime,
-    });
-    staged_vault.slots.push(V5VaultSlot {
-        slot_id: req.slot_id,
-        bls_sk,
-        bls_pk,
-        xmss_seed: Some(secret.xmss_seed),
-        xmss_pk: Some(pk_bytes),
-        vrf_seed,
-        vrf_root,
-        log_lifetime: req.log_lifetime,
-        role: req.role,
-        erc8517_account: req.erc8517_account,
-    });
-
-    let mut next_swm = swm.clone();
-    let tz_mode = mode_to_tz_v5(req.mode);
-    next_swm
-        .set_slot(req.slot_id, tz_mode, initial_state_for_mode(tz_mode))
-        .ok_or(TaError::StorageError)?;
-    let mut next_cold = cold.clone();
-    next_cold.slots.push(V5ColdSlot::new_handover_locked(
-        req.slot_id,
-        req.expected_source_device_pk,
-    ));
-
-    store.commit_snapshot(
+    let info = insert_slot_and_commit(
+        store,
         storage,
-        Some(staged_vault),
-        Some(next_sdir),
-        Some(next_swm),
-        Some(next_cold),
+        staged_vault,
+        NewSlotSpecV5 {
+            slot_id: req.slot_id, role: req.role, mode: req.mode, log_lifetime: req.log_lifetime,
+            erc8517_account: req.erc8517_account, bls_sk: bls_sk.map(Zeroizing::new), bls_pk,
+            xmss_seed: Zeroizing::new(secret.xmss_seed), xmss_pk: pk_bytes,
+            vrf_seed: vrf_seed.map(Zeroizing::new), vrf_root, registered: true,
+            cold_slot: V5ColdSlot::new_handover_locked(req.slot_id, req.expected_source_device_pk),
+        },
     )?;
-    Ok(AdminResponseV25::ValidatorGenerated(ValidatorPubkeyInfoV25 {
-        slot_id: ValidatorSlotId(u16::from(req.slot_id)),
-        bls_pk,
-        xmss_pk: Some(LeanXmssV25PublicKey::from_bytes(pk_bytes)),
-        vrf_root,
-        xmss_root_finalized: true,
-    }))
+    Ok(AdminResponseV25::ValidatorGenerated(info))
 }
 
 /// Validates minimum closed-prefix / region coverage for `EmergencySkipAheadRecoverV25`.
@@ -287,9 +214,7 @@ pub fn execute_emergency_skip_ahead_v5<S: SecureStorage>(
     req: &EmergencySkipAheadRecoverV25,
 ) -> Result<AdminResponseV25, TaError> {
     req.validate_shape()?;
-    let sdir = store.sdir.as_ref().ok_or(TaError::NotInitialized)?;
-    let swm = store.swm.as_ref().ok_or(TaError::NotInitialized)?;
-    let cold = store.cold.as_ref().ok_or(TaError::NotInitialized)?;
+    let (sdir, swm, cold) = store.dir_swm_cold()?;
 
     let entry = sdir.entry(req.slot_id).ok_or(TaError::UnknownValidator)?;
     let vslot = staged_vault.slot(req.slot_id).ok_or(TaError::UnknownValidator)?;

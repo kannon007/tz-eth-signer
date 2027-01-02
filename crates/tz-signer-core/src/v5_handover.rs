@@ -6,12 +6,12 @@ use subtle::ConstantTimeEq;
 use tz_signer_wire::pq_v25::{Erc8517Role, LeanXmssV25PublicKey};
 use tz_signer_wire::pq_v25_ext::{
     Eip8559ExportRequestV25, Eip8559ExportResponseV25, Eip8559ImportRequestV25,
-    Eip8559ImportResponseV25, Eip8559IntervalV25,
+    Eip8559ImportResponseV25,
 };
 use tz_signer_wire::TaError;
 use tz_v5::boot_seal::{compute_revocation_anchor, AnchorV5, ANCHOR_FLAG_REVOKED};
 use tz_v5::handover::{
-    compute_handover_attestation_digest, compute_target_bound_transfer_id, revocation_receipt,
+    compute_handover_attestation_digest, compute_target_bound_transfer_id,
     verify_canonical_used_leaf_ranges, Closed, HandoverAttestationInput, HandoverBundle,
     ATTEST_SCHEMA_VERSION_V1, EIP8559_VERSION, OPTEE_RPMB_V5_PROFILE,
 };
@@ -20,8 +20,9 @@ use crate::crypto::admin_auth::{validate_ed25519_pk, verify_ed25519_strict};
 use crate::ledger::storage::SecureStorage;
 use crate::v5_commit::advance_cursors_past_closed;
 use crate::v5_handover_freeze::{
-    commit_and_sign_freeze_record, compute_slot_h_handover, validate_target_device_pk_strict,
-    FreezeBundleRecordV5, FreezeBundleSlotRecordV5,
+    closed_to_wire_intervals, commit_and_sign_freeze_record, compute_slot_h_handover,
+    prepare_revocation_receipt, validate_target_device_pk_strict, FreezeBundleRecordV5,
+    FreezeBundleSlotRecordV5,
 };
 use crate::v5_store::V5CleanSlateStore;
 use crate::v5_types::{sha256_bytes, HandoverAuditRecord, SlotHandoverState, VaultV5, V5_DATA_VERSION};
@@ -35,12 +36,7 @@ pub fn execute_eip8559_export_v5<S: SecureStorage>(
     staged_vault: Option<VaultV5>,
     req: &Eip8559ExportRequestV25,
 ) -> Result<Eip8559ExportResponseV25, TaError> {
-    store.require_operational()?;
-
-    let vault = store.vault.as_ref().ok_or(TaError::NotInitialized)?;
-    let sdir = store.sdir.as_ref().ok_or(TaError::NotInitialized)?;
-    let swm = store.swm.as_ref().ok_or(TaError::NotInitialized)?;
-    let cold = store.cold.as_ref().ok_or(TaError::NotInitialized)?;
+    let (vault, sdir, swm, cold) = store.operational_refs()?;
     let source_device_pk = vault.device_attest_pk();
 
     let entry = sdir.entry(req.slot_id).ok_or(TaError::UnknownValidator)?;
@@ -75,89 +71,14 @@ pub fn execute_eip8559_export_v5<S: SecureStorage>(
     let base_closed = cold_slot.to_closed()?;
     let expanded =
         Closed::expand_from_state(state, mode, &base_closed).ok_or(TaError::CapacityExceeded)?;
-    let (inclusive, count) = expanded.export_inclusive();
-    let closed_intervals: Vec<Eip8559IntervalV25> = inclusive[..count]
-        .iter()
-        .map(|&(first, last)| Eip8559IntervalV25 { first, last })
-        .collect();
+    let closed_intervals = closed_to_wire_intervals(&expanded);
     let (highest_source_epoch, highest_target_epoch) = state.vote.unzip();
     let gvr = vault.genesis_validators_root;
     let source_init_id = vault.init_id;
     let wire_mode = entry.mode;
     let role = entry.role;
 
-    if let Some((target_device_pk, target_nonce, transfer_id)) = target_binding {
-        if let Some(sv) = staged_vault {
-            store.commit_snapshot(storage, Some(sv), None, None, None)?;
-        }
-        let cur_anchor = store.anchor.ok_or(TaError::StorageError)?;
-        if cur_anchor.gen < 1 || cur_anchor.manifest_hash == [0u8; 32] {
-            return Err(TaError::StorageError);
-        }
-        let source_anchor_gen = cur_anchor.gen;
-        let source_manifest_hash = cur_anchor.manifest_hash;
-        let tombstone = revocation_receipt(source_init_id, &cur_anchor, transfer_id)
-            .map_err(|_| TaError::StorageError)?;
-        let raw_receipt = tombstone.encode().map_err(|_| TaError::StorageError)?;
-
-        let handover_digest = compute_slot_h_handover(
-            gvr, pk_arr, &expanded, state.block, state.vote, source_device_pk, transfer_id, raw_receipt,
-        )?;
-        let record = FreezeBundleRecordV5 {
-            version: V5_DATA_VERSION,
-            attest_schema_version: ATTEST_SCHEMA_VERSION_V1,
-            genesis_validators_root: gvr,
-            source_init_id,
-            source_device_pk,
-            source_anchor_gen,
-            source_manifest_hash,
-            target_device_pk,
-            target_nonce,
-            transfer_id,
-            revocation_receipt: raw_receipt,
-            slots: alloc::vec![FreezeBundleSlotRecordV5 {
-                slot_id: req.slot_id,
-                role,
-                xmss_pk: LeanXmssV25PublicKey::from_bytes(pk_arr),
-                mode: wire_mode,
-                closed_intervals: closed_intervals.clone(),
-                highest_block_slot: state.block,
-                highest_source_epoch,
-                highest_target_epoch,
-                handover_digest,
-            }],
-        };
-        let signed = commit_and_sign_freeze_record(store, storage, record, tombstone, &raw_receipt)?;
-        let sig = signed.slots[0].handover_attestation_sig;
-
-        return Ok(Eip8559ExportResponseV25 {
-            format_version: EIP8559_VERSION,
-            slot_id: req.slot_id,
-            genesis_validators_root: gvr,
-            xmss_pk: LeanXmssV25PublicKey::from_bytes(pk_arr),
-            mode: wire_mode,
-            closed_intervals,
-            highest_block_slot: state.block,
-            highest_source_epoch,
-            highest_target_epoch,
-            frozen: true,
-            revocation_receipt: Some(raw_receipt),
-            source_init_id,
-            source_device_pk,
-            source_anchor_gen: Some(source_anchor_gen),
-            source_manifest_hash: Some(source_manifest_hash),
-            transfer_id: Some(transfer_id),
-            handover_digest: Some(handover_digest),
-            handover_attestation_sig: Some(sig),
-            target_device_pk: Some(target_device_pk),
-            target_nonce: Some(target_nonce),
-        });
-    }
-
-    if let Some(sv) = staged_vault {
-        store.commit_snapshot(storage, Some(sv), None, None, None)?;
-    }
-    Ok(Eip8559ExportResponseV25 {
+    let mut resp = Eip8559ExportResponseV25 {
         format_version: EIP8559_VERSION,
         slot_id: req.slot_id,
         genesis_validators_root: gvr,
@@ -178,7 +99,52 @@ pub fn execute_eip8559_export_v5<S: SecureStorage>(
         handover_attestation_sig: None,
         target_device_pk: None,
         target_nonce: None,
-    })
+    };
+
+    if let Some((target_device_pk, target_nonce, transfer_id)) = target_binding {
+        let (cur_anchor, tombstone, raw_receipt) =
+            prepare_revocation_receipt(store, storage, staged_vault, source_init_id, transfer_id)?;
+        let handover_digest = compute_slot_h_handover(
+            gvr, pk_arr, &expanded, state.block, state.vote, source_device_pk, transfer_id, raw_receipt,
+        )?;
+        let record = FreezeBundleRecordV5 {
+            version: V5_DATA_VERSION,
+            attest_schema_version: ATTEST_SCHEMA_VERSION_V1,
+            genesis_validators_root: gvr,
+            source_init_id,
+            source_device_pk,
+            source_anchor_gen: cur_anchor.gen,
+            source_manifest_hash: cur_anchor.manifest_hash,
+            target_device_pk,
+            target_nonce,
+            transfer_id,
+            revocation_receipt: raw_receipt,
+            slots: alloc::vec![FreezeBundleSlotRecordV5 {
+                slot_id: req.slot_id,
+                role,
+                xmss_pk: resp.xmss_pk.clone(),
+                mode: wire_mode,
+                closed_intervals: resp.closed_intervals.clone(),
+                highest_block_slot: state.block,
+                highest_source_epoch,
+                highest_target_epoch,
+                handover_digest,
+            }],
+        };
+        let signed = commit_and_sign_freeze_record(store, storage, record, tombstone, &raw_receipt)?;
+        resp.frozen = true;
+        resp.revocation_receipt = Some(raw_receipt);
+        resp.source_anchor_gen = Some(cur_anchor.gen);
+        resp.source_manifest_hash = Some(cur_anchor.manifest_hash);
+        resp.transfer_id = Some(transfer_id);
+        resp.handover_digest = Some(handover_digest);
+        resp.handover_attestation_sig = Some(signed.slots[0].handover_attestation_sig);
+        resp.target_device_pk = Some(target_device_pk);
+        resp.target_nonce = Some(target_nonce);
+    } else if let Some(sv) = staged_vault {
+        store.commit_snapshot(storage, Some(sv), None, None, None)?;
+    }
+    Ok(resp)
 }
 
 fn verify_frozen_tombstone_proof(
@@ -302,14 +268,10 @@ pub fn execute_eip8559_import_v5<S: SecureStorage>(
     staged_vault: Option<VaultV5>,
     req: &Eip8559ImportRequestV25,
 ) -> Result<Eip8559ImportResponseV25, TaError> {
-    store.require_operational()?;
+    let (vault, sdir, swm, cold) = store.operational_refs()?;
     if req.format_version != EIP8559_VERSION || req.transfer_id == [0u8; 32] {
         return Err(TaError::PolicyViolation);
     }
-    let vault = store.vault.as_ref().ok_or(TaError::NotInitialized)?;
-    let sdir = store.sdir.as_ref().ok_or(TaError::NotInitialized)?;
-    let swm = store.swm.as_ref().ok_or(TaError::NotInitialized)?;
-    let cold = store.cold.as_ref().ok_or(TaError::NotInitialized)?;
 
     if !bool::from(req.genesis_validators_root.ct_eq(&vault.genesis_validators_root)) {
         return Err(TaError::PolicyViolation);

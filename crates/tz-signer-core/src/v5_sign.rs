@@ -6,7 +6,7 @@ use tz_signer_wire::pq_v25::{
     LeanXmssV25Message, LeanXmssV25PublicKey, SignBatchItemResultV25, SignBatchRequestV25,
     SignBatchResponseV25, V25ConsensusDuty, V25_UPPER_PATH_LEN,
 };
-use tz_signer_wire::pq_v25_ext::{SignV25Request, SignV25Response, ValidatorTargetV25};
+use tz_signer_wire::pq_v25_ext::{SignV25Request, SignV25Response};
 use tz_signer_wire::{TaError, ValidatorSlotId, MAX_BATCH_SIZE};
 use tz_v5::handover::Closed;
 use tz_v5::policy::{Duty, Mode, State};
@@ -20,6 +20,7 @@ use crate::ledger::storage::SecureStorage;
 use crate::v25_duty::{check_role_duty_permission, duty_to_tz_v5, map_v25_duty};
 use crate::v5_cache::load_pcache;
 use crate::v5_commit::advance_cursors_past_closed;
+use crate::v5_dir_cold::check_pq_slot_ready;
 use crate::v5_pop::slot_coverage_end;
 use crate::v5_store::V5CleanSlateStore;
 use crate::v5_types::{ColdV5, SDirV5, VaultV5};
@@ -113,6 +114,33 @@ fn plan_pq_leaf(
     Ok((next_state, planned))
 }
 
+/// Verifies and assembles a `b = 32` full 32-node XMSS auth path from `upper_path`, returning
+/// `Err((TaError::InvalidWitness, true))` ONLY on cryptographic upper-path mismatch (DPA strike).
+pub(crate) fn resolve_auth_path_v5(
+    log_lifetime: u8,
+    xmss_seed: &[u8; 32],
+    pk: &LeanXmssV25PublicKey,
+    leaf_index: u32,
+    upper_path: Option<&[[u8; 20]]>,
+) -> Result<Option<[[u8; 20]; 32]>, (TaError, bool)> {
+    if log_lifetime != 32 {
+        return if upper_path.is_some() {
+            Err((TaError::InvalidWitness, false))
+        } else {
+            Ok(None)
+        };
+    }
+    let nodes = upper_path.ok_or((TaError::InvalidWitness, false))?;
+    let arr: [[u8; 20]; V25_UPPER_PATH_LEN] =
+        nodes.try_into().map_err(|_| (TaError::InvalidWitness, false))?;
+    let lower = xmss_v25::verify_production_upper_path_lower(xmss_seed, pk, leaf_index, &arr)
+        .ok_or((TaError::InvalidWitness, true))?;
+    let mut full = [[0u8; 20]; 32];
+    full[..10].copy_from_slice(&lower);
+    full[10..].copy_from_slice(&arr);
+    Ok(Some(full))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn stage_pq_v5_item(
     vault: &VaultV5,
@@ -127,14 +155,9 @@ fn stage_pq_v5_item(
     upper_path: Option<&[[u8; 20]]>,
     now_ms: u64,
 ) -> Result<PlannedPqV5, (TaError, bool)> {
-    let Some(entry) = sdir.entry(slot_id) else { return Err((TaError::UnknownValidator, false)); };
-    if entry.tombstoned { return Err((TaError::ValidatorDisabled, false)); }
-    let Some(cold_slot) = staged_cold.slot_mut(slot_id) else { return Err((TaError::UnknownValidator, false)); };
-    if cold_slot.tombstoned { return Err((TaError::ValidatorDisabled, false)); }
-    if cold_slot.is_dpa_locked() { return Err((TaError::ValidatorLockedDpa, false)); }
-    if cold_slot.is_handover_locked() { return Err((TaError::ValidatorHandoverLocked, false)); }
-    if !entry.registered { return Err((TaError::UnknownValidator, false)); }
-    if !entry.xmss_finalized { return Err((TaError::ValidatorPendingRoot, false)); }
+    let entry = sdir.entry(slot_id).ok_or((TaError::UnknownValidator, false))?;
+    let cold_slot =
+        check_pq_slot_ready(entry, staged_cold.slot_mut(slot_id), true).map_err(|e| (e, false))?;
     check_role_duty_permission(entry.role, duty).map_err(|e| (e, false))?;
     let vslot = vault.slot(slot_id).ok_or((TaError::UnknownValidator, false))?;
     let xmss_seed = vslot.xmss_seed.ok_or((TaError::InvalidScheme, false))?;
@@ -182,33 +205,49 @@ fn stage_pq_v5_item(
         )
         .map_err(|e| (e, false))?;
 
-    let auth_path = if vslot.log_lifetime == 32 {
-        let Some(nodes) = upper_path else {
-            return Err((TaError::InvalidWitness, false));
-        };
-        let Ok(arr): Result<[[u8; 20]; V25_UPPER_PATH_LEN], _> = nodes.try_into() else {
-            return Err((TaError::InvalidWitness, false));
-        };
-        let Some(lower) =
-            xmss_v25::verify_production_upper_path_lower(&xmss_seed, &pk, leaf_index, &arr)
-        else {
+    let auth_path = match resolve_auth_path_v5(
+        vslot.log_lifetime,
+        &xmss_seed,
+        &pk,
+        leaf_index,
+        upper_path,
+    ) {
+        Ok(p) => p,
+        Err((e, true)) => {
             cold_slot.dpa_strikes = cold_slot.dpa_strikes.saturating_add(1);
-            return Err((TaError::InvalidWitness, true));
-        };
-        let mut full = [[0u8; 20]; 32];
-        full[..10].copy_from_slice(&lower);
-        full[10..].copy_from_slice(&arr);
-        Some(full)
-    } else {
-        if upper_path.is_some() {
-            return Err((TaError::InvalidWitness, false));
+            return Err((e, true));
         }
-        None
+        Err((e, false)) => return Err((e, false)),
     };
 
     staged_swm.set_slot(slot_id, mode, next_state).ok_or((TaError::StorageError, false))?;
     staged_burst.commit(vsid, mapped.slot, persisted_hi, lease_min_slot, spe, mapped.is_sequential, now_ms);
     Ok(PlannedPqV5::Sign { slot_id, pk, leaf_index, message: mapped.message, auth_path })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn sign_and_verify_xmss_v5<S: SecureStorage>(
+    storage: &S,
+    slot_id: u8,
+    seed: &[u8; 32],
+    pk: &LeanXmssV25PublicKey,
+    leaf_index: u32,
+    message: &[u8; 40],
+    auth_path: Option<&[[u8; 20]; 32]>,
+    sign_err: TaError,
+) -> Result<tz_signer_wire::pq_v25::LeanXmssV25Signature, TaError> {
+    let sig = if let Some(auth) = auth_path {
+        xmss_v25::sign_from_seed_with_auth_path(seed, pk, auth, message, leaf_index)
+    } else {
+        let pcache = load_pcache(storage, slot_id)?;
+        xmss_v25::sign_from_seed_cache(seed, pk, pcache.as_slice(), message, leaf_index)
+    }
+    .map_err(|_| sign_err)?;
+    if sig.try_leaf_index_be().ok() != Some(leaf_index) || xmss_v25::verify(pk, message, &sig).is_err()
+    {
+        return Err(TaError::InvalidSignature);
+    }
+    Ok(sig)
 }
 
 fn emit_pq_signature<S: SecureStorage>(
@@ -222,18 +261,7 @@ fn emit_pq_signature<S: SecureStorage>(
 ) -> Result<tz_signer_wire::pq_v25::LeanXmssV25Signature, TaError> {
     let vslot = vault.slot(slot_id).ok_or(TaError::UnknownValidator)?;
     let seed = vslot.xmss_seed.ok_or(TaError::InvalidScheme)?;
-    let sig = if let Some(auth) = auth_path {
-        xmss_v25::sign_from_seed_with_auth_path(&seed, pk, auth, message, leaf_index)
-    } else {
-        let pcache = load_pcache(storage, slot_id)?;
-        xmss_v25::sign_from_seed_cache(&seed, pk, pcache.as_slice(), message, leaf_index)
-    }
-    .map_err(|_| TaError::InvalidSignature)?;
-    if sig.try_leaf_index_be().ok() != Some(leaf_index) || xmss_v25::verify(pk, message, &sig).is_err()
-    {
-        return Err(TaError::InvalidSignature);
-    }
-    Ok(sig)
+    sign_and_verify_xmss_v5(storage, slot_id, &seed, pk, leaf_index, message, auth_path, TaError::InvalidSignature)
 }
 
 pub fn execute_sign_v25<S: SecureStorage>(
@@ -242,18 +270,8 @@ pub fn execute_sign_v25<S: SecureStorage>(
     req: &SignV25Request,
     now_ms: u64,
 ) -> Result<SignV25Response, TaError> {
-    store.require_operational()?;
-    let vault = store.vault.as_ref().ok_or(TaError::NotInitialized)?;
-    let sdir = store.sdir.as_ref().ok_or(TaError::NotInitialized)?;
-    let swm = store.swm.as_ref().ok_or(TaError::NotInitialized)?;
-    let cold = store.cold.as_ref().ok_or(TaError::NotInitialized)?;
-
-    let slot_id = match &req.target {
-        ValidatorTargetV25::Slot(id) => *id,
-        ValidatorTargetV25::Pubkey(pk) => {
-            sdir.entry_by_xmss(pk).ok_or(TaError::UnknownValidator)?.slot_id
-        }
-    };
+    let (vault, sdir, swm, cold) = store.operational_refs()?;
+    let slot_id = sdir.resolve_target(&req.target)?;
 
     let mut staged_swm = swm.clone();
     let mut staged_cold = cold.clone();
@@ -313,14 +331,10 @@ pub fn execute_sign_batch_v25<S: SecureStorage>(
     req: &SignBatchRequestV25,
     now_ms: u64,
 ) -> Result<SignBatchResponseV25, TaError> {
-    store.require_operational()?;
+    let (vault, sdir, swm, cold) = store.operational_refs()?;
     if req.items.is_empty() || req.items.len() > MAX_BATCH_SIZE {
         return Err(TaError::BatchLimitExceeded);
     }
-    let vault = store.vault.as_ref().ok_or(TaError::NotInitialized)?;
-    let sdir = store.sdir.as_ref().ok_or(TaError::NotInitialized)?;
-    let swm = store.swm.as_ref().ok_or(TaError::NotInitialized)?;
-    let cold = store.cold.as_ref().ok_or(TaError::NotInitialized)?;
 
     let mut staged_swm = swm.clone();
     let mut staged_cold = cold.clone();

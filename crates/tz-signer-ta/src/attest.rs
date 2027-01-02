@@ -8,14 +8,19 @@ use tz_signer_wire::{
     SignBatchRequest, TaResult, CMD_ADMIN, CMD_INIT, CMD_SIGN_BATCH, MAX_WIRE_MESSAGE_SIZE,
 };
 
-fn hex32(bytes: &[u8; 32]) -> [u8; 64] {
+pub(crate) fn hex_encode<const N: usize, const M: usize>(bytes: &[u8; N]) -> [u8; M] {
     const LUT: &[u8; 16] = b"0123456789abcdef";
-    let mut out = [0u8; 64];
+    const { assert!(M == N * 2) };
+    let mut out = [0u8; M];
     for (i, &b) in bytes.iter().enumerate() {
         out[i * 2] = LUT[(b >> 4) as usize];
         out[i * 2 + 1] = LUT[(b & 0x0f) as usize];
     }
     out
+}
+
+pub(crate) fn hex_str(buf: &[u8]) -> &str {
+    core::str::from_utf8(buf).unwrap_or("")
 }
 
 /// Peeks a postcard unsigned varint (`<= 64`) from a byte slice without full deserialization.
@@ -100,33 +105,20 @@ pub fn log_public_attestation(cmd_id: u32, input_framed: &[u8], output_framed: &
     match cmd_id {
         CMD_INIT => {
             if let Ok(TaResult::Ok(resp)) = decode_frame::<TaResult<InitResponse>>(output_framed) {
-                let pk_buf = hex32(&resp.import_x25519_pk);
-                let hash_buf = hex32(&resp.admin_set_hash);
-                if let (Ok(pk_hex), Ok(hash_hex)) = (
-                    core::str::from_utf8(&pk_buf),
-                    core::str::from_utf8(&hash_buf),
-                ) {
-                    if let Ok(req) = decode_frame::<InitRequest>(input_framed) {
-                        let gvr_buf = hex32(&req.genesis_validators_root);
-                        if let Ok(gvr_hex) = core::str::from_utf8(&gvr_buf) {
-                            trace_println!(
-                                "[tz-signer-ta] CMD_INIT OK gvr=0x{} chain_id={} class={:?} import_pubkey=0x{} admin_threshold={}/{} admin_set_hash=0x{} pq_psk={}",
-                                gvr_hex,
-                                req.chain_id,
-                                req.network_class,
-                                pk_hex,
-                                req.admin_policy.threshold,
-                                req.admin_policy.signers.len(),
-                                hash_hex,
-                                resp.has_pq_psk
-                            );
-                            return;
-                        }
-                    }
+                let pk = hex_encode::<32, 64>(&resp.import_x25519_pk);
+                let hash = hex_encode::<32, 64>(&resp.admin_set_hash);
+                if let Ok(req) = decode_frame::<InitRequest>(input_framed) {
+                    let gvr = hex_encode::<32, 64>(&req.genesis_validators_root);
+                    trace_println!(
+                        "[tz-signer-ta] CMD_INIT OK gvr=0x{} chain_id={} class={:?} import_pubkey=0x{} admin_threshold={}/{} admin_set_hash=0x{} pq_psk={}",
+                        hex_str(&gvr), req.chain_id, req.network_class, hex_str(&pk),
+                        req.admin_policy.threshold, req.admin_policy.signers.len(),
+                        hex_str(&hash), resp.has_pq_psk
+                    );
+                } else {
                     trace_println!(
                         "[tz-signer-ta] CMD_INIT OK import_pubkey=0x{} admin_set_hash=0x{}",
-                        pk_hex,
-                        hash_hex
+                        hex_str(&pk), hex_str(&hash)
                     );
                 }
             }
@@ -135,48 +127,31 @@ pub fn log_public_attestation(cmd_id: u32, input_framed: &[u8], output_framed: &
             if let Ok(TaResult::Ok(resp)) = decode_frame::<TaResult<AdminResponse>>(output_framed) {
                 match resp {
                     AdminResponse::AdminSetRotated { admin_set_hash } => {
-                        let buf = hex32(&admin_set_hash);
-                        if let Ok(hex) = core::str::from_utf8(&buf) {
-                            trace_println!(
-                                "[tz-signer-ta] RotateAdminSet OK admin_set_hash=0x{}",
-                                hex
-                            );
-                        }
+                        let h = hex_encode::<32, 64>(&admin_set_hash);
+                        trace_println!("[tz-signer-ta] RotateAdminSet OK admin_set_hash=0x{}", hex_str(&h));
                     }
                     AdminResponse::PreSignedExit { slot_id, signing_root, .. } => {
-                        let buf = hex32(&signing_root);
-                        if let Ok(hex) = core::str::from_utf8(&buf) {
-                            trace_println!(
-                                "[tz-signer-ta] SignPreSignedExit OK slot={} signing_root=0x{}",
-                                slot_id.0,
-                                hex
-                            );
-                        }
-                    }
-                    AdminResponse::SkipAheadApplied { slot_id, new_lease } => {
+                        let h = hex_encode::<32, 64>(&signing_root);
                         trace_println!(
-                            "[tz-signer-ta] SkipAheadRecover OK slot={} lease=[{},{}]",
-                            slot_id.0,
-                            new_lease.min_epoch,
-                            new_lease.max_epoch
+                            "[tz-signer-ta] SignPreSignedExit OK slot={} signing_root=0x{}",
+                            slot_id.0, hex_str(&h)
                         );
                     }
+                    AdminResponse::SkipAheadApplied { slot_id, new_lease } => trace_println!(
+                        "[tz-signer-ta] SkipAheadRecover OK slot={} lease=[{},{}]",
+                        slot_id.0, new_lease.min_epoch, new_lease.max_epoch
+                    ),
                     AdminResponse::KeyDisabled { slot_id } => {
                         trace_println!("[tz-signer-ta] DisableKey OK slot={}", slot_id.0);
                     }
                     AdminResponse::DpaLockoutReset { slot_id } => {
                         trace_println!("[tz-signer-ta] ResetDpaLockout OK slot={}", slot_id.0);
                     }
-                    AdminResponse::PolicyUpdated => {
-                        trace_println!("[tz-signer-ta] UpdatePolicy OK");
-                    }
-                    AdminResponse::LeaseUpdated(lease) => {
-                        trace_println!(
-                            "[tz-signer-ta] UpdateEpochLease OK lease=[{},{}]",
-                            lease.min_epoch,
-                            lease.max_epoch
-                        );
-                    }
+                    AdminResponse::PolicyUpdated => trace_println!("[tz-signer-ta] UpdatePolicy OK"),
+                    AdminResponse::LeaseUpdated(lease) => trace_println!(
+                        "[tz-signer-ta] UpdateEpochLease OK lease=[{},{}]",
+                        lease.min_epoch, lease.max_epoch
+                    ),
                     _ => {}
                 }
             }

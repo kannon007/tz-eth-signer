@@ -4,7 +4,6 @@
 
 use alloc::vec::Vec;
 use tz_signer_wire::pq_v25::Erc8517Role;
-use tz_signer_wire::pq_v25_ext::ValidatorTargetV25;
 use tz_signer_wire::pq_v25_vrf::{
     ExportVrfLevel10RootsRequestV25, ExportVrfLevel10RootsResponseV25, RevealVrfRequestV25,
     RevealVrfResponseV25, VrfProofV25, V25_VRF_UPPER_PATH_LEN,
@@ -17,6 +16,8 @@ use crate::crypto::lean_vrf::{
 use crate::fork::pq_consensus::check_epoch_lease;
 use crate::ledger::storage::SecureStorage;
 use crate::v5_cache::load_vrfcache;
+use crate::v5_ceremony::resolve_b32_export_seed;
+use crate::v5_dir_cold::check_pq_slot_ready;
 use crate::v5_pop::slot_coverage_end;
 use crate::v5_sign::persisted_high_slot_v5;
 use crate::v5_store::V5CleanSlateStore;
@@ -31,42 +32,14 @@ pub fn execute_reveal_vrf_v5<S: SecureStorage>(
     req: &RevealVrfRequestV25,
     now_ms: u64,
 ) -> Result<RevealVrfResponseV25, TaError> {
-    store.require_operational()?;
-    let vault = store.vault.as_ref().ok_or(TaError::NotInitialized)?;
-    let sdir = store.sdir.as_ref().ok_or(TaError::NotInitialized)?;
-    let swm = store.swm.as_ref().ok_or(TaError::NotInitialized)?;
-    let cold = store.cold.as_ref().ok_or(TaError::NotInitialized)?;
-
-    let slot_id = match &req.target {
-        ValidatorTargetV25::Slot(id) => *id,
-        ValidatorTargetV25::Pubkey(pk) => {
-            sdir.entry_by_xmss(pk).ok_or(TaError::UnknownValidator)?.slot_id
-        }
-    };
+    let (vault, sdir, swm, cold) = store.operational_refs()?;
+    let slot_id = sdir.resolve_target(&req.target)?;
 
     let entry = sdir.entry(slot_id).ok_or(TaError::UnknownValidator)?;
     if entry.role != Erc8517Role::Validator {
         return Err(TaError::PolicyViolation);
     }
-    if entry.tombstoned {
-        return Err(TaError::ValidatorDisabled);
-    }
-    let cold_slot = cold.slot(slot_id).ok_or(TaError::UnknownValidator)?;
-    if cold_slot.tombstoned {
-        return Err(TaError::ValidatorDisabled);
-    }
-    if cold_slot.is_dpa_locked() {
-        return Err(TaError::ValidatorLockedDpa);
-    }
-    if cold_slot.is_handover_locked() {
-        return Err(TaError::ValidatorHandoverLocked);
-    }
-    if !entry.registered {
-        return Err(TaError::UnknownValidator);
-    }
-    if !entry.xmss_finalized {
-        return Err(TaError::ValidatorPendingRoot);
-    }
+    check_pq_slot_ready(entry, cold.slot(slot_id), true)?;
 
     let vslot = vault.slot(slot_id).ok_or(TaError::UnknownValidator)?;
     let vrf_seed = vslot.vrf_seed.ok_or(TaError::InvalidScheme)?;
@@ -134,36 +107,11 @@ pub fn execute_export_vrf_level10_roots_v5(
 ) -> Result<ExportVrfLevel10RootsResponseV25, TaError> {
     store.require_operational()?;
     req.validate_shape()?;
-
-    let vault = store.vault.as_ref().ok_or(TaError::NotInitialized)?;
-    let sdir = store.sdir.as_ref().ok_or(TaError::NotInitialized)?;
-
-    let vrf_seed = if let Some(vslot) = vault.slot(req.slot_id) {
-        if vslot.log_lifetime != 32 || vslot.role != Erc8517Role::Validator {
-            return Err(TaError::PolicyViolation);
-        }
-        if sdir.entry(req.slot_id).is_some_and(|e| e.tombstoned) {
-            return Err(TaError::ValidatorDisabled);
-        }
-        vslot.vrf_seed.ok_or(TaError::InvalidScheme)?
-    } else if let Some(cer) = store.ceremony.as_ref() {
-        if cer.slot_u8() != req.slot_id || cer.promoted {
-            return Err(TaError::UnknownValidator);
-        }
-        if cer.role != Erc8517Role::Validator {
-            return Err(TaError::PolicyViolation);
-        }
-        cer.vrf.as_ref().ok_or(TaError::InvalidScheme)?.vrf_seed
-    } else {
-        return Err(TaError::UnknownValidator);
-    };
+    let vrf_seed = resolve_b32_export_seed(store, req.slot_id, true)?;
 
     let mut roots = Vec::with_capacity(usize::from(req.count));
     for i in 0..u32::from(req.count) {
-        let subtree_idx = req
-            .start_subtree
-            .checked_add(i)
-            .ok_or(TaError::PolicyViolation)?;
+        let subtree_idx = req.start_subtree.checked_add(i).ok_or(TaError::PolicyViolation)?;
         roots.push(vrf_level10_root(&vrf_seed, subtree_idx));
     }
     Ok(ExportVrfLevel10RootsResponseV25 {
