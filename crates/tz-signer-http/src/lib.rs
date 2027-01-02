@@ -20,6 +20,8 @@ pub mod v25_remote_dto;
 #[cfg(feature = "experimental-suites")]
 pub mod v25_routes;
 #[cfg(feature = "experimental-suites")]
-pub mod v25_vrf_witness;
-#[cfg(feature = "experimental-suites")]
 pub mod v25_witness;
+#[cfg(feature = "experimental-suites")]
+pub use v25_witness::{
+    Tzvr5WitnessFile, Tzw5WitnessFile, V25VrfWitnessCache, V25WitnessCache,
+};

@@ -233,7 +233,8 @@ async fn handle_metrics(State(st): State<AppState>) -> Response {
         return StatusCode::NOT_FOUND.into_response();
     }
     let (m, w) = (st.scheduler.metrics(), st.scheduler.witness_cache());
-    let body = format!(
+    #[cfg_attr(not(feature = "experimental-suites"), allow(unused_mut))]
+    let mut body = format!(
         "tz_signer_bls_signed_total {}\n\
          tz_signer_batches_committed_total {}\n\
          tz_signer_batch_items_total {}\n\
@@ -243,10 +244,30 @@ async fn handle_metrics(State(st): State<AppState>) -> Response {
         m.bls_signed.load(Ordering::Relaxed),
         m.batches_committed.load(Ordering::Relaxed),
         m.batch_items_total.load(Ordering::Relaxed),
-        w.mem_hits.load(Ordering::Relaxed),
-        w.disk_cold_loads.load(Ordering::Relaxed),
+        w.mem_hits(),
+        w.disk_cold_loads(),
         m.ta_errors.load(Ordering::Relaxed),
     );
+    #[cfg(feature = "experimental-suites")]
+    {
+        use std::fmt::Write as _;
+        let (xmss, vrf) = (w.v25(), w.v25_vrf());
+        let _ = write!(
+            body,
+            "tz_signer_v25_xmss_witness_mem_hits_total {}\n\
+             tz_signer_v25_xmss_witness_cold_loads_total {}\n\
+             tz_signer_v25_xmss_witness_evictions_total {}\n\
+             tz_signer_v25_vrf_witness_mem_hits_total {}\n\
+             tz_signer_v25_vrf_witness_cold_loads_total {}\n\
+             tz_signer_v25_vrf_witness_evictions_total {}\n",
+            xmss.mem_hits.load(Ordering::Relaxed),
+            xmss.disk_cold_loads.load(Ordering::Relaxed),
+            xmss.evictions.load(Ordering::Relaxed),
+            vrf.mem_hits.load(Ordering::Relaxed),
+            vrf.disk_cold_loads.load(Ordering::Relaxed),
+            vrf.evictions.load(Ordering::Relaxed),
+        );
+    }
     (
         StatusCode::OK,
         [(header::CONTENT_TYPE, "text/plain; version=0.0.4; charset=utf-8")],
@@ -289,6 +310,65 @@ fn schedule_err_response(err: ScheduleError) -> Response {
         ScheduleError::Tee(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
         ScheduleError::ChannelClosed => {
             json_err(StatusCode::SERVICE_UNAVAILABLE, "scheduler unavailable".into())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+    use axum::body::Body;
+    use axum::http::Request;
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+    use crate::pq_witness::WitnessCache;
+    use crate::transport::{TeeError, TeeTransport};
+
+    struct NoopTransport;
+    impl TeeTransport for NoopTransport {
+        fn invoke(&self, _cmd: u32, _req: &[u8]) -> Result<Vec<u8>, TeeError> {
+            Err(TeeError("noop".into()))
+        }
+    }
+
+    #[tokio::test]
+    async fn metrics_endpoint_exposes_real_witness_counters() {
+        let tmp = tempfile::tempdir().unwrap();
+        let wc = Arc::new(WitnessCache::new(tmp.path()).unwrap());
+        #[cfg(feature = "experimental-suites")]
+        {
+            wc.v25().mem_hits.store(3, Ordering::Relaxed);
+            wc.v25().disk_cold_loads.store(2, Ordering::Relaxed);
+            wc.v25().evictions.store(1, Ordering::Relaxed);
+            wc.v25_vrf().mem_hits.store(4, Ordering::Relaxed);
+            wc.v25_vrf().disk_cold_loads.store(5, Ordering::Relaxed);
+            wc.v25_vrf().evictions.store(6, Ordering::Relaxed);
+        }
+        let sched = GroupCommitScheduler::spawn(Arc::new(NoopTransport), wc, Duration::ZERO);
+        let router = build_router(sched, &HttpServerConfig::default());
+        let resp = router
+            .oneshot(Request::builder().uri("/metrics").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let text = String::from_utf8(resp.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+        #[cfg(feature = "experimental-suites")]
+        {
+            assert!(text.contains("tz_signer_witness_mem_hits_total 7\n"));
+            assert!(text.contains("tz_signer_witness_cold_loads_total 7\n"));
+            assert!(text.contains("tz_signer_v25_xmss_witness_mem_hits_total 3\n"));
+            assert!(text.contains("tz_signer_v25_xmss_witness_cold_loads_total 2\n"));
+            assert!(text.contains("tz_signer_v25_xmss_witness_evictions_total 1\n"));
+            assert!(text.contains("tz_signer_v25_vrf_witness_mem_hits_total 4\n"));
+            assert!(text.contains("tz_signer_v25_vrf_witness_cold_loads_total 5\n"));
+            assert!(text.contains("tz_signer_v25_vrf_witness_evictions_total 6\n"));
+        }
+        #[cfg(not(feature = "experimental-suites"))]
+        {
+            assert!(text.contains("tz_signer_witness_mem_hits_total 0\n"));
+            assert!(text.contains("tz_signer_witness_cold_loads_total 0\n"));
+            assert!(!text.contains("tz_signer_v25_"));
         }
     }
 }

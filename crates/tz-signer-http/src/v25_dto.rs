@@ -1,22 +1,20 @@
 //! Strongly typed JSON DTOs for experimental V25 (`/api/v1/v25/*`) endpoints:
 //! - `GET /api/v1/v25/status` (`StatusResponseV25`)
 //! - `GET /api/v1/v25/pubkeys` (`GetPubkeysResponseV25`)
-//! - `POST /api/v1/v25/sign/{pubkey}` (`SignV25Request` / `SignV25Response`)
+//! - `POST /api/v1/v25/sign/{pubkey}` (`V25SignResponseDto` / `parse_v25_pubkey`)
 
 use serde::{Deserialize, Serialize};
 use tz_signer_wire::pq_v25::{
-    CeremonyStatusV25, Erc8517Role, LeanXmssV25PublicKey, V25ConsensusDuty, V5Mode,
-    ValidatorPubkeyInfoV25, V25_PUBLIC_KEY_LEN, V25_ROOT_LEN, V25_UPPER_PATH_LEN,
+    CeremonyStatusV25, Erc8517Role, LeanXmssV25PublicKey, V5Mode, ValidatorPubkeyInfoV25,
+    V25_PUBLIC_KEY_LEN,
 };
 use tz_signer_wire::pq_v25_ext::{
     BootStateV25, SignV25Response, StatusResponseV25, StorageFaultV25, TaTelemetryV25,
     ValidatorSlotSummaryV25,
 };
 use tz_signer_wire::pq_v25_handover::SlotHandoverStateV25;
-use tz_signer_wire::ForkInfo;
 
-use crate::api_types::{encode_hex_0x, eth_serde, parse_hex_fixed, ApiParseError};
-use crate::bls_dto::{AttDataDto, ExitDto, ForkInfoDto, HeaderDto};
+use crate::api_types::{encode_hex_0x, parse_hex_fixed, ApiParseError};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct V25CeremonyStatusDto {
@@ -232,136 +230,4 @@ impl From<SignV25Response> for V25SignResponseDto {
 pub fn parse_v25_pubkey(id: &str) -> Result<LeanXmssV25PublicKey, ApiParseError> {
     let bytes = parse_hex_fixed::<V25_PUBLIC_KEY_LEN>(id, "v25_pubkey")?;
     Ok(LeanXmssV25PublicKey::from_bytes(bytes))
-}
-
-#[derive(Deserialize)]
-struct V25BeaconBlockDto {
-    #[serde(default, alias = "blockHeader")]
-    block_header: Option<HeaderDto>,
-}
-
-#[derive(Deserialize)]
-struct SignV25EnvelopeDto {
-    #[serde(rename = "type")]
-    req_type: String,
-    fork_info: ForkInfoDto,
-    #[serde(default)]
-    attestation: Option<AttDataDto>,
-    #[serde(default, alias = "blockHeader")]
-    block_header: Option<HeaderDto>,
-    #[serde(default, alias = "beaconBlock")]
-    beacon_block: Option<V25BeaconBlockDto>,
-    #[serde(default)]
-    block_proposal: Option<serde_json::Value>,
-    #[serde(default)]
-    block_slot: Option<serde_json::Value>,
-    #[serde(default)]
-    block_root: Option<serde_json::Value>,
-    #[serde(default)]
-    voluntary_exit: Option<ExitDto>,
-    #[serde(default)]
-    slot_id: Option<u8>,
-    #[serde(default)]
-    leaf_index: Option<serde_json::Value>,
-    #[serde(default)]
-    require_witness: bool,
-    #[serde(default)]
-    upper_path: Option<Vec<String>>,
-    #[serde(default, with = "eth_serde::opt_hex_fixed")]
-    level10_root: Option<[u8; V25_ROOT_LEN]>,
-}
-
-/// Decoded `POST /api/v1/v25/sign/{pubkey}` request ready for local `.tzw5` witness resolution.
-pub struct ParsedV25SignRequest {
-    pub slot_id: Option<u8>,
-    pub leaf_index: Option<u32>,
-    pub duty: V25ConsensusDuty,
-    pub require_witness: bool,
-    pub upper_path: Option<[[u8; V25_ROOT_LEN]; V25_UPPER_PATH_LEN]>,
-    pub level10_root: Option<[u8; V25_ROOT_LEN]>,
-}
-
-fn parse_opt_u32(val: Option<serde_json::Value>, field: &str) -> Result<Option<u32>, ApiParseError> {
-    let Some(v) = val else { return Ok(None) };
-    match v {
-        serde_json::Value::Number(n) => n
-            .as_u64()
-            .and_then(|x| u32::try_from(x).ok())
-            .map(Some)
-            .ok_or_else(|| ApiParseError(format!("{field}: out-of-range u32"))),
-        serde_json::Value::String(s) => s
-            .parse::<u32>()
-            .map(Some)
-            .map_err(|e| ApiParseError(format!("{field}: invalid u32 string: {e}"))),
-        _ => Err(ApiParseError(format!("{field}: expected u32 or decimal string"))),
-    }
-}
-
-pub fn parse_v25_sign_request(body: &[u8]) -> Result<ParsedV25SignRequest, ApiParseError> {
-    let env: SignV25EnvelopeDto =
-        serde_json::from_slice(body).map_err(|e| ApiParseError(format!("invalid JSON: {e}")))?;
-    let fork_info: ForkInfo = env.fork_info.into();
-    let duty = match env.req_type.as_str() {
-        "ATTESTATION" => {
-            let att = env
-                .attestation
-                .ok_or_else(|| ApiParseError("missing attestation".into()))?;
-            V25ConsensusDuty::Attestation { fork_info, attestation: att.into() }
-        }
-        "BLOCK_PROPOSAL" | "BLOCK_V2" => {
-            if env.block_proposal.is_some() || env.block_slot.is_some() || env.block_root.is_some()
-            {
-                return Err(ApiParseError(
-                    "raw block_root/block_slot blind signing is forbidden; supply full 5-field block_header"
-                        .into(),
-                ));
-            }
-            let header = if let Some(h) = env.block_header {
-                h.into()
-            } else if let Some(bb) = env.beacon_block {
-                bb.block_header
-                    .ok_or_else(|| ApiParseError("missing beacon_block.block_header".into()))?
-                    .into()
-            } else {
-                return Err(ApiParseError("missing block_header".into()));
-            };
-            V25ConsensusDuty::BlockProposal { fork_info, header }
-        }
-        "VOLUNTARY_EXIT" => {
-            let exit = env
-                .voluntary_exit
-                .ok_or_else(|| ApiParseError("missing voluntary_exit".into()))?;
-            V25ConsensusDuty::VoluntaryExit { fork_info, voluntary_exit: exit.into() }
-        }
-        other => {
-            return Err(ApiParseError(format!("unsupported V25 request type: {other}")));
-        }
-    };
-
-    let leaf_index = parse_opt_u32(env.leaf_index, "leaf_index")?;
-    let upper_path = match env.upper_path {
-        None => None,
-        Some(nodes) => {
-            if nodes.len() != V25_UPPER_PATH_LEN {
-                return Err(ApiParseError(format!(
-                    "upper_path: expected exactly {V25_UPPER_PATH_LEN} nodes, got {}",
-                    nodes.len()
-                )));
-            }
-            let mut arr = [[0u8; V25_ROOT_LEN]; V25_UPPER_PATH_LEN];
-            for (i, hex_node) in nodes.iter().enumerate() {
-                arr[i] = parse_hex_fixed::<V25_ROOT_LEN>(hex_node, "upper_path")?;
-            }
-            Some(arr)
-        }
-    };
-
-    Ok(ParsedV25SignRequest {
-        slot_id: env.slot_id,
-        leaf_index,
-        duty,
-        require_witness: env.require_witness,
-        upper_path,
-        level10_root: env.level10_root,
-    })
 }

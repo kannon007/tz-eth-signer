@@ -196,6 +196,7 @@ pub enum ParsedV25RemoteKind {
     },
     Vrf {
         slot: u64,
+        slot_id: Option<u8>,
         require_witness: bool,
         upper_path: Option<[[u8; V25_VRF_ROOT_LEN]; V25_VRF_UPPER_PATH_LEN]>,
         level10_root: Option<[u8; V25_VRF_ROOT_LEN]>,
@@ -359,7 +360,13 @@ pub fn parse_v25_remote_request(body: &[u8]) -> Result<ParsedV25RemoteKind, ApiP
             .as_deref()
             .map(|s| parse_hex_fixed::<V25_VRF_ROOT_LEN>(s, "level10_root"))
             .transpose()?;
-        return Ok(ParsedV25RemoteKind::Vrf { slot, require_witness: env.require_witness, upper_path, level10_root });
+        return Ok(ParsedV25RemoteKind::Vrf {
+            slot,
+            slot_id: env.slot_id,
+            require_witness: env.require_witness,
+            upper_path,
+            level10_root,
+        });
     }
 
     let fork_info: ForkInfo = env

@@ -30,8 +30,7 @@ use crate::v25_dto::{parse_v25_pubkey, V25SignResponseDto};
 use crate::v25_remote_dto::{
     parse_v25_remote_request, ParsedV25RemoteKind, V25VrfRevealResponseDto,
 };
-use crate::v25_vrf_witness::verify_vrf_upper_path_fold;
-use crate::v25_witness::verify_v25_upper_path_fold;
+use crate::v25_witness::{verify_v25_upper_path_fold, verify_vrf_upper_path_fold};
 
 pub(crate) async fn handle_eth2_pubkeys_leanxmss(st: &AppState) -> Response {
     let raw = match st.scheduler.invoke_raw(CMD_GET_PUBKEYS_V25, Vec::new()).await {
@@ -69,6 +68,7 @@ async fn fetch_v25_status_internal(st: &AppState) -> Result<StatusResponseV25, R
 async fn lookup_vrf_root(
     st: &AppState,
     pk_arr: &[u8; 40],
+    slot_id: Option<u8>,
 ) -> Result<[u8; V25_VRF_ROOT_LEN], Response> {
     let raw = st
         .scheduler
@@ -87,9 +87,18 @@ async fn lookup_vrf_root(
             .is_some_and(|a| bool::from(a.ct_eq(pk_arr)))
     });
     match found {
-        Some(v) => v
-            .vrf_root
-            .ok_or_else(|| json_err(StatusCode::FORBIDDEN, "validator slot has no VRF key".into())),
+        Some(v) => {
+            if let Some(req_sid) = slot_id {
+                if v.slot_id.0 != u16::from(req_sid) {
+                    return Err(json_err(
+                        StatusCode::BAD_REQUEST,
+                        format!("slot_id {req_sid} does not match URL pubkey"),
+                    ));
+                }
+            }
+            v.vrf_root
+                .ok_or_else(|| json_err(StatusCode::FORBIDDEN, "validator slot has no VRF key".into()))
+        }
         None => Err(json_err(StatusCode::NOT_FOUND, "unknown leanXMSS validator pubkey".into())),
     }
 }
@@ -136,40 +145,45 @@ fn predict_fixed_leaf(duty: &tz_signer_core::offline_v5::policy::Duty, next_leaf
     u32::try_from(predicted).ok()
 }
 
+struct VrfRevealParams {
+    slot: u64,
+    slot_id: Option<u8>,
+    require_witness: bool,
+    explicit_upper: Option<[[u8; V25_VRF_ROOT_LEN]; V25_VRF_UPPER_PATH_LEN]>,
+    level10_root: Option<[u8; V25_VRF_ROOT_LEN]>,
+}
+
 async fn execute_vrf_reveal(
     st: &AppState,
     pk: LeanXmssV25PublicKey,
     pk_arr: &[u8; 40],
     headers: &HeaderMap,
-    slot: u64,
-    require_witness: bool,
-    explicit_upper: Option<[[u8; V25_VRF_ROOT_LEN]; V25_VRF_UPPER_PATH_LEN]>,
-    level10_root: Option<[u8; V25_VRF_ROOT_LEN]>,
+    params: VrfRevealParams,
 ) -> Response {
-    let vrf_cache = st.scheduler.witness_cache().v25_vrf();
-    let vrf_root = match lookup_vrf_root(st, pk_arr).await {
+    let vrf_root = match lookup_vrf_root(st, pk_arr, params.slot_id).await {
         Ok(r) => r,
         Err(resp) => return resp,
     };
+    let vrf_cache = st.scheduler.witness_cache().v25_vrf();
 
-    let upper_path: Option<Vec<[u8; V25_VRF_ROOT_LEN]>> = if let Some(explicit) = explicit_upper {
-        let Some(l10) = level10_root else {
+    let upper_path: Option<Vec<[u8; V25_VRF_ROOT_LEN]>> = if let Some(explicit) = params.explicit_upper {
+        let Some(l10) = params.level10_root else {
             return json_err(
                 StatusCode::BAD_REQUEST,
                 "level10_root is required when upper_path is supplied".into(),
             );
         };
-        if let Err(e) = verify_vrf_upper_path_fold(&vrf_root, slot, l10, &explicit) {
+        if let Err(e) = verify_vrf_upper_path_fold(&vrf_root, params.slot, l10, &explicit) {
             return json_err(StatusCode::BAD_REQUEST, e.to_string());
         }
         Some(explicit.to_vec())
-    } else if level10_root.is_some() {
+    } else if params.level10_root.is_some() {
         return json_err(
             StatusCode::BAD_REQUEST,
             "level10_root cannot be supplied without upper_path".into(),
         );
-    } else if require_witness || vrf_cache.has_entry_or_known_b32(&vrf_root, slot) {
-        match vrf_cache.load_verified_upper_path(&vrf_root, slot) {
+    } else if params.require_witness || vrf_cache.has_entry_or_known_b32(&vrf_root, params.slot) {
+        match vrf_cache.load_verified_upper_path(&vrf_root, params.slot) {
             Ok(nodes) => Some(nodes),
             Err(e) => return json_err(StatusCode::SERVICE_UNAVAILABLE, e.to_string()),
         }
@@ -179,7 +193,7 @@ async fn execute_vrf_reveal(
 
     let req = RevealVrfRequestV25 {
         target: ValidatorTargetV25::Pubkey(pk),
-        slot,
+        slot: params.slot,
         upper_path,
     };
     let frame = match encode_frame(&req) {
@@ -234,8 +248,15 @@ pub(crate) async fn handle_v25_vrf_endpoint(
         Err(e) => return json_err(StatusCode::BAD_REQUEST, e.to_string()),
     };
     match parse_v25_remote_request(&normalized) {
-        Ok(ParsedV25RemoteKind::Vrf { slot, require_witness, upper_path, level10_root }) => {
-            execute_vrf_reveal(&st, pk, &pk_arr, &headers, slot, require_witness, upper_path, level10_root).await
+        Ok(ParsedV25RemoteKind::Vrf { slot, slot_id, require_witness, upper_path, level10_root }) => {
+            execute_vrf_reveal(
+                &st,
+                pk,
+                &pk_arr,
+                &headers,
+                VrfRevealParams { slot, slot_id, require_witness, explicit_upper: upper_path, level10_root },
+            )
+            .await
         }
         Ok(_) => json_err(StatusCode::BAD_REQUEST, "expected PQ_VRF_PROOF payload".into()),
         Err(e) => json_err(StatusCode::BAD_REQUEST, e.0),
@@ -257,9 +278,13 @@ pub(crate) async fn handle_eth2_sign_v25(
     };
     let (duty, expected_signing_root, slot_id, leaf_index, require_witness, explicit_upper, level10_root) =
         match parsed {
-            ParsedV25RemoteKind::Vrf { slot, require_witness, upper_path, level10_root } => {
+            ParsedV25RemoteKind::Vrf { slot, slot_id, require_witness, upper_path, level10_root } => {
                 return execute_vrf_reveal(
-                    st, pk, &pk_arr, &headers, slot, require_witness, upper_path, level10_root,
+                    st,
+                    pk,
+                    &pk_arr,
+                    &headers,
+                    VrfRevealParams { slot, slot_id, require_witness, explicit_upper: upper_path, level10_root },
                 )
                 .await;
             }
@@ -443,5 +468,94 @@ mod tests {
         };
         assert_eq!(predict_auto_leaf(&st, &pk, &blk).unwrap_err().status(), StatusCode::BAD_REQUEST);
         assert_eq!(predict_auto_leaf(&st, &pk, &att).unwrap_err().status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn flaw3_vrf_slot_id_mismatch_returns_400_without_vrf_cache_or_reveal_smc() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use std::time::Duration;
+        use axum::body::Body;
+        use axum::http::{Method, Request};
+        use http_body_util::BodyExt;
+        use tower::ServiceExt;
+        use tz_signer_wire::pq_v25::ValidatorPubkeyInfoV25;
+        use tz_signer_wire::{TaResult, ValidatorSlotId};
+        use crate::pq_witness::WitnessCache;
+        use crate::scheduler::GroupCommitScheduler;
+        use crate::server::{build_router, HttpServerConfig};
+        use crate::transport::{TeeError, TeeTransport};
+
+        struct SpyVrfTransport {
+            pk: [u8; 40],
+            vrf_root: [u8; 40],
+            reveal_calls: AtomicUsize,
+        }
+        impl TeeTransport for SpyVrfTransport {
+            fn invoke(&self, cmd: u32, _req: &[u8]) -> Result<Vec<u8>, TeeError> {
+                match cmd {
+                    CMD_GET_PUBKEYS_V25 => {
+                        let resp = GetPubkeysResponseV25 {
+                            validators: vec![ValidatorPubkeyInfoV25 {
+                                slot_id: ValidatorSlotId(1),
+                                bls_pk: None,
+                                xmss_pk: Some(LeanXmssV25PublicKey::from_bytes(self.pk)),
+                                vrf_root: Some(self.vrf_root),
+                                xmss_root_finalized: true,
+                            }],
+                        };
+                        encode_frame(&TaResult::Ok(resp)).map_err(|e| TeeError(e.to_string()))
+                    }
+                    CMD_REVEAL_VRF_V25 => {
+                        self.reveal_calls.fetch_add(1, Ordering::SeqCst);
+                        encode_frame(&TaResult::<RevealVrfResponseV25>::Err(TaError::PolicyViolation))
+                            .map_err(|e| TeeError(e.to_string()))
+                    }
+                    other => Err(TeeError(format!("unexpected cmd {other}"))),
+                }
+            }
+        }
+
+        let pk = [0x42u8; 40];
+        let vrf_root = [0x99u8; 40];
+        let tr = Arc::new(SpyVrfTransport { pk, vrf_root, reveal_calls: AtomicUsize::new(0) });
+        let tmp = tempfile::tempdir().unwrap();
+        let wc = Arc::new(WitnessCache::new(tmp.path()).unwrap());
+        let sched = GroupCommitScheduler::spawn(Arc::clone(&tr) as Arc<dyn TeeTransport>, Arc::clone(&wc), Duration::ZERO);
+        let router = build_router(sched, &HttpServerConfig { enable_v25_dev_routes: true, ..Default::default() });
+        let pk_hex = encode_hex_0x(&pk);
+
+        // 1. Mismatched slot_id=3 on BOTH endpoints -> 400 Bad Request, 0 reveal SMCs, 0 cache hits/loads.
+        let body_mismatch = serde_json::json!({
+            "type": "PQ_VRF_PROOF", "slot": "5", "slot_id": 3, "require_witness": true
+        }).to_string();
+        for uri in [format!("/api/v1/eth2/sign/{pk_hex}"), format!("/api/v1/v25/vrf/{pk_hex}")] {
+            let req = Request::builder()
+                .method(Method::POST)
+                .uri(&uri)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body_mismatch.clone()))
+                .unwrap();
+            let resp = router.clone().oneshot(req).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "expected 400 for {uri}");
+            let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+            let text = String::from_utf8(bytes.to_vec()).unwrap();
+            assert!(text.contains("slot_id 3 does not match URL pubkey"), "got: {text}");
+        }
+        assert_eq!(tr.reveal_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(wc.v25_vrf().mem_hits.load(Ordering::Relaxed), 0);
+        assert_eq!(wc.v25_vrf().disk_cold_loads.load(Ordering::Relaxed), 0);
+
+        // 2. Matching slot_id=1 passes lookup_vrf_root and reaches CMD_REVEAL_VRF_V25.
+        let body_match = serde_json::json!({ "type": "PQ_VRF_PROOF", "slot": "5", "slot_id": 1 }).to_string();
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri(format!("/api/v1/v25/vrf/{pk_hex}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body_match))
+            .unwrap();
+        let resp = router.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        assert_eq!(tr.reveal_calls.load(Ordering::SeqCst), 1);
     }
 }
