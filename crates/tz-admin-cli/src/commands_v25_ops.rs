@@ -32,9 +32,9 @@ use crate::commands_v25::{
 
 pub(crate) fn run_v25_generate(tr: &dyn TeeTransport, args: &V25GenerateArgs) -> Result<Value, String> {
     let req = GenerateValidatorRequestV25 {
-        slot_id: args.slot_id, log_lifetime: args.log_lifetime,
-        mode: parse_v5_mode(&args.mode)?, role: parse_erc8517_role(&args.role)?,
-        erc8517_account: args.erc8517_account,
+        slot_id: args.slot.slot_id, log_lifetime: args.slot.log_lifetime,
+        mode: parse_v5_mode(&args.slot.mode)?, role: parse_erc8517_role(&args.slot.role)?,
+        erc8517_account: args.slot.erc8517_account,
     };
     req.validate_shape().map_err(|e| format!("invalid generate request: {e:?}"))?;
     let (resp, nonce) = invoke_v25_admin_cmd::<AdminResponseV25>(

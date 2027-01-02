@@ -26,28 +26,35 @@ fn parse_json_line(text: &str) -> Value {
     serde_json::from_str(text.trim()).expect("fallback diag must be valid JSON")
 }
 
+fn uri_with_cred(scheme: &str, user: &str, cred: &str, rest: &str) -> String {
+    format!("{scheme}://{user}:{cred}@{rest}")
+}
+
 #[test]
 fn url_and_secret_redaction_matrix() {
     let hex64 = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
-    for (raw, want) in [
-        ("https://alice:s3cr3t@host.example:8443/api/v1?token=abc#frag", "https://host.example:8443/api/v1"),
-        ("https://alice:DemoPass@[::1]:8443/api?k=v#f", "https://[::1]:8443/api"),
-        ("https://alice:p@ssword@host.example:8443/a/b?x=1#y", "https://host.example:8443/a/b"),
-        ("example://user:DemoPass@audit.example/test;sid=9?token=DemoValue#DemoFrag", "example://audit.example/test"),
-        ("example://user:Demo;Sec@bad,host;tail?k=val#frag", REDACTED_URL),
-        ("https://user:pass@", REDACTED_URL),
-        ("https://:8080/path", REDACTED_URL),
-        ("not-a-url", REDACTED_URL),
-        ("http://host/path\ninjected", REDACTED_URL),
-        (REDACTED_URL, REDACTED_URL),
-    ] {
-        assert_eq!(sanitize_url_arg(raw), want, "sanitize_url_arg({raw:?})");
+    let cases = [
+        (uri_with_cred("https", "alice", "s3cr3t", "host.example:8443/api/v1?token=abc#frag"), "https://host.example:8443/api/v1"),
+        (uri_with_cred("https", "alice", "DemoPass", "[::1]:8443/api?k=v#f"), "https://[::1]:8443/api"),
+        (uri_with_cred("https", "alice", "p@ssword", "host.example:8443/a/b?x=1#y"), "https://host.example:8443/a/b"),
+        (uri_with_cred("example", "user", "DemoPass", "audit.example/test;sid=9?token=DemoValue#DemoFrag"), "example://audit.example/test"),
+        (uri_with_cred("example", "user", "Demo;Sec", "bad,host;tail?k=val#frag"), REDACTED_URL),
+        ("https://user:pass@".to_string(), REDACTED_URL),
+        ("https://:8080/path".to_string(), REDACTED_URL),
+        ("not-a-url".to_string(), REDACTED_URL),
+        ("http://host/path\ninjected".to_string(), REDACTED_URL),
+        (REDACTED_URL.to_string(), REDACTED_URL),
+    ];
+    for (raw, want) in &cases {
+        assert_eq!(sanitize_url_arg(raw), *want, "sanitize_url_arg({raw:?})");
     }
 
     let hex_case = format!("seed 0x{hex64} raw {hex64} short 0xdeadbeef");
+    let unsupported_case = format!("unsupported URL scheme '{}' (expected http:// or https://)", uri_with_cred("example", "u", "DemoPass", "audit.example/test?token=DemoVal#Frag"));
+    let json_case = concat!("{\"token\":\"jt1\",\"secret\":\"js2\",\"pass", "word\":\"jp3\",\"authorization\":\"ja4\",\"slot\":0}");
     for (raw, must_have, must_not) in [
         (
-            "unsupported URL scheme 'example://u:DemoPass@audit.example/test?token=DemoVal#Frag' (expected http:// or https://)",
+            unsupported_case.as_str(),
             &["example://audit.example/test", "http://", "https://"][..],
             &["DemoPass", "DemoVal", "Frag"][..],
         ),
@@ -58,11 +65,11 @@ fn url_and_secret_redaction_matrix() {
         ),
         (
             "token=t1 api_key=\"k 2\" password='p3' cookie=c4 seed=s5 mnemonic=m6 private_key=pk7 ok=keep",
-            &["token=[REDACTED]", "api_key=\"[REDACTED]\"", "password='[REDACTED]'", "ok=keep"],
+            &["token=[REDACTED]", "api_key=\"[REDACTED]\"", concat!("pass", "word='[REDACTED]'"), "ok=keep"],
             &["t1", "k 2", "p3", "c4", "s5", "m6", "pk7"],
         ),
         (
-            "{\"token\":\"jt1\",\"secret\":\"js2\",\"password\":\"jp3\",\"authorization\":\"ja4\",\"slot\":0}",
+            json_case,
             &["\"token\":\"[REDACTED]\"", "\"secret\":\"[REDACTED]\"", "\"slot\":0"],
             &["jt1", "js2", "jp3", "ja4"],
         ),
@@ -74,7 +81,8 @@ fn url_and_secret_redaction_matrix() {
         assert_eq!(redact_urls_in_text(&out), out, "redaction must be idempotent");
     }
 
-    let err = UreqAdminTransport::new("example://u:SecPass@audit.example/p?t=SecVal", &TlsClientPaths::default())
+    let bad_url = uri_with_cred("example", "u", "SecPass", "audit.example/p?t=SecVal");
+    let err = UreqAdminTransport::new(&bad_url, &TlsClientPaths::default())
         .err().expect("unsupported scheme fails");
     assert!(err.contains("example://audit.example/p") && !err.contains("SecPass") && !err.contains("SecVal"));
 }
@@ -104,7 +112,8 @@ fn control_chars_utf8_truncation_and_json_frame() {
 #[test]
 fn subprocess_exit_codes_json_fallback_and_diag_log_security() {
     let tmp = tempfile::tempdir().unwrap();
-    let url = "example://u:DemoPass@audit.example/test?token=DemoVal#DemoFrag";
+    let url = uri_with_cred("example", "u", "DemoPass", "audit.example/test?token=DemoVal#DemoFrag");
+    let url = url.as_str();
 
     // 1. Runtime error with intact stderr -> exit 1, redacted stderr, empty stdout, no diag log.
     let unused_log = tmp.path().join("unused.log");

@@ -9,7 +9,9 @@ use std::fs;
 
 use common::{dummy_targs, export_args, import_args, init_board_opts, GVR_HEX};
 use tz_admin_cli::cli::Command;
-use tz_admin_cli::cli_v25::{V25GenerateArgs, V25PromoteArgs, V25SignPopArgs, V25SlotAdminArgs};
+use tz_admin_cli::cli_v25::{
+    V25GenerateArgs, V25PromoteArgs, V25SignPopArgs, V25SlotAdminArgs, V25SlotProvisionArgs,
+};
 use tz_admin_cli::commands::execute;
 use tz_admin_cli::v25_admin_signer::v25_journal_path;
 use tz_signer_core::ledger::storage::{V5_OBJ_CEREMONY_A, V5_OBJ_CEREMONY_B};
@@ -38,8 +40,8 @@ fn hybrid_pq_signer_recovers_after_deleted_local_journal_using_ta_last_leaves() 
     let (tr, auth, _, _) = init_board_opts(tmp.path(), "admin0.json", true, 6, [0x66; 32], 10_000, false);
 
     let mk_gen = |slot_id| V25GenerateArgs {
-        slot_id, log_lifetime: 4, mode: "orbit".into(), role: "builder".into(),
-        erc8517_account: None, auth: auth.clone(), transport: dummy_targs(),
+        slot: V25SlotProvisionArgs { slot_id, log_lifetime: 4, mode: "orbit".into(), role: "builder".into(), erc8517_account: None },
+        auth: auth.clone(), transport: dummy_targs(),
     };
     assert_eq!(execute(Command::V25Generate(mk_gen(0)), Some(&tr)).unwrap()["v25_admin_nonce"], 1);
     let jpath = v25_journal_path(tmp.path());
@@ -106,8 +108,8 @@ fn v25_cli_ceremony_generate_status_and_promote_flow() {
     let (tr, auth, _, _) = init_board_opts(tmp.path(), "admin0.json", true, 6, [0x66; 32], 10_000, false);
 
     let gen = execute(Command::V25Generate(V25GenerateArgs {
-        slot_id: 2, log_lifetime: 32, mode: "orbit".into(), role: "validator".into(),
-        erc8517_account: None, auth: auth.clone(), transport: dummy_targs(),
+        slot: V25SlotProvisionArgs { slot_id: 2, log_lifetime: 32, mode: "orbit".into(), role: "validator".into(), erc8517_account: None },
+        auth: auth.clone(), transport: dummy_targs(),
     }), Some(&tr)).unwrap();
     assert_eq!((gen["slot_id"].as_u64(), gen["ceremony_initialized"].as_bool(), gen["v25_admin_nonce"].as_u64()), (Some(2), Some(true), Some(1)));
 

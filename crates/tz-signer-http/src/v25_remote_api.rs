@@ -8,6 +8,8 @@ use axum::body::Bytes;
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use serde::de::DeserializeOwned;
+use serde::Serialize;
 use subtle::ConstantTimeEq;
 use tz_signer_core::v25_duty::compute_v25_duty_signing_root;
 use tz_signer_wire::pq_v25::{
@@ -32,101 +34,80 @@ use crate::v25_remote_dto::{
 };
 use crate::v25_witness::{verify_v25_upper_path_fold, verify_vrf_upper_path_fold};
 
-async fn fetch_v25_pubkeys_internal(st: &AppState) -> Result<GetPubkeysResponseV25, Response> {
-    let raw = st
-        .scheduler
-        .invoke_raw(CMD_GET_PUBKEYS_V25, Vec::new())
-        .await
+async fn invoke_ta_raw_result<T: DeserializeOwned>(
+    st: &AppState, cmd_id: u32, payload: Vec<u8>,
+) -> Result<Result<T, TaError>, Response> {
+    let raw = st.scheduler.invoke_raw(cmd_id, payload).await
         .map_err(|e| json_err(StatusCode::INTERNAL_SERVER_ERROR, e.0))?;
-    match decode_ta_result::<GetPubkeysResponseV25>(&raw) {
-        Ok(Ok(resp)) => Ok(resp),
-        Ok(Err(e)) => Err(ta_err_response(e)),
-        Err(e) => Err(json_err(StatusCode::INTERNAL_SERVER_ERROR, e.0)),
+    decode_ta_result::<T>(&raw).map_err(|e| json_err(StatusCode::INTERNAL_SERVER_ERROR, e.0))
+}
+
+async fn invoke_ta_empty<T: DeserializeOwned>(st: &AppState, cmd_id: u32) -> Result<T, Response> {
+    invoke_ta_raw_result(st, cmd_id, Vec::new()).await?.map_err(ta_err_response)
+}
+
+async fn invoke_ta_framed<Req: Serialize, Resp: DeserializeOwned>(
+    st: &AppState, cmd_id: u32, req: &Req,
+) -> Result<Result<Resp, TaError>, Response> {
+    let frame = encode_frame(req).map_err(|e| json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    invoke_ta_raw_result(st, cmd_id, frame).await
+}
+
+fn ok_hex_or_json<R, T: Serialize>(
+    headers: &HeaderMap, resp: R, to_bytes: impl FnOnce(&R) -> &[u8], to_dto: impl FnOnce(R) -> T,
+) -> Response {
+    let accept = headers.get(header::ACCEPT).and_then(|v| v.to_str().ok());
+    if prefers_text_plain(accept) {
+        (StatusCode::OK, [(header::CONTENT_TYPE, "text/plain; charset=utf-8")], encode_hex_0x(to_bytes(&resp))).into_response()
+    } else {
+        (StatusCode::OK, Json(to_dto(resp))).into_response()
     }
 }
 
+fn matches_pk(xmss_pk: Option<&LeanXmssV25PublicKey>, pk_arr: &[u8; 40]) -> bool {
+    xmss_pk.and_then(|x| x.try_to_array().ok()).is_some_and(|a| bool::from(a.ct_eq(pk_arr)))
+}
+
 fn find_v25_validator_by_pk<'a>(
-    pubkeys: &'a GetPubkeysResponseV25,
-    pk_arr: &[u8; 40],
+    pubkeys: &'a GetPubkeysResponseV25, pk_arr: &[u8; 40],
 ) -> Option<&'a ValidatorPubkeyInfoV25> {
-    pubkeys.validators.iter().find(|v| {
-        v.xmss_pk
-            .as_ref()
-            .and_then(|x| x.try_to_array().ok())
-            .is_some_and(|a| bool::from(a.ct_eq(pk_arr)))
-    })
+    pubkeys.validators.iter().find(|v| matches_pk(v.xmss_pk.as_ref(), pk_arr))
 }
 
 pub(crate) async fn handle_eth2_pubkeys_leanxmss(st: &AppState) -> Response {
-    let resp = match fetch_v25_pubkeys_internal(st).await {
+    let resp = match invoke_ta_empty::<GetPubkeysResponseV25>(st, CMD_GET_PUBKEYS_V25).await {
         Ok(r) => r,
         Err(err_resp) => return err_resp,
     };
-    let pks: Vec<String> = resp
-        .validators
-        .into_iter()
+    let pks: Vec<String> = resp.validators.into_iter()
         .filter(|v| v.xmss_root_finalized)
         .filter_map(|v| v.xmss_pk.map(|pk| encode_hex_0x(pk.as_bytes())))
         .collect();
     (StatusCode::OK, Json(pks)).into_response()
 }
 
-async fn fetch_v25_status_internal(st: &AppState) -> Result<StatusResponseV25, Response> {
-    let raw = st
-        .scheduler
-        .invoke_raw(CMD_STATUS_V25, Vec::new())
-        .await
-        .map_err(|e| json_err(StatusCode::INTERNAL_SERVER_ERROR, e.0))?;
-    match decode_ta_result::<StatusResponseV25>(&raw) {
-        Ok(Ok(s)) => Ok(s),
-        Ok(Err(e)) => Err(ta_err_response(e)),
-        Err(e) => Err(json_err(StatusCode::INTERNAL_SERVER_ERROR, e.0)),
-    }
-}
-
 async fn lookup_vrf_root(
-    st: &AppState,
-    pk_arr: &[u8; 40],
-    slot_id: Option<u8>,
+    st: &AppState, pk_arr: &[u8; 40], slot_id: Option<u8>,
 ) -> Result<[u8; V25_VRF_ROOT_LEN], Response> {
-    let pubkeys = fetch_v25_pubkeys_internal(st).await?;
+    let pubkeys = invoke_ta_empty::<GetPubkeysResponseV25>(st, CMD_GET_PUBKEYS_V25).await?;
     let v = find_v25_validator_by_pk(&pubkeys, pk_arr)
         .ok_or_else(|| json_err(StatusCode::NOT_FOUND, "unknown leanXMSS validator pubkey".into()))?;
-    if let Some(req_sid) = slot_id {
-        if v.slot_id.0 != u16::from(req_sid) {
-            return Err(json_err(
-                StatusCode::BAD_REQUEST,
-                format!("slot_id {req_sid} does not match URL pubkey"),
-            ));
-        }
+    if let Some(req_sid) = slot_id.filter(|&sid| v.slot_id.0 != u16::from(sid)) {
+        return Err(json_err(StatusCode::BAD_REQUEST, format!("slot_id {req_sid} does not match URL pubkey")));
     }
-    v.vrf_root
-        .ok_or_else(|| json_err(StatusCode::FORBIDDEN, "validator slot has no VRF key".into()))
+    v.vrf_root.ok_or_else(|| json_err(StatusCode::FORBIDDEN, "validator slot has no VRF key".into()))
 }
 
 fn predict_auto_leaf(
-    status: &StatusResponseV25,
-    pk_arr: &[u8; 40],
-    duty: &tz_signer_wire::pq_v25::V25ConsensusDuty,
+    status: &StatusResponseV25, pk_arr: &[u8; 40], duty: &tz_signer_wire::pq_v25::V25ConsensusDuty,
 ) -> Result<u32, Response> {
-    let slot_info = status
-        .slots
-        .iter()
-        .find(|s| {
-            s.xmss_pk
-                .as_ref()
-                .and_then(|x| x.try_to_array().ok())
-                .is_some_and(|a| bool::from(a.ct_eq(pk_arr)))
-        })
+    let slot_info = status.slots.iter().find(|s| matches_pk(s.xmss_pk.as_ref(), pk_arr))
         .ok_or_else(|| json_err(StatusCode::NOT_FOUND, "unknown leanXMSS validator pubkey".into()))?;
     match slot_info.mode {
         V5Mode::Orbit => u32::try_from(slot_info.next_leaf)
             .map_err(|_| json_err(StatusCode::FORBIDDEN, "XMSS leaves exhausted".into())),
-        V5Mode::Fixed => {
-            let duty_v5 = tz_signer_core::v25_duty::duty_to_tz_v5(duty);
-            predict_fixed_leaf(&duty_v5, slot_info.next_leaf)
-                .ok_or_else(|| json_err(StatusCode::BAD_REQUEST, "XMSS leaf coordinate overflow".into()))
-        }
+        V5Mode::Fixed => predict_fixed_leaf(&tz_signer_core::v25_duty::duty_to_tz_v5(duty), slot_info.next_leaf)
+            .ok_or_else(|| json_err(StatusCode::BAD_REQUEST, "XMSS leaf coordinate overflow".into())),
     }
 }
 
@@ -155,34 +136,23 @@ struct VrfRevealParams {
 }
 
 async fn execute_vrf_reveal(
-    st: &AppState,
-    pk: LeanXmssV25PublicKey,
-    pk_arr: &[u8; 40],
-    headers: &HeaderMap,
-    params: VrfRevealParams,
+    st: &AppState, pk: LeanXmssV25PublicKey, pk_arr: &[u8; 40], headers: &HeaderMap, params: VrfRevealParams,
 ) -> Response {
     let vrf_root = match lookup_vrf_root(st, pk_arr, params.slot_id).await {
         Ok(r) => r,
         Err(resp) => return resp,
     };
     let vrf_cache = st.scheduler.witness_cache().v25_vrf();
-
-    let upper_path: Option<Vec<[u8; V25_VRF_ROOT_LEN]>> = if let Some(explicit) = params.explicit_upper {
+    let upper_path = if let Some(explicit) = params.explicit_upper {
         let Some(l10) = params.level10_root else {
-            return json_err(
-                StatusCode::BAD_REQUEST,
-                "level10_root is required when upper_path is supplied".into(),
-            );
+            return json_err(StatusCode::BAD_REQUEST, "level10_root is required when upper_path is supplied".into());
         };
         if let Err(e) = verify_vrf_upper_path_fold(&vrf_root, params.slot, l10, &explicit) {
             return json_err(StatusCode::BAD_REQUEST, e.to_string());
         }
         Some(explicit.to_vec())
     } else if params.level10_root.is_some() {
-        return json_err(
-            StatusCode::BAD_REQUEST,
-            "level10_root cannot be supplied without upper_path".into(),
-        );
+        return json_err(StatusCode::BAD_REQUEST, "level10_root cannot be supplied without upper_path".into());
     } else if params.require_witness || vrf_cache.has_entry_or_known_b32(&vrf_root, params.slot) {
         match vrf_cache.load_verified_upper_path(&vrf_root, params.slot) {
             Ok(nodes) => Some(nodes),
@@ -192,79 +162,40 @@ async fn execute_vrf_reveal(
         None
     };
 
-    let req = RevealVrfRequestV25 {
-        target: ValidatorTargetV25::Pubkey(pk),
-        slot: params.slot,
-        upper_path,
-    };
-    let frame = match encode_frame(&req) {
-        Ok(f) => f,
-        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
-    };
-    let raw = match st.scheduler.invoke_raw(CMD_REVEAL_VRF_V25, frame).await {
-        Ok(r) => r,
-        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.0),
-    };
-    let accept = headers.get(header::ACCEPT).and_then(|v| v.to_str().ok());
-    match decode_ta_result::<RevealVrfResponseV25>(&raw) {
-        Ok(Ok(resp)) => {
-            if prefers_text_plain(accept) {
-                (
-                    StatusCode::OK,
-                    [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
-                    encode_hex_0x(resp.proof.as_bytes()),
-                )
-                    .into_response()
-            } else {
-                (StatusCode::OK, Json(V25VrfRevealResponseDto::from(resp))).into_response()
-            }
-        }
+    let req = RevealVrfRequestV25 { target: ValidatorTargetV25::Pubkey(pk), slot: params.slot, upper_path };
+    match invoke_ta_framed::<_, RevealVrfResponseV25>(st, CMD_REVEAL_VRF_V25, &req).await {
+        Ok(Ok(resp)) => ok_hex_or_json(headers, resp, |r| r.proof.as_bytes(), V25VrfRevealResponseDto::from),
         Ok(Err(e)) => ta_err_response(e),
-        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.0),
+        Err(resp) => resp,
     }
 }
 
 pub(crate) async fn handle_eth2_sign_v25(
-    st: &AppState,
-    pk: LeanXmssV25PublicKey,
-    headers: HeaderMap,
-    body: Bytes,
+    st: &AppState, pk: LeanXmssV25PublicKey, headers: HeaderMap, body: Bytes,
 ) -> Response {
     let Ok(pk_arr) = pk.try_to_array() else {
         return json_err(StatusCode::BAD_REQUEST, "invalid v25 pubkey".into());
     };
-    let parsed = match parse_v25_remote_request(&body) {
-        Ok(p) => p,
-        Err(e) => return json_err(StatusCode::BAD_REQUEST, e.0),
-    };
     let (duty, expected_signing_root, slot_id, leaf_index, require_witness, explicit_upper, level10_root) =
-        match parsed {
-            ParsedV25RemoteKind::Vrf { slot, slot_id, require_witness, upper_path, level10_root } => {
+        match parse_v25_remote_request(&body) {
+            Err(e) => return json_err(StatusCode::BAD_REQUEST, e.0),
+            Ok(ParsedV25RemoteKind::Vrf { slot, slot_id, require_witness, upper_path, level10_root }) => {
                 return execute_vrf_reveal(
-                    st,
-                    pk,
-                    &pk_arr,
-                    &headers,
+                    st, pk, &pk_arr, &headers,
                     VrfRevealParams { slot, slot_id, require_witness, explicit_upper: upper_path, level10_root },
-                )
-                .await;
+                ).await;
             }
-            ParsedV25RemoteKind::Sign {
+            Ok(ParsedV25RemoteKind::Sign {
                 duty, expected_signing_root, slot_id, leaf_index, require_witness, upper_path, level10_root,
-            } => (duty, expected_signing_root, slot_id, leaf_index, require_witness, upper_path, level10_root),
+            }) => (duty, expected_signing_root, slot_id, leaf_index, require_witness, upper_path, level10_root),
         };
 
     if let Some(expected_sr) = expected_signing_root {
-        let compat_raw = match st.scheduler.invoke_raw(tz_signer_wire::CMD_GET_STATUS, Vec::new()).await {
-            Ok(r) => r,
-            Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.0),
+        let s = match invoke_ta_empty::<tz_signer_wire::StatusResponse>(st, tz_signer_wire::CMD_GET_STATUS).await {
+            Ok(s) => s,
+            Err(r) => return r,
         };
-        let (spe, capella_fv) = match decode_ta_result::<tz_signer_wire::StatusResponse>(&compat_raw) {
-            Ok(Ok(s)) => (s.policy.preset.slots_per_epoch(), s.policy.capella_fork_version),
-            Ok(Err(e)) => return ta_err_response(e),
-            Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.0),
-        };
-        let computed = match compute_v25_duty_signing_root(&duty, spe, capella_fv) {
+        let computed = match compute_v25_duty_signing_root(&duty, s.policy.preset.slots_per_epoch(), s.policy.capella_fork_version) {
             Ok(r) => r,
             Err(e) => return ta_err_response(e),
         };
@@ -274,27 +205,20 @@ pub(crate) async fn handle_eth2_sign_v25(
     }
 
     if let Some(req_slot_id) = slot_id {
-        let pubkeys = match fetch_v25_pubkeys_internal(st).await {
+        let pubkeys = match invoke_ta_empty::<GetPubkeysResponseV25>(st, CMD_GET_PUBKEYS_V25).await {
             Ok(p) => p,
             Err(r) => return r,
         };
-        let matched = find_v25_validator_by_pk(&pubkeys, &pk_arr)
-            .is_some_and(|v| v.slot_id.0 == u16::from(req_slot_id));
-        if !matched {
-            return json_err(
-                StatusCode::BAD_REQUEST,
-                format!("slot_id {req_slot_id} does not match URL pubkey"),
-            );
+        if !find_v25_validator_by_pk(&pubkeys, &pk_arr).is_some_and(|v| v.slot_id.0 == u16::from(req_slot_id)) {
+            return json_err(StatusCode::BAD_REQUEST, format!("slot_id {req_slot_id} does not match URL pubkey"));
         }
     }
 
     let v25_cache = st.scheduler.witness_cache().v25();
-    let auto_b32 = leaf_index.is_none()
-        && explicit_upper.is_none()
-        && (require_witness || v25_cache.has_known_b32(&pk_arr));
+    let auto_b32 = leaf_index.is_none() && explicit_upper.is_none() && (require_witness || v25_cache.has_known_b32(&pk_arr));
 
     for attempt in 0..2u8 {
-        let (eff_leaf, upper_path): (Option<u32>, Option<Vec<[u8; 20]>>) = if let Some(exp_path) = explicit_upper {
+        let (eff_leaf, upper_path) = if let Some(exp_path) = explicit_upper {
             let Some(leaf) = leaf_index else {
                 return json_err(StatusCode::BAD_REQUEST, "leaf_index is required when upper_path is supplied".into());
             };
@@ -317,7 +241,7 @@ pub(crate) async fn handle_eth2_sign_v25(
                 (Some(leaf), None)
             }
         } else if auto_b32 {
-            let status = match fetch_v25_status_internal(st).await {
+            let status = match invoke_ta_empty::<StatusResponseV25>(st, CMD_STATUS_V25).await {
                 Ok(s) => s,
                 Err(r) => return r,
             };
@@ -334,35 +258,13 @@ pub(crate) async fn handle_eth2_sign_v25(
         };
 
         let req = SignV25Request {
-            target: ValidatorTargetV25::Pubkey(pk.clone()),
-            leaf_index: eff_leaf,
-            duty: duty.clone(),
-            upper_path,
+            target: ValidatorTargetV25::Pubkey(pk.clone()), leaf_index: eff_leaf, duty: duty.clone(), upper_path,
         };
-        let frame = match encode_frame(&req) {
-            Ok(f) => f,
-            Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
-        };
-        let raw = match st.scheduler.invoke_raw(CMD_SIGN_V25, frame).await {
-            Ok(r) => r,
-            Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.0),
-        };
-        let accept = headers.get(header::ACCEPT).and_then(|v| v.to_str().ok());
-        match decode_ta_result::<SignV25Response>(&raw) {
-            Ok(Ok(resp)) => {
-                if prefers_text_plain(accept) {
-                    return (
-                        StatusCode::OK,
-                        [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
-                        encode_hex_0x(resp.signature.as_bytes()),
-                    )
-                        .into_response();
-                }
-                return (StatusCode::OK, Json(V25SignResponseDto::from(resp))).into_response();
-            }
+        match invoke_ta_framed::<_, SignV25Response>(st, CMD_SIGN_V25, &req).await {
+            Ok(Ok(resp)) => return ok_hex_or_json(&headers, resp, |r| r.signature.as_bytes(), V25SignResponseDto::from),
             Ok(Err(TaError::CursorMismatch)) if auto_b32 && attempt == 0 => continue,
             Ok(Err(e)) => return ta_err_response(e),
-            Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.0),
+            Err(resp) => return resp,
         }
     }
     ta_err_response(TaError::CursorMismatch)

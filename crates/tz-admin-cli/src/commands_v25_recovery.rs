@@ -31,13 +31,13 @@ fn parse_skip_range(spec: &str) -> Result<Eip8559IntervalV25, String> {
 }
 
 pub(crate) fn run_v25_import_validator(tr: &dyn TeeTransport, args: &V25ImportValidatorArgs) -> Result<Value, String> {
-    let (mode, role) = (parse_v5_mode(&args.mode)?, parse_erc8517_role(&args.role)?);
+    let (mode, role) = (parse_v5_mode(&args.slot.mode)?, parse_erc8517_role(&args.slot.role)?);
     let expected_source_device_pk = args.expected_source_device_pk.as_deref()
         .map(|s| parse_hex_fixed::<32>(s, "expected-source-device-pk")).transpose()?;
     let xmss_seed = read_secret_hex32_file(&args.xmss_seed_file, "xmss-seed")?;
     let bls_sk = args.bls_sk_file.as_deref().map(|p| read_secret_hex32_file(p, "bls-sk")).transpose()?;
     let vrf_seed = args.vrf_seed_file.as_deref().map(|p| read_secret_hex32_file(p, "vrf-seed")).transpose()?;
-    let pq_psk = load_optional_secret_hex32(args.pq_psk_file.as_deref(), args.pq_psk_stdin, "pq-psk")?;
+    let pq_psk = load_optional_secret_hex32(args.pq_psk.pq_psk_file.as_deref(), args.pq_psk.pq_psk_stdin, "pq-psk")?;
 
     let ctx = V25AdminContext::load(tr, &args.auth)?;
     let import_x25519_pk = ctx.st_v25.import_x25519_pk.ok_or("V5 TA did not report import_x25519_pk")?;
@@ -54,8 +54,8 @@ pub(crate) fn run_v25_import_validator(tr: &dyn TeeTransport, args: &V25ImportVa
     ).map_err(|e| format!("encrypt V5KeyImportSecret: {e}"))?;
 
     let req = ImportValidatorV25 {
-        slot_id: args.slot_id, log_lifetime: args.log_lifetime, mode, role,
-        erc8517_account: args.erc8517_account, expected_source_device_pk, ephemeral_x25519_pk, ciphertext,
+        slot_id: args.slot.slot_id, log_lifetime: args.slot.log_lifetime, mode, role,
+        erc8517_account: args.slot.erc8517_account, expected_source_device_pk, ephemeral_x25519_pk, ciphertext,
     };
     req.validate_shape().map_err(|e| format!("invalid ImportValidatorV25: {e:?}"))?;
     let (resp, nonce) = ctx.invoke::<AdminResponseV25>(

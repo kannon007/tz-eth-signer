@@ -13,7 +13,10 @@ use std::path::PathBuf;
 use common::{dummy_targs, import_args};
 use serde_json::json;
 use tz_admin_cli::cli::{AdminAuthArgs, Command};
-use tz_admin_cli::cli_v25::{V25EmergencyRecoverArgs, V25ImportValidatorArgs, V25InitArgs};
+use tz_admin_cli::cli_v25::{
+    V25EmergencyRecoverArgs, V25ImportValidatorArgs, V25InitArgs, V25PqPskArgs,
+    V25SlotProvisionArgs,
+};
 use tz_admin_cli::client::write_private_file_atomic;
 use tz_admin_cli::commands::execute;
 use tz_admin_cli::eip8559_v6_codec::{
@@ -215,14 +218,16 @@ fn real_hoodi_vectors_offline_verify_and_board_b_cli_handover_and_emergency_reco
         allow_any_fee_recipient: false, max_gas_limit: 36_000_000, capella_fork_version: Some("0x30000910".into()),
         allow_voluntary_exit: true, allow_deposit: false, allow_builder_request_auth: false,
         genesis_time: None, stage: "full".into(), expected_init_id: None,
-        pq_psk_file: Some(psk_path.clone()), pq_psk_stdin: false, auth: auth.clone(), transport: dummy_targs(),
+        pq_psk: V25PqPskArgs { pq_psk_file: Some(psk_path.clone()), pq_psk_stdin: false },
+        auth: auth.clone(), transport: dummy_targs(),
     }), Some(&tr_b)).unwrap();
 
     let src_hex = encode_hex_0x(&vecs.dev_pk);
     assert_eq!(execute(Command::V25ImportValidator(V25ImportValidatorArgs {
-        slot_id: 2, log_lifetime: 6, mode: "orbit".into(), role: "validator".into(), erc8517_account: None,
+        slot: V25SlotProvisionArgs { slot_id: 2, log_lifetime: 6, mode: "orbit".into(), role: "validator".into(), erc8517_account: None },
         expected_source_device_pk: Some(src_hex.clone()), xmss_seed_file: seed_path, bls_sk_file: Some(bls_path),
-        vrf_seed_file: Some(vrf_path), pq_psk_file: Some(psk_path.clone()), pq_psk_stdin: false,
+        vrf_seed_file: Some(vrf_path),
+        pq_psk: V25PqPskArgs { pq_psk_file: Some(psk_path.clone()), pq_psk_stdin: false },
         auth: auth.clone(), transport: dummy_targs(),
     }), Some(&tr_b)).unwrap()["handover_locked"], true);
 
@@ -252,10 +257,11 @@ fn real_hoodi_vectors_offline_verify_and_board_b_cli_handover_and_emergency_reco
     xmss_v25::verify(&LeanXmssV25PublicKey::from_bytes(e.pubkey), &sig5.signing_message.try_to_array().unwrap(), &sig5.signature).unwrap();
 
     execute(Command::V25ImportValidator(V25ImportValidatorArgs {
-        slot_id: 5, log_lifetime: 6, mode: "orbit".into(), role: "validator".into(), erc8517_account: None,
+        slot: V25SlotProvisionArgs { slot_id: 5, log_lifetime: 6, mode: "orbit".into(), role: "validator".into(), erc8517_account: None },
         expected_source_device_pk: Some(src_hex), xmss_seed_file: write_hex("seed2.hex", &[0x9C; 32]),
         bls_sk_file: None, vrf_seed_file: Some(write_hex("vrf2.hex", &[0x9D; 32])),
-        pq_psk_file: Some(psk_path), pq_psk_stdin: false, auth: auth.clone(), transport: dummy_targs(),
+        pq_psk: V25PqPskArgs { pq_psk_file: Some(psk_path), pq_psk_stdin: false },
+        auth: auth.clone(), transport: dummy_targs(),
     }), Some(&tr_b)).unwrap();
     let mk_rec = |confirm| V25EmergencyRecoverArgs {
         slot_id: 5, recovery_id: None, skip_ranges: vec!["0:9".into()], min_epoch: 5, max_epoch: 500,

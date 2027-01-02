@@ -31,79 +31,43 @@ pub use crate::eip8559_ext_codec::{
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct Eip8559MetadataV6 {
-    pub interchange_format_version: String,
-    pub genesis_validators_root: String,
-}
-
+pub struct Eip8559MetadataV6 { pub interchange_format_version: String, pub genesis_validators_root: String }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct Eip8559LeafRangeJson {
-    pub first: String,
-    pub last: String,
-}
-
+pub struct Eip8559LeafRangeJson { pub first: String, pub last: String }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Eip8559SignedBlockJson {
     pub slot: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub signing_root: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub signing_root: Option<String>,
 }
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Eip8559SignedAttestationJson {
-    pub source_epoch: String,
-    pub target_epoch: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub signing_root: Option<String>,
+    pub source_epoch: String, pub target_epoch: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub signing_root: Option<String>,
 }
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Eip8559DataItemJson {
-    pub pubkey: String,
-    pub used_leaf_ranges: Vec<Eip8559LeafRangeJson>,
-    pub signed_blocks: Vec<Eip8559SignedBlockJson>,
-    pub signed_attestations: Vec<Eip8559SignedAttestationJson>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source_frozen: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub handover_attestation: Option<HandoverAttestationJson>,
+    pub pubkey: String, pub used_leaf_ranges: Vec<Eip8559LeafRangeJson>,
+    pub signed_blocks: Vec<Eip8559SignedBlockJson>, pub signed_attestations: Vec<Eip8559SignedAttestationJson>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub source_frozen: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub handover_attestation: Option<HandoverAttestationJson>,
 }
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct Eip8559DocumentV6 {
-    pub metadata: Eip8559MetadataV6,
-    pub data: Vec<Eip8559DataItemJson>,
-}
-
+pub struct Eip8559DocumentV6 { pub metadata: Eip8559MetadataV6, pub data: Vec<Eip8559DataItemJson> }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedEip8559Entry {
-    pub pubkey: [u8; V25_PUBLIC_KEY_LEN],
-    pub used_leaf_ranges: Vec<Eip8559IntervalV25>,
-    pub signed_blocks: Vec<(u64, Option<[u8; 32]>)>,
-    pub signed_attestations: Vec<(u64, u64, Option<[u8; 32]>)>,
-    pub source_frozen: bool,
-    pub handover_attestation: Option<ParsedHandoverAttestation>,
+    pub pubkey: [u8; V25_PUBLIC_KEY_LEN], pub used_leaf_ranges: Vec<Eip8559IntervalV25>,
+    pub signed_blocks: Vec<(u64, Option<[u8; 32]>)>, pub signed_attestations: Vec<(u64, u64, Option<[u8; 32]>)>,
+    pub source_frozen: bool, pub handover_attestation: Option<ParsedHandoverAttestation>,
 }
-
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ParsedEip8559DocumentV6 {
-    pub genesis_validators_root: [u8; 32],
-    pub entries: Vec<ParsedEip8559Entry>,
-}
-
+pub struct ParsedEip8559DocumentV6 { pub genesis_validators_root: [u8; 32], pub entries: Vec<ParsedEip8559Entry> }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedEip8559Target {
-    pub slot_id: u8,
-    pub genesis_validators_root: [u8; 32],
-    pub pubkey: [u8; V25_PUBLIC_KEY_LEN],
-    pub intervals: Vec<Eip8559IntervalV25>,
-    pub signed_blocks: Vec<(u64, Option<[u8; 32]>)>,
+    pub slot_id: u8, pub genesis_validators_root: [u8; 32], pub pubkey: [u8; V25_PUBLIC_KEY_LEN],
+    pub intervals: Vec<Eip8559IntervalV25>, pub signed_blocks: Vec<(u64, Option<[u8; 32]>)>,
     pub signed_attestations: Vec<(u64, u64, Option<[u8; 32]>)>,
-    pub highest_block_slot: Option<u64>,
-    pub highest_source_epoch: Option<u64>,
-    pub highest_target_epoch: Option<u64>,
-    pub source_frozen: bool,
-    pub handover_attestation: Option<ParsedHandoverAttestation>,
+    pub highest_block_slot: Option<u64>, pub highest_source_epoch: Option<u64>, pub highest_target_epoch: Option<u64>,
+    pub source_frozen: bool, pub handover_attestation: Option<ParsedHandoverAttestation>,
 }
 
 pub type ConflictWatermarks = (Option<u64>, Option<(u64, u64)>);
@@ -314,14 +278,8 @@ pub fn validate_internal_conflicts(
 
 #[derive(Deserialize)]
 struct RawEip8559Item {
-    pubkey: String,
-    used_leaf_ranges: Vec<Eip8559LeafRangeJson>,
-    signed_blocks: Vec<Eip8559SignedBlockJson>,
-    signed_attestations: Vec<Eip8559SignedAttestationJson>,
-    #[serde(default)]
-    source_frozen: Option<bool>,
-    #[serde(default)]
-    handover_attestation: Option<HandoverAttestationJson>,
+    #[serde(flatten)]
+    item: Eip8559DataItemJson,
     #[serde(default)]
     tz_handover: Option<Value>,
 }
@@ -330,16 +288,15 @@ struct RawEip8559Item {
 struct RawEip8559Root {
     metadata: Option<Eip8559MetadataV6>,
     data: Option<Vec<RawEip8559Item>>,
-    #[serde(default)]
-    format_version: Option<IgnoredAny>,
-    #[serde(default)]
-    closed_intervals: Option<IgnoredAny>,
+    #[serde(default)] format_version: Option<IgnoredAny>,
+    #[serde(default)] closed_intervals: Option<IgnoredAny>,
 }
 
-fn parse_entry(gvr: [u8; 32], idx: usize, item: &RawEip8559Item) -> Result<ParsedEip8559Entry, String> {
-    if item.tz_handover.as_ref().is_some_and(|v| !v.is_null()) {
+fn parse_entry(gvr: [u8; 32], idx: usize, raw_item: &RawEip8559Item) -> Result<ParsedEip8559Entry, String> {
+    if raw_item.tz_handover.as_ref().is_some_and(|v| !v.is_null()) {
         return Err(format!("data[{idx}]: legacy private 'tz_handover' extension is unsupported; use native EIP-8559 #13059 source_frozen + handover_attestation"));
     }
+    let item = &raw_item.item;
     let pubkey = parse_hex_fixed::<V25_PUBLIC_KEY_LEN>(&item.pubkey, &format!("data[{idx}].pubkey"))?;
     if pubkey == [0u8; V25_PUBLIC_KEY_LEN] { return Err(format!("data[{idx}].pubkey must not be all-zero")); }
 

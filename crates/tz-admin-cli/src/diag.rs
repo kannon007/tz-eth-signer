@@ -27,17 +27,12 @@ fn is_sensitive_key(k: &str) -> bool {
 
 /// Fail-closed URL sanitizer backed by `url::Url`: strips userinfo, matrix params, query, fragment.
 pub fn sanitize_url_arg(raw: &str) -> String {
-    if raw.is_empty() || raw == REDACTED_URL || raw.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return REDACTED_URL.to_string();
-    }
+    if raw.is_empty() || raw == REDACTED_URL || raw.chars().any(|c| c.is_whitespace() || c.is_control()) { return REDACTED_URL.to_string(); }
     let Ok(mut u) = Url::parse(raw) else { return REDACTED_URL.to_string() };
-    if u.host_str().is_none_or(|h| h.is_empty() || h.contains([',', ';', '\'', '"']))
-        || u.set_username("").is_err() || u.set_password(None).is_err()
-    {
+    if u.host_str().is_none_or(|h| h.is_empty() || h.contains([',', ';', '\'', '"'])) || u.set_username("").is_err() || u.set_password(None).is_err() {
         return REDACTED_URL.to_string();
     }
-    u.set_query(None);
-    u.set_fragment(None);
+    u.set_query(None); u.set_fragment(None);
     if let Some(i) = u.path().find(';') { let p = u.path()[..i].to_owned(); u.set_path(&p); }
     u.to_string()
 }
@@ -87,6 +82,10 @@ fn emit_redacted_val(s: &str, v: usize, out: &mut String) -> usize {
 fn redact_secrets(s: &str) -> String {
     let (b, mut out, mut i) = (s.as_bytes(), String::with_capacity(s.len()), 0);
     let skip_ws = |mut k: usize| { while k < b.len() && matches!(b[k], b' ' | b'\t') { k += 1; } k };
+    let is_scheme = |k: usize| [6usize, 5].into_iter().find(|&n| {
+        b.get(k..k + n).is_some_and(|p| p.eq_ignore_ascii_case(b"bearer") || p.eq_ignore_ascii_case(b"basic"))
+            && b.get(k + n).is_some_and(|c| matches!(c, b' ' | b'\t'))
+    });
     while i < b.len() {
         if b[i] == b'"' {
             if let Some(q) = s[i + 1..].find('"').map(|r| i + 1 + r) {
@@ -100,10 +99,7 @@ fn redact_secrets(s: &str) -> String {
             }
         }
         if i == 0 || !b[i - 1].is_ascii_alphanumeric() {
-            if let Some(n) = [6usize, 5].into_iter().find(|&n| {
-                b.get(i..i + n).is_some_and(|p| p.eq_ignore_ascii_case(b"bearer") || p.eq_ignore_ascii_case(b"basic"))
-                    && b.get(i + n).is_some_and(|c| matches!(c, b' ' | b'\t'))
-            }) {
+            if let Some(n) = is_scheme(i) {
                 let v = skip_ws(i + n);
                 out.push_str(&s[i..v]);
                 i = emit_redacted_val(s, v, &mut out);
@@ -121,9 +117,7 @@ fn redact_secrets(s: &str) -> String {
                 if (eq || col) && is_sensitive_key(&s[i..k]) {
                     let v = if col { skip_ws(k + 1) } else { k + 1 };
                     out.push_str(&s[i..v]);
-                    if col && (b.get(v..v + 7).is_some_and(|p| p.eq_ignore_ascii_case(b"bearer "))
-                        || b.get(v..v + 6).is_some_and(|p| p.eq_ignore_ascii_case(b"basic "))) { i = v; continue; }
-                    i = emit_redacted_val(s, v, &mut out);
+                    i = if col && is_scheme(v).is_some() { v } else { emit_redacted_val(s, v, &mut out) };
                     continue;
                 }
             }
@@ -152,8 +146,7 @@ pub fn sanitize_low_sensitivity_diag(raw: &str) -> String {
     if out.len() > MAX_DIAG_LEN {
         let mut end = MAX_DIAG_LEN - 3;
         while end > 0 && !out.is_char_boundary(end) { end -= 1; }
-        out.truncate(end);
-        out.push_str("...");
+        out.truncate(end); out.push_str("...");
     }
     out
 }
@@ -168,24 +161,17 @@ pub fn format_structured_diag_line(err_msg: &str, is_usage_error: bool) -> Strin
 }
 
 fn append_diag_log(path: &Path, line: &str) {
-    match fs::symlink_metadata(path) {
-        Ok(m) if m.file_type().is_symlink() || !m.file_type().is_file() => return,
-        Err(e) if e.kind() != io::ErrorKind::NotFound => return,
-        _ => {}
-    }
+    if matches!(fs::symlink_metadata(path), Ok(m) if m.file_type().is_symlink() || !m.file_type().is_file())
+        || matches!(fs::symlink_metadata(path), Err(e) if e.kind() != io::ErrorKind::NotFound) { return; }
     let mut opts = OpenOptions::new();
     opts.create(true).append(true).write(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
-        const O_NOFOLLOW: i32 = 0o100_000;
-        #[cfg(all(target_os = "linux", not(any(target_arch = "aarch64", target_arch = "arm"))))]
-        const O_NOFOLLOW: i32 = 0o400_000;
-        #[cfg(target_os = "macos")]
-        const O_NOFOLLOW: i32 = 0x0100;
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        const O_NOFOLLOW: i32 = 0;
+        #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))] const O_NOFOLLOW: i32 = 0o100_000;
+        #[cfg(all(target_os = "linux", not(any(target_arch = "aarch64", target_arch = "arm"))))] const O_NOFOLLOW: i32 = 0o400_000;
+        #[cfg(target_os = "macos")] const O_NOFOLLOW: i32 = 0x0100;
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))] const O_NOFOLLOW: i32 = 0;
         opts.mode(0o600).custom_flags(O_NOFOLLOW);
     }
     let Ok(mut f) = opts.open(path) else { return };
@@ -196,10 +182,7 @@ fn append_diag_log(path: &Path, line: &str) {
         use std::os::unix::fs::PermissionsExt;
         if !is_private_unix_mode(meta.permissions().mode()) { return; }
         #[cfg(target_os = "linux")]
-        {
-            use std::os::unix::fs::MetadataExt;
-            if fs::metadata("/proc/self").ok().map(|p| p.uid()) != Some(meta.uid()) { return; }
-        }
+        { use std::os::unix::fs::MetadataExt; if fs::metadata("/proc/self").ok().map(|p| p.uid()) != Some(meta.uid()) { return; } }
     }
     let _ = f.write_all(line.as_bytes()).and_then(|()| f.flush());
 }
@@ -209,45 +192,24 @@ pub fn write_stderr_line_checked(line: &str) -> Result<(), String> {
     stderr.write_all(line.as_bytes()).and_then(|()| stderr.write_all(b"\n")).and_then(|()| stderr.flush())
         .map_err(|e| format!("failed to write warning to stderr: {e}"))
 }
-
 pub fn write_stderr_line_best_effort(line: &str) { let _ = write_stderr_line_checked(line); }
 
-fn emit_fallback<O: Write>(err_msg: &str, is_usage: bool, stdout: &mut O, log: Option<&Path>) {
+fn report_to_streams<E: Write, O: Write>(
+    err_msg: &str, code: i32, is_usage: bool, stderr: &mut E, stdout: &mut O, diag_log_path: Option<&Path>,
+) -> i32 {
+    let full = if is_usage { format!("{}\n", redact_urls_in_text(err_msg)) } else { format!("error: {}\n", redact_urls_in_text(err_msg)) };
+    if stderr.write_all(full.as_bytes()).and_then(|()| stderr.flush()).is_ok() { return code; }
     let line = format_structured_diag_line(err_msg, is_usage);
     let _ = stdout.write_all(line.as_bytes()).and_then(|()| stdout.flush());
-    if let Some(p) = log.filter(|p| !p.as_os_str().is_empty()) { append_diag_log(p, &line); }
+    if let Some(p) = diag_log_path.filter(|p| !p.as_os_str().is_empty()) { append_diag_log(p, &line); }
+    if is_usage { code } else { EXIT_CODE_STDERR_FAILED }
 }
-
-pub fn report_error_to_streams<E: Write, O: Write>(
-    err_msg: &str, normal_exit_code: i32, stderr: &mut E, stdout: &mut O, diag_log_path: Option<&Path>,
-) -> i32 {
-    let full = format!("error: {}\n", redact_urls_in_text(err_msg));
-    if stderr.write_all(full.as_bytes()).and_then(|()| stderr.flush()).is_ok() { return normal_exit_code; }
-    emit_fallback(err_msg, false, stdout, diag_log_path);
-    EXIT_CODE_STDERR_FAILED
-}
-
-pub fn report_usage_error_to_streams<E: Write, O: Write>(
-    err_msg: &str, usage_exit_code: i32, stderr: &mut E, stdout: &mut O, diag_log_path: Option<&Path>,
-) -> i32 {
-    let full = format!("{}\n", redact_urls_in_text(err_msg));
-    if stderr.write_all(full.as_bytes()).and_then(|()| stderr.flush()).is_err() {
-        emit_fallback(err_msg, true, stdout, diag_log_path);
-    }
-    usage_exit_code
-}
-
+pub fn report_error_to_streams<E: Write, O: Write>(m: &str, c: i32, e: &mut E, o: &mut O, p: Option<&Path>) -> i32 { report_to_streams(m, c, false, e, o, p) }
+pub fn report_usage_error_to_streams<E: Write, O: Write>(m: &str, c: i32, e: &mut E, o: &mut O, p: Option<&Path>) -> i32 { report_to_streams(m, c, true, e, o, p) }
 fn report_and_exit(err_msg: &str, code: i32, is_usage: bool) -> ! {
     let log = std::env::var_os(DIAG_LOG_ENV).map(std::path::PathBuf::from);
     let (mut err, mut out) = (io::stderr().lock(), io::stdout().lock());
-    let exit = if is_usage {
-        report_usage_error_to_streams(err_msg, code, &mut err, &mut out, log.as_deref())
-    } else {
-        report_error_to_streams(err_msg, code, &mut err, &mut out, log.as_deref())
-    };
-    std::process::exit(exit);
+    std::process::exit(report_to_streams(err_msg, code, is_usage, &mut err, &mut out, log.as_deref()));
 }
-
 pub fn report_error_and_exit(err_msg: &str, normal_exit_code: i32) -> ! { report_and_exit(err_msg, normal_exit_code, false) }
-
 pub fn report_usage_error_and_exit(err_msg: &str, usage_exit_code: i32) -> ! { report_and_exit(err_msg, usage_exit_code, true) }
