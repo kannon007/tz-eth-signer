@@ -18,7 +18,7 @@ pub use eip8483::{
     EIP8483_VALIDATOR_CONTRACT, EIP8483_VALIDATOR_POP_DOMAIN, EIP8483_VERIFIER_CONTRACT,
 };
 pub use pq_consensus::{
-    bls_payload_lease_epoch, bls_payload_lease_slot, check_attestation_epoch_lease,
-    check_epoch_lease, check_payload_policy,
+    bls_payload_lease_slot, check_attestation_epoch_lease, check_epoch_lease,
+    check_payload_policy,
 };
 pub use ssz_root::{compute_payload_signing_root, SigningContext, SszError};

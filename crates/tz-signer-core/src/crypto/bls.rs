@@ -1,10 +1,7 @@
-#[cfg(any(test, feature = "test-utils"))]
 use alloc::vec::Vec;
 use core::fmt;
 
-#[cfg(any(test, feature = "test-utils"))]
-use blst::min_pk::AggregatePublicKey;
-use blst::min_pk::{PublicKey, SecretKey, Signature};
+use blst::min_pk::{AggregatePublicKey, PublicKey, SecretKey, Signature};
 use blst::BLST_ERROR;
 use subtle::ConstantTimeEq;
 use tz_signer_wire::{Bytes32, Bytes48, Bytes96};
@@ -102,8 +99,7 @@ pub fn verify_message(pubkey: &Bytes48, msg: &[u8], signature: &Bytes96) -> bool
     sig.verify(true, msg, ETH2_BLS_DST, &[], &pk, true) == BLST_ERROR::BLST_SUCCESS
 }
 
-/// Ethereum Altair+ `eth_fast_aggregate_verify` (gated to test/host suites to keep TA TCB minimal).
-#[cfg(any(test, feature = "test-utils"))]
+/// Ethereum Altair+ `eth_fast_aggregate_verify`.
 pub fn eth_fast_aggregate_verify(pubkeys: &[Bytes48], msg: &[u8], signature: &Bytes96) -> bool {
     if pubkeys.is_empty() {
         return *signature == G2_POINT_AT_INFINITY;
@@ -111,7 +107,6 @@ pub fn eth_fast_aggregate_verify(pubkeys: &[Bytes48], msg: &[u8], signature: &By
     fast_aggregate_verify(pubkeys, msg, signature)
 }
 
-#[cfg(any(test, feature = "test-utils"))]
 pub fn fast_aggregate_verify(pubkeys: &[Bytes48], msg: &[u8], signature: &Bytes96) -> bool {
     if pubkeys.is_empty() {
         return false;
@@ -133,7 +128,6 @@ pub fn fast_aggregate_verify(pubkeys: &[Bytes48], msg: &[u8], signature: &Bytes9
     sig.verify(true, msg, ETH2_BLS_DST, &[], &agg.to_public_key(), true) == BLST_ERROR::BLST_SUCCESS
 }
 
-#[cfg(any(test, feature = "test-utils"))]
 pub fn aggregate_verify(pubkeys: &[Bytes48], msgs: &[&[u8]], signature: &Bytes96) -> bool {
     if pubkeys.is_empty() || pubkeys.len() != msgs.len() {
         return false;

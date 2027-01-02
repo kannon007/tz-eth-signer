@@ -181,6 +181,3 @@ pub trait MonotonicClock {
     /// Returns strictly non-decreasing Secure World boot-relative milliseconds.
     fn now_ms(&self) -> u64;
 }
-
-#[cfg(any(test, feature = "test-utils"))]
-pub use crate::ledger::test_storage as test_harness;

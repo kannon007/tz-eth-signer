@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/tz-signer-wire",
     "crates/tz-signer-core",
+    "crates/tz-test-support",
     "crates/tz-signer-http",
     "crates/tz-admin-cli",
     "crates/tz-signer-tests",

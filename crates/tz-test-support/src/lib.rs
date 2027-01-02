@@ -1,12 +1,18 @@
-//! In-memory deterministic `SecureStorage`, DRBG, and monotonic clock for zero-mock tests.
+#![no_std]
+#![forbid(unsafe_code)]
+
+//! In-memory deterministic `SecureStorage`, DRBG, and monotonic clocks for zero-mock tests.
+
+extern crate alloc;
 
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use core::cell::Cell;
+use core::sync::atomic::{AtomicU64, Ordering};
 use sha2::{Digest, Sha256};
 
-use super::storage::{EntropySource, MonotonicClock, RawObjectState, SecureStorage, StorageSlot};
-use crate::crypto::CryptoError;
+use tz_signer_core::crypto::CryptoError;
+use tz_signer_core::{EntropySource, MonotonicClock, RawObjectState, SecureStorage, StorageSlot};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MemoryStorageError;
@@ -224,7 +230,7 @@ impl EntropySource for DeterministicTestRng {
     }
 }
 
-/// Controllable monotonic millisecond clock for burst-guard tests.
+/// Controllable single-threaded monotonic millisecond clock for burst-guard tests.
 #[derive(Debug, Default)]
 pub struct TestMonotonicClock {
     ms: Cell<u64>,
@@ -232,7 +238,9 @@ pub struct TestMonotonicClock {
 
 impl TestMonotonicClock {
     pub fn new(start_ms: u64) -> Self {
-        Self { ms: Cell::new(start_ms) }
+        Self {
+            ms: Cell::new(start_ms),
+        }
     }
 
     pub fn advance_ms(&self, delta: u64) {
@@ -247,5 +255,73 @@ impl TestMonotonicClock {
 impl MonotonicClock for TestMonotonicClock {
     fn now_ms(&self) -> u64 {
         self.ms.get()
+    }
+}
+
+/// Thread-safe (`Send + Sync`) controllable monotonic millisecond clock for async/multi-thread
+/// HTTP, CLI, and core integration tests.
+#[derive(Debug, Default)]
+pub struct AtomicClock(AtomicU64);
+
+impl AtomicClock {
+    pub fn new(ms: u64) -> Self {
+        Self(AtomicU64::new(ms))
+    }
+
+    pub fn advance(&self, delta: u64) {
+        self.0.fetch_add(delta, Ordering::Relaxed);
+    }
+
+    pub fn advance_ms(&self, delta: u64) {
+        self.advance(delta);
+    }
+
+    pub fn set_ms(&self, val: u64) {
+        self.0.store(val, Ordering::Relaxed);
+    }
+}
+
+impl MonotonicClock for AtomicClock {
+    fn now_ms(&self) -> u64 {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_send_sync<T: Send + Sync>() {}
+
+    #[test]
+    fn atomic_and_monotonic_clocks_and_storage_work() {
+        assert_send_sync::<AtomicClock>();
+        let ac = AtomicClock::new(100);
+        assert_eq!(ac.now_ms(), 100);
+        ac.advance(25);
+        assert_eq!(ac.now_ms(), 125);
+        ac.advance_ms(75);
+        assert_eq!(ac.now_ms(), 200);
+        ac.set_ms(500);
+        assert_eq!(ac.now_ms(), 500);
+
+        let mc = TestMonotonicClock::new(10);
+        mc.advance_ms(5);
+        assert_eq!(mc.now_ms(), 15);
+        mc.set_ms(99);
+        assert_eq!(mc.now_ms(), 99);
+
+        let mut rng = DeterministicTestRng::new([0x42; 32]);
+        let mut a = [0u8; 32];
+        let mut b = [0u8; 32];
+        rng.fill_random(&mut a).unwrap();
+        rng.fill_random(&mut b).unwrap();
+        assert_ne!(a, b);
+
+        let mut st = MemoryStorage::new();
+        assert_eq!(st.load_slot(StorageSlot::Vault).unwrap(), None);
+        st.commit_slot(StorageSlot::Vault, b"abc").unwrap();
+        assert_eq!(st.total_commits(), 1);
+        assert_eq!(st.snapshot_slot(StorageSlot::Vault).as_deref(), Some(b"abc".as_slice()));
     }
 }

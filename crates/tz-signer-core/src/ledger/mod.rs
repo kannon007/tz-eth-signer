@@ -1,8 +1,6 @@
 pub mod bls_eip3076;
 pub mod storage;
 pub mod swm_codec;
-#[cfg(any(test, feature = "test-utils"))]
-pub mod test_storage;
 
 pub use bls_eip3076::{BlsSlashingRecord, InterchangeImportResult, SlashingError};
 pub use storage::{

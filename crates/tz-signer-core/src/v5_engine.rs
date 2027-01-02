@@ -42,6 +42,10 @@ use tz_signer_wire::{AdminCommandEnvelopeV25, MAX_WIRE_MESSAGE_SIZE};
 /// Maximum framed byte length attested on Secure World UART1 for whole-board freeze/re-export.
 pub const V25_UART_LOG_MAX_BOARD_BYTES: usize = 32_768;
 
+/// Maximum framed output byte length for `CMD_FINALIZE_BATCH_V25` (covers both XMSS and VRF
+/// height-10 roots without truncating UART1 attestation or hitting `ShortBuffer`).
+pub const V25_FINALIZE_BATCH_MAX_OUTPUT_BYTES: usize = 2048;
+
 /// Returns `true` iff `cmd_id` belongs to the 15 V5 commands (`0x0009..=0x0017`).
 pub const fn is_v25_cmd(cmd_id: u32) -> bool {
     matches!(cmd_id, CMD_INIT_V25..=CMD_EXPORT_VRF_LEVEL10_ROOTS_V25)
@@ -87,7 +91,8 @@ pub fn min_output_capacity_v25(
                 Err(_) => 64,
             },
             CMD_GENERATE_VALIDATOR_V25 | CMD_FINALIZE_TREE_V25 | CMD_EXPORT_LEVEL10_ROOTS_V25 => 512,
-            CMD_FINALIZE_BATCH_V25 | CMD_EXPORT_VRF_LEVEL10_ROOTS_V25 => 1024,
+            CMD_FINALIZE_BATCH_V25 => V25_FINALIZE_BATCH_MAX_OUTPUT_BYTES,
+            CMD_EXPORT_VRF_LEVEL10_ROOTS_V25 => 1024,
             CMD_EIP8559_EXPORT_V25 | CMD_REVEAL_VRF_V25 => 1536,
             CMD_GET_FROZEN_BUNDLE_V25 => 512usize
                 .saturating_add(slots.saturating_mul(640))
@@ -380,5 +385,34 @@ impl<S: SecureStorage, E: EntropySource, C: MonotonicClock> SignerEngine<S, E, C
         req: &ExportVrfLevel10RootsRequestV25,
     ) -> Result<ExportVrfLevel10RootsResponseV25, TaError> {
         execute_export_vrf_level10_roots_v5(self.v5_store(), req)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tz_signer_wire::CMD_FINALIZE_BATCH_V25;
+
+    #[test]
+    fn min_output_capacity_v25_finalize_batch_and_vrf_roots_caps() {
+        #[cfg(feature = "v25-dev-unlocked")]
+        {
+            assert_eq!(
+                min_output_capacity_v25(CMD_FINALIZE_BATCH_V25, &[], 0),
+                Some(V25_FINALIZE_BATCH_MAX_OUTPUT_BYTES)
+            );
+            assert_eq!(
+                min_output_capacity_v25(CMD_EXPORT_VRF_LEVEL10_ROOTS_V25, &[], 0),
+                Some(1024)
+            );
+        }
+        #[cfg(not(feature = "v25-dev-unlocked"))]
+        {
+            assert_eq!(min_output_capacity_v25(CMD_FINALIZE_BATCH_V25, &[], 0), Some(64));
+            assert_eq!(
+                min_output_capacity_v25(CMD_EXPORT_VRF_LEVEL10_ROOTS_V25, &[], 0),
+                Some(64)
+            );
+        }
     }
 }

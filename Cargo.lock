@@ -1600,6 +1600,7 @@ dependencies = [
  "tz-signer-core",
  "tz-signer-http",
  "tz-signer-wire",
+ "tz-test-support",
  "unicode-normalization",
  "ureq",
  "zeroize",
@@ -1621,8 +1622,8 @@ dependencies = [
  "serde",
  "sha2",
  "subtle",
- "tz-signer-core",
  "tz-signer-wire",
+ "tz-test-support",
  "tz-v5",
  "x25519-dalek",
  "zeroize",
@@ -1656,6 +1657,7 @@ dependencies = [
  "tower",
  "tz-signer-core",
  "tz-signer-wire",
+ "tz-test-support",
  "zeroize",
 ]
 
@@ -1674,6 +1676,7 @@ dependencies = [
  "tz-signer-core",
  "tz-signer-http",
  "tz-signer-wire",
+ "tz-test-support",
 ]
 
 [[package]]
@@ -1683,6 +1686,15 @@ dependencies = [
  "postcard",
  "serde",
  "zeroize",
+]
+
+[[package]]
+name = "tz-test-support"
+version = "0.6.0"
+dependencies = [
+ "sha2",
+ "tz-signer-core",
+ "tz-signer-wire",
 ]
 
 [[package]]
