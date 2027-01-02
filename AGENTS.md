@@ -4,7 +4,7 @@ This file governs all AI agents and contributors working on `tz-eth-signer` acro
 
 ## 1. Source of Truth
 1. **Architecture**: [`docs/ARCHITECTURE_V5.md`](docs/ARCHITECTURE_V5.md) governs the V5 Clean-Slate engine, multi-object RPMB storage, EIP-8483/LIP-46, `leanVRF`, Izar 6 consensus duties, and native `#13059` EIP-8559 handover; [`docs/ARCHITECTURE_V4.md`](docs/ARCHITECTURE_V4.md) covers the active default production V4.1 BLS engine (legacy V4 PQ retired in `v0.6.0`).
-2. **Verification & Formal Evidence**: [`audit/v5_validation_report.md`](audit/v5_validation_report.md), [`audit/v5_gap_report.md`](audit/v5_gap_report.md), [`formal/README.md`](formal/README.md), and [`docs/V5_V25_MIGRATION.md`](docs/V5_V25_MIGRATION.md) record live QEMU ARMv8 OP-TEE acceptance, TLA+/TLC proofs, G1–G6 status, and measured S-EL0 telemetry. Historical plans and pre-remediation specs live in [`docs/archive/`](docs/archive/V5_P0_REMEDIATION_SPEC.md).
+2. **Verification & Formal Evidence**: [`audit/v5_validation_report.md`](audit/v5_validation_report.md), [`audit/v5_gap_report.md`](audit/v5_gap_report.md), [`formal/README.md`](formal/README.md), and [`docs/V5_V25_MIGRATION.md`](docs/V5_V25_MIGRATION.md) record live QEMU ARMv8 OP-TEE acceptance, TLA+/TLC proofs, G1–G6 status, and measured S-EL0 telemetry. Historical plans and pre-remediation specs are preserved at git tag `v0.6.0`.
 3. **Threat Model & Operations**: [`docs/THREAT-MODEL.md`](docs/THREAT-MODEL.md) and [`docs/OPERATOR_GUIDE.md`](docs/OPERATOR_GUIDE.md) define security boundaries and Day-0..Day-3 workflows.
 
 ## 2. Hard Architectural Guardrails

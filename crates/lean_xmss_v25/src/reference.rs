@@ -1,5 +1,5 @@
 //! The reference implementation's own known answers, <https://github.com/ethereum/lean-xmss>, in
-//! `tests/lean_xmss/reference.hex`: each line a name, a verdict, then a public key, a message and a signature in hex,
+//! `test-vectors/lean_xmss/reference.hex`: each line a name, a verdict, then a public key, a message and a signature in hex,
 //! or `@base`, an earlier line, and each field's changed bytes as `offset:hex`. Verification runs without std;
 //! signing needs it.
 
@@ -20,7 +20,7 @@ fn unhex(hex: &str) -> Vec<u8> {
 
 fn cases() -> Vec<Case> {
     let mut cases: Vec<Case> = Vec::new();
-    for line in include_str!("../tests/lean_xmss/reference.hex")
+    for line in include_str!("../../../test-vectors/lean_xmss/reference.hex")
         .lines()
         .filter(|l| !l.starts_with('#'))
     {

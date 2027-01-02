@@ -2,7 +2,7 @@
 
 - **Repository**: `arm-tz-eth-signer-v5` (`v0.5.0-rc.3` release-candidate codebase, `4d4047d` through Wave 3A target-board-bound handover `7473ba89`)
 - **Audit Scope**: Full live source-code review, Clean-Slate V5 remediation, and live 3-phase ARMv8 OP-TEE QEMU acceptance across `keccak256_v25`, `lean_xmss_v25`, `tz-v5`, `tz-signer-wire`, `tz-signer-core`, `tz-signer-ta`, `tz-signer-http`, `tz-admin-cli`, `optee/qemu-harness`, `optee/patches`, and `optee/scripts`.
-- **Remediation Spec**: [`docs/archive/V5_P0_REMEDIATION_SPEC.md`](../docs/archive/V5_P0_REMEDIATION_SPEC.md)
+- **Remediation Spec**: `docs/archive/V5_P0_REMEDIATION_SPEC.md` (archived at git tag `v0.6.0`)
 - **Live Validation Report**: [`audit/v5_validation_report.md`](./v5_validation_report.md)
 
 ---
@@ -78,7 +78,7 @@ All findings from the original audit and subsequent independent deep/post-commit
 
 ## 3. Historical Detailed Findings (Original Pre-Fix Evidence Archive)
 
-> All findings below (`P0-1..P0-11`, `P1-1..P1-10`, `P2-1..P2-4`, `P3-1..P3-3`) were identified in the pre-remediation codebase and are now **FIXED** across Commits 1–8 per Section 1 and [`docs/archive/V5_P0_REMEDIATION_SPEC.md`](../docs/archive/V5_P0_REMEDIATION_SPEC.md). Retained below for full audit traceability.
+> All findings below (`P0-1..P0-11`, `P1-1..P1-10`, `P2-1..P2-4`, `P3-1..P3-3`) were identified in the pre-remediation codebase and are now **FIXED** across Commits 1–8 per Section 1 and `docs/archive/V5_P0_REMEDIATION_SPEC.md` (archived at git tag `v0.6.0`). Retained below for full audit traceability.
 
 ### P0 — Critical / Production Blockers (Historical Pre-Fix Archive)
 
