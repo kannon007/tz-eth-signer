@@ -197,7 +197,7 @@ mod round5 {
     use std::io::{pipe, Read, Write};
     use std::net::TcpListener;
     use std::process::{Command, Stdio};
-    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
     use std::thread;
     use std::time::Duration;
@@ -208,19 +208,12 @@ mod round5 {
         sanitize_low_sensitivity_diag, DIAG_LOG_ENV, DIAG_STDOUT_PREFIX, EXIT_CODE_ERROR,
         EXIT_CODE_STDERR_FAILED, EXIT_CODE_USAGE, MAX_DIAG_LEN, REDACTED_URL,
     };
-    use tz_signer_core::ledger::storage::test_harness::{DeterministicTestRng, MemoryStorage};
-    use tz_signer_core::{MonotonicClock, SignerEngine};
+    use tz_signer_core::SignerEngine;
     use tz_signer_http::transport::{InProcessTransport, TeeTransport};
     use tz_signer_wire::CMD_GET_STATUS;
+    use tz_test_support::{AtomicClock, DeterministicTestRng, MemoryStorage};
 
     const BIN: &str = env!("CARGO_BIN_EXE_tz-admin-cli");
-
-    struct AtomicClock(AtomicU64);
-    impl MonotonicClock for AtomicClock {
-        fn now_ms(&self) -> u64 {
-            self.0.load(Ordering::Relaxed)
-        }
-    }
 
     fn broken_pipe_writer() -> Stdio {
         let (rx, tx) = pipe().expect("create OS pipe");
@@ -510,7 +503,7 @@ mod round5 {
         let eng = SignerEngine::open(
             MemoryStorage::new(),
             DeterministicTestRng::new([0x21; 32]),
-            AtomicClock(AtomicU64::new(50_000)),
+            AtomicClock::new(50_000),
         )
         .expect("open real SignerEngine");
         let tr = InProcessTransport::new(eng);

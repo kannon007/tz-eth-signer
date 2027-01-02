@@ -224,6 +224,7 @@ pub struct InitResponseV25 {
 }
 
 /// Complete V5 governance actions authenticated by M-of-N v25 admin signers.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum AdminActionV25 {
     RotatePolicy(RotatePolicyV25),

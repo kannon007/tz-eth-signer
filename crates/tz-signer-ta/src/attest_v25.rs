@@ -10,7 +10,9 @@ use tz_signer_wire::pq_v25_ext::{Eip8559ExportResponseV25, Eip8559ImportResponse
 #[cfg(feature = "v25-dev-unlocked")]
 use tz_signer_wire::pq_v25_handover::Eip8559BoardFreezeResponseV25;
 #[cfg(feature = "v25-dev-unlocked")]
-use tz_signer_core::v5_engine::V25_UART_LOG_MAX_BOARD_BYTES;
+use tz_signer_core::v5_engine::{
+    V25_FINALIZE_BATCH_MAX_OUTPUT_BYTES, V25_UART_LOG_MAX_BOARD_BYTES,
+};
 use tz_signer_core::v5_engine::{is_v25_cmd, min_output_capacity_v25 as core_min_output_capacity_v25};
 #[cfg(feature = "v25-dev-unlocked")]
 use tz_signer_wire::{
@@ -281,37 +283,46 @@ pub fn log_public_attestation_v25(
                     }
                 }
             }
-            CMD_FINALIZE_BATCH_V25 if output_framed.len() <= 1024 => {
-                if let Ok(TaResult::Ok(resp)) =
-                    decode_frame::<TaResult<FinalizeBatchResponseV25>>(output_framed)
-                {
-                    if resp.finalized {
-                        if let Some(buf) = resp
-                            .xmss_pk
-                            .as_ref()
-                            .and_then(|pk| hex40(pk.as_bytes()))
-                        {
-                            if let Ok(hex) = core::str::from_utf8(&buf) {
-                                trace_println!(
-                                    "[tz-signer-ta] FinalizeBatchV25 committed={} next_chunk={} next_subchunk={} finalized={} xmss_pk=0x{} err={:?}",
-                                    resp.committed,
-                                    resp.next_chunk,
-                                    resp.next_subchunk,
-                                    resp.finalized,
-                                    hex,
-                                    resp.error
-                                );
-                                return true;
+            CMD_FINALIZE_BATCH_V25 => {
+                if output_framed.len() <= V25_FINALIZE_BATCH_MAX_OUTPUT_BYTES {
+                    if let Ok(TaResult::Ok(resp)) =
+                        decode_frame::<TaResult<FinalizeBatchResponseV25>>(output_framed)
+                    {
+                        if resp.finalized {
+                            if let Some(buf) = resp
+                                .xmss_pk
+                                .as_ref()
+                                .and_then(|pk| hex40(pk.as_bytes()))
+                            {
+                                if let Ok(hex) = core::str::from_utf8(&buf) {
+                                    trace_println!(
+                                        "[tz-signer-ta] FinalizeBatchV25 committed={} next_chunk={} next_subchunk={} finalized={} vrf_roots={} xmss_pk=0x{} err={:?}",
+                                        resp.committed,
+                                        resp.next_chunk,
+                                        resp.next_subchunk,
+                                        resp.finalized,
+                                        resp.vrf_level10_roots.len(),
+                                        hex,
+                                        resp.error
+                                    );
+                                    return true;
+                                }
                             }
                         }
+                        trace_println!(
+                            "[tz-signer-ta] FinalizeBatchV25 committed={} next_chunk={} next_subchunk={} finalized={} vrf_roots={} err={:?}",
+                            resp.committed,
+                            resp.next_chunk,
+                            resp.next_subchunk,
+                            resp.finalized,
+                            resp.vrf_level10_roots.len(),
+                            resp.error
+                        );
                     }
+                } else {
                     trace_println!(
-                        "[tz-signer-ta] FinalizeBatchV25 committed={} next_chunk={} next_subchunk={} finalized={} err={:?}",
-                        resp.committed,
-                        resp.next_chunk,
-                        resp.next_subchunk,
-                        resp.finalized,
-                        resp.error
+                        "[tz-signer-ta] FinalizeBatchV25 WARN output_len={} exceeds UART log cap",
+                        output_framed.len()
                     );
                 }
             }

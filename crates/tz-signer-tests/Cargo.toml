@@ -9,7 +9,8 @@ description = "Zero-mock verification suite for tz-eth-signer (default BLS-only 
 
 [dependencies]
 tz-signer-wire = { workspace = true }
-tz-signer-core = { workspace = true, features = ["test-utils"] }
+tz-signer-core = { workspace = true }
+tz-test-support = { path = "../tz-test-support" }
 tz-signer-http = { path = "../tz-signer-http", optional = true }
 ed25519-dalek = { workspace = true }
 postcard = { workspace = true }
@@ -19,6 +20,9 @@ serde_yaml = "0.9"
 hex = "0.4"
 tokio = { version = "1", optional = true, features = ["rt-multi-thread", "macros", "sync", "time"] }
 axum = { version = "0.8", optional = true }
+
+[dev-dependencies]
+blst = { workspace = true }
 
 [features]
 experimental-suites = ["tz-signer-core/experimental-suites"]

@@ -262,8 +262,8 @@ pub fn vrf_prove_pruned(
             .map(|c| c.try_into().unwrap())
             .collect();
         let mut idx = batch as usize;
-        for h in usize::from(VRF_BATCH_LOG)..usize::from(log_lifetime) {
-            path[h] = nodes[idx ^ 1];
+        for slot_node in &mut path[usize::from(VRF_BATCH_LOG)..usize::from(log_lifetime)] {
+            *slot_node = nodes[idx ^ 1];
             let mut next = Vec::with_capacity(nodes.len() / 2);
             for pair in nodes.chunks_exact(2) {
                 next.push(vrf_node(&pair[0], &pair[1]));
@@ -272,8 +272,13 @@ pub fn vrf_prove_pruned(
             idx >>= 1;
         }
     }
-    for h in usize::from(log_lifetime)..VRF_TREE_DEPTH {
-        path[h] = vrf_surrogate(vrf_seed, h as u8, 1);
+    for (h, slot_node) in path
+        .iter_mut()
+        .enumerate()
+        .take(VRF_TREE_DEPTH)
+        .skip(usize::from(log_lifetime))
+    {
+        *slot_node = vrf_surrogate(vrf_seed, h as u8, 1);
     }
 
     let mut proof = [0u8; VRF_PROOF_LEN];

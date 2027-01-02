@@ -20,7 +20,7 @@ fn unhex(hex: &str) -> Vec<u8> {
 /// `b = 2`. `b = 33` fails.
 #[test]
 fn pruned_is_the_specifications_key() {
-    let lines: Vec<Vec<u8>> = include_str!("spec.hex").lines().skip(1).map(unhex).collect();
+    let lines: Vec<Vec<u8>> = include_str!("../../../../test-vectors/lean_xmss/spec.hex").lines().skip(1).map(unhex).collect();
     let seed: SecretKey = std::array::from_fn(|i| 0x80 + i as u8);
     for b in 0..3 {
         let sk = LeanXmssExpandedSecretKey::pruned(&seed, b).unwrap();

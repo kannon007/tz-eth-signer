@@ -123,8 +123,8 @@ Set-Content -Path (Join-Path $out 'rustc-version.txt') -Value $rust
 [void](Invoke-CargoCapture 'workspace-check.txt' @('check', '--workspace', '--locked'))
 
 Write-Host '=== [2/7] G1 dependency-tree isolation across all manifests ==='
-$defaultForbidden = @('\btz-v5\b', '\blean_xmss_v25\b', '\bkeccak256_v25\b', '\btest-utils\b')
-$taHostForbidden = @('\btokio\b', '\bserde_json\b', '\baxum\b', '\brayon\b', '\btest-utils\b', 'feature "std"')
+$defaultForbidden = @('\btz-v5\b', '\blean_xmss_v25\b', '\bkeccak256_v25\b', '\btest-utils\b', '\btz-test-support\b')
+$taHostForbidden = @('\btokio\b', '\bserde_json\b', '\baxum\b', '\brayon\b', '\btest-utils\b', '\btz-test-support\b', 'feature "std"')
 $expRequired = @('\btz-v5\b', '\blean_xmss_v25\b', '\bkeccak256_v25\b')
 $taTarget = 'aarch64-unknown-linux-gnu'
 
@@ -158,7 +158,7 @@ Assert-TreePresent 'ta-tree-dev' $taDevTree $expRequired
 Assert-TreeAbsent 'ta-tree-dev' $taDevTree $taHostForbidden
 
 $qemuDefaultTree = Invoke-CargoCapture 'qemu-tree-default.txt' @('tree', '--manifest-path', 'optee/qemu-harness/Cargo.toml', '-e', 'normal', '--locked')
-Assert-TreeAbsent 'qemu-tree-default' $qemuDefaultTree @('\btz-v5\b', '\blean_xmss_v25\b', '\bkeccak256_v25\b')
+Assert-TreeAbsent 'qemu-tree-default' $qemuDefaultTree @('\btz-v5\b', '\blean_xmss_v25\b', '\bkeccak256_v25\b', '\btz-test-support\b')
 
 Write-Host '=== [3/7] Production PQ fail-closed gate & build default ==='
 $tzV5Lib = Get-Content -LiteralPath (Join-Path $repoRoot 'crates\tz-v5\src\lib.rs') -Raw

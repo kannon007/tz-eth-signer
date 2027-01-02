@@ -11,7 +11,7 @@ use serde_json::Value;
 use tz_signer_core::crypto::admin_auth::validate_ed25519_pk;
 use tz_signer_core::offline_v5::handover::{verify_canonical_used_leaf_ranges, Closed, EIP8559_VERSION};
 use tz_signer_http::api_types::encode_hex_0x;
-use tz_signer_wire::pq_v25::{Erc8517Role, V25_PUBLIC_KEY_LEN};
+use tz_signer_wire::pq_v25::{Erc8517Role, V25_PUBLIC_KEY_LEN, V5_ANCHOR_LEN};
 use tz_signer_wire::pq_v25_ext::{Eip8559ExportResponseV25, Eip8559IntervalV25};
 
 pub const FROZEN_HANDOVER_STDERR_BEGIN: &str = "-----BEGIN TZ-EIP8559-V6-FROZEN-HANDOVER-----";
@@ -102,8 +102,20 @@ pub struct ResolvedEip8559Target {
     pub handover_attestation: Option<ParsedHandoverAttestation>,
 }
 
+fn require_nonzero_field<const N: usize>(
+    val: Option<[u8; N]>,
+    field: &str,
+) -> Result<[u8; N], String> {
+    match val {
+        Some(bytes) if bytes != [0u8; N] => Ok(bytes),
+        _ => Err(format!("frozen EIP-8559 export response missing/zero {field}")),
+    }
+}
+
 /// Converts a TA `Eip8559ExportResponseV25` into a native `#13059` EIP-8559 Draft v6 JSON document.
-pub fn build_eip8559_v6_document(resp: &Eip8559ExportResponseV25) -> Eip8559DocumentV6 {
+pub fn build_eip8559_v6_document(
+    resp: &Eip8559ExportResponseV25,
+) -> Result<Eip8559DocumentV6, String> {
     let used_leaf_ranges = resp
         .closed_intervals
         .iter()
@@ -122,23 +134,45 @@ pub fn build_eip8559_v6_document(resp: &Eip8559ExportResponseV25) -> Eip8559Docu
         _ => Vec::new(),
     };
     let (source_frozen, handover_attestation) = if resp.frozen {
+        let target_device_pk =
+            require_nonzero_field::<32>(resp.target_device_pk, "target_device_pk")?;
+        let target_nonce = require_nonzero_field::<32>(resp.target_nonce, "target_nonce")?;
+        let transfer_id = require_nonzero_field::<32>(resp.transfer_id, "transfer_id")?;
+        let revocation_receipt =
+            require_nonzero_field::<V5_ANCHOR_LEN>(resp.revocation_receipt, "revocation_receipt")?;
+        let source_anchor_gen = match resp.source_anchor_gen {
+            Some(g) if g >= 1 => g,
+            _ => {
+                return Err(
+                    "frozen EIP-8559 export response missing/zero source_anchor_gen".into(),
+                );
+            }
+        };
+        let source_manifest_hash =
+            require_nonzero_field::<32>(resp.source_manifest_hash, "source_manifest_hash")?;
+        let handover_digest =
+            require_nonzero_field::<32>(resp.handover_digest, "handover_digest")?;
+        let handover_attestation_sig = require_nonzero_field::<64>(
+            resp.handover_attestation_sig,
+            "handover_attestation_sig",
+        )?;
         let att = build_optee_handover_attestation(
             &resp.source_device_pk,
-            &resp.target_device_pk.unwrap_or([0u8; 32]),
-            &resp.target_nonce.unwrap_or([0u8; 32]),
-            &resp.transfer_id.unwrap_or([0u8; 32]),
-            &resp.revocation_receipt.unwrap_or([0u8; 48]),
+            &target_device_pk,
+            &target_nonce,
+            &transfer_id,
+            &revocation_receipt,
             &resp.source_init_id,
-            resp.source_anchor_gen.unwrap_or(0),
-            &resp.source_manifest_hash.unwrap_or([0u8; 32]),
-            &resp.handover_digest.unwrap_or([0u8; 32]),
-            &resp.handover_attestation_sig.unwrap_or([0u8; 64]),
+            source_anchor_gen,
+            &source_manifest_hash,
+            &handover_digest,
+            &handover_attestation_sig,
         );
         (Some(true), Some(att))
     } else {
         (None, None)
     };
-    Eip8559DocumentV6 {
+    Ok(Eip8559DocumentV6 {
         metadata: Eip8559MetadataV6 {
             interchange_format_version: EIP8559_VERSION.to_string(),
             genesis_validators_root: encode_hex_0x(&resp.genesis_validators_root),
@@ -151,7 +185,7 @@ pub fn build_eip8559_v6_document(resp: &Eip8559ExportResponseV25) -> Eip8559Docu
             source_frozen,
             handover_attestation,
         }],
-    }
+    })
 }
 
 /// Converts a TA `Eip8559ExportResponseV25` into a native `#13059` EIP-8559 v6 document and enforces
@@ -160,7 +194,7 @@ pub fn build_eip8559_v6_document_for_role(
     resp: &Eip8559ExportResponseV25,
     role: Erc8517Role,
 ) -> Result<Eip8559DocumentV6, String> {
-    let doc = build_eip8559_v6_document(resp);
+    let doc = build_eip8559_v6_document(resp)?;
     if role == Erc8517Role::Builder
         && (!doc.data[0].signed_blocks.is_empty() || !doc.data[0].signed_attestations.is_empty())
     {
@@ -382,10 +416,12 @@ fn opt_hex32(
     }
 }
 
+pub type ConflictWatermarks = (Option<u64>, Option<(u64, u64)>);
+
 pub fn validate_internal_conflicts(
     blocks: &[(u64, Option<[u8; 32]>)],
     atts: &[(u64, u64, Option<[u8; 32]>)],
-) -> Result<(Option<u64>, Option<(u64, u64)>), String> {
+) -> Result<ConflictWatermarks, String> {
     for (i, &(s1, r1)) in blocks.iter().enumerate() {
         for &(s2, r2) in &blocks[i + 1..] {
             if s1 == s2 && (r1.is_none() || r1 != r2) {

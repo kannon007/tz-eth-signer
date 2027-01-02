@@ -5,7 +5,7 @@ Downloads and verifies exact SHA-256 pinned official upstream archives:
   1. eth-clients/slashing-protection-interchange-tests v5.3.0 (38/38 EIP-3076 JSON tests)
   2. ethereum/bls12-381-tests v0.1.2 (98 official BLS12-381 JSON vectors)
   3. ethereum/consensus-specs v1.6.1 general.tar.gz (Altair BLS vectors)
-  4. ethereum/consensus-specs v1.7.0-beta.6 mainnet.tar.gz (1,155 SSZ static cases, Phase0..Gloas)
+  4. ethereum/consensus-specs v1.7.0-beta.6 mainnet.tar.gz (994 SSZ static cases, Phase0..Gloas)
   5. ethereum/remote-signing-api v1.4.0 (OpenAPI schemas & 18 signing request examples)
   6. ethereum/ercs ERCS/erc-2335.md (official EIP-2335 Scrypt & PBKDF2 keystore test vectors)
 
@@ -108,6 +108,7 @@ SSZ_TARGET_CONTAINERS = {
     "ValidatorRegistrationV1",
 }
 FULL_BLOCK_FORKS = {"phase0", "altair"}
+REQUIRED_FORKS = ("phase0", "altair", "bellatrix", "capella", "deneb", "electra", "fulu", "gloas")
 
 
 class _HashReader:
@@ -247,7 +248,14 @@ def fetch_consensus_mainnet() -> None:
                     parts = m.name.split("/")
                     if len(parts) >= 5 and parts[0] == "tests" and parts[1] == "mainnet" and parts[3] == "ssz_static":
                         fork, ctype = parts[2], parts[4]
-                        if (ctype in SSZ_TARGET_CONTAINERS) or (ctype in ("BeaconBlock", "BeaconBlockBody") and fork in FULL_BLOCK_FORKS):
+                        if (
+                            fork in REQUIRED_FORKS
+                            and not m.name.endswith(".ssz_snappy")
+                            and (
+                                (ctype in SSZ_TARGET_CONTAINERS)
+                                or (ctype in ("BeaconBlock", "BeaconBlockBody") and fork in FULL_BLOCK_FORKS)
+                            )
+                        ):
                             f = tf.extractfile(m)
                             if f is not None:
                                 _safe_write(stage_root / "/".join(parts[2:]), f.read(), root=stage_root)
@@ -308,9 +316,8 @@ def verify_local() -> int:
     if len(altair_bls) != 20:
         errors.append(f"Altair BLS (v1.6.1): expected 20 cases, found {len(altair_bls)}")
 
-    required_forks = ["phase0", "altair", "bellatrix", "capella", "deneb", "electra", "fulu", "gloas"]
     ssz_total = 0
-    for fork in required_forks:
+    for fork in REQUIRED_FORKS:
         cases = glob.glob(
             str(VECTORS_DIR / "consensus-spec-tests" / "v1.7.0-beta.6" / "mainnet" / fork / "ssz_static" / "*" / "*" / "*" / "roots.yaml")
         )
@@ -340,7 +347,7 @@ def verify_local() -> int:
         f"EIP-3076={len(eip_files)}/38, "
         f"EIP-2335=2/2 (scrypt+pbkdf2), "
         f"BLS12-381={len(bls_files)}+Altair={len(altair_bls)}, "
-        f"SSZ_static={ssz_total} cases across {len(required_forks)} required forks (Phase0..Gloas), "
+        f"SSZ_static={ssz_total} cases across {len(REQUIRED_FORKS)} required forks (Phase0..Gloas), "
         f"remote-signing-api=v1.4.0"
     )
     return 0

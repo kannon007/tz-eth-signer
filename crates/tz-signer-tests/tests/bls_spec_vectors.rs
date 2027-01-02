@@ -8,14 +8,41 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use blst::min_pk::{AggregatePublicKey, PublicKey, Signature};
+use blst::BLST_ERROR;
 use serde::Deserialize;
-use tz_signer_core::crypto::bls::{
-    aggregate_verify, eth_fast_aggregate_verify, fast_aggregate_verify, validate_public_key,
-    verify_message, BlsSecretKey,
-};
+use tz_signer_core::crypto::bls::{validate_public_key, verify_message, BlsSecretKey, ETH2_BLS_DST};
 use tz_signer_core::crypto::CryptoError;
 use tz_signer_tests::{decode_fixed_hex, decode_hex, require_test_vector};
-use tz_signer_wire::Bytes48;
+use tz_signer_wire::{Bytes48, Bytes96};
+
+const G2_POINT_AT_INFINITY: Bytes96 = {
+    let mut b = [0u8; 96];
+    b[0] = 0xc0;
+    b
+};
+
+fn eth_fast_aggregate_verify(pubkeys: &[Bytes48], msg: &[u8], signature: &Bytes96) -> bool {
+    if pubkeys.is_empty() { return *signature == G2_POINT_AT_INFINITY; }
+    fast_aggregate_verify(pubkeys, msg, signature)
+}
+
+fn fast_aggregate_verify(pubkeys: &[Bytes48], msg: &[u8], signature: &Bytes96) -> bool {
+    if pubkeys.is_empty() { return false; }
+    let Ok(parsed): Result<Vec<PublicKey>, _> = pubkeys.iter().map(validate_public_key).collect() else { return false };
+    let pk_refs: Vec<&PublicKey> = parsed.iter().collect();
+    let Ok(agg) = AggregatePublicKey::aggregate(&pk_refs, false) else { return false };
+    let Ok(sig) = Signature::from_bytes(signature) else { return false };
+    sig.verify(true, msg, ETH2_BLS_DST, &[], &agg.to_public_key(), true) == BLST_ERROR::BLST_SUCCESS
+}
+
+fn aggregate_verify(pubkeys: &[Bytes48], msgs: &[&[u8]], signature: &Bytes96) -> bool {
+    if pubkeys.is_empty() || pubkeys.len() != msgs.len() { return false; }
+    let Ok(parsed): Result<Vec<PublicKey>, _> = pubkeys.iter().map(validate_public_key).collect() else { return false };
+    let pk_refs: Vec<&PublicKey> = parsed.iter().collect();
+    let Ok(sig) = Signature::from_bytes(signature) else { return false };
+    sig.aggregate_verify(true, msgs, ETH2_BLS_DST, &pk_refs, true) == BLST_ERROR::BLST_SUCCESS
+}
 
 #[derive(Deserialize)]
 struct BlsSignVec {

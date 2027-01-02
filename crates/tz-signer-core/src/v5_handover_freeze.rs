@@ -72,6 +72,7 @@ pub struct FreezeBundleRecordV5 {
     pub slots: Vec<FreezeBundleSlotRecordV5>,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn compute_slot_h_handover(
     gvr: Root,
     xmss_pk: [u8; 40],
@@ -313,7 +314,7 @@ pub fn execute_eip8559_freeze_board_v5<S: SecureStorage>(
     if staged_slots.is_empty() {
         return Err(TaError::PolicyViolation);
     }
-    staged_slots.sort_by(|a, b| a.0.cmp(&b.0));
+    staged_slots.sort_by_key(|a| a.0);
 
     // Advance admin_nonce & admin_xmss_last_leaves before freezing anchor.
     store.commit_snapshot(storage, Some(staged_vault), None, None, None)?;

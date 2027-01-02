@@ -4,7 +4,7 @@
 
 **决策**　保留 V5 默认 BLS-only 生产配置（`TA_FEATURES=""`，`HARNESS_FEATURES=""`，G1 零泄露）。V5 Clean-Slate 48 槽引擎（`tz-v5` + `leanXMSS` v0.25/`bindings-v0.26.0` + `leanVRF` `eth-xmss-vrf v0.7.0` + `BootSeal`/`ManifestV5`/`AnchorV5`/`SwmTableV5`/`FreezeBundleRecordV5` + `V5_DATA_VERSION = 8` 原生 `#13059` 单/多槽统一硬件绑定 `DeviceAttestKey` 墓碑交接与独立紧急恢复 + `ERC-8517` SLIP-0010 + 12/29 `EIP-8483`/Lido `LIP-46` + Izar 6 共识职责 + P2-3 双层 mTLS + `TZ-SIGNER-ADMIN-V6` 混合 PQ 治理）已完成实现并通过宿主全量门禁、8/8 TLA+/TLC 形式化校验与隔离 QEMU ARMv8 OP-TEE `4.11.0`（基于文件模拟 RPMB `RPMB_EMU=1`，见 `optee/Dockerfile:71, 106`，区别于物理硬件 eMMC RPMB）Phase 1a..3g + 双向 F4 验收（G1–G5）。生产 PQ 默认关闭（`tz_v5::production_pq_enabled() == false`）。取消 v3 的全顺序选叶：固定叶必须精确命中，允许自由选择时才使用顺序游标；单钥单写者，无法证明历史完整就停签；目标网络、映射和套件未共同冻结（G6）前禁止签真实生产职责。
 
-[执行记录](archive/AI_DEV_PLAN_V5.md)、[P0 修复与协议规范](archive/V5_P0_REMEDIATION_SPEC.md)、[验收证据索引](archive/V5_AUDIT_REPORT.md) 与 [QEMU 验收报告](../audit/v5_validation_report.md) 记录已验证构建、遥测与 QEMU 证据。
+历史归档文档（`AI_DEV_PLAN_V5.md`、`V5_P0_REMEDIATION_SPEC.md`、`V5_AUDIT_REPORT.md`，见 git tag `v0.6.0`）与 [QEMU 验收报告](../audit/v5_validation_report.md) 记录已验证构建、遥测与 QEMU 证据。
 
 ## 1　锁定证据，分别决定兼容性
 

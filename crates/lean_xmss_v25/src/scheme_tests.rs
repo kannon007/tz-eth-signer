@@ -28,7 +28,7 @@ fn known_seed_and_message() -> (SecretKey, Message) {
 
 /// The known answer: seed, message, the full key's public key and its signature at [`KNOWN_LEAF_INDEX`].
 fn known_answer() -> (SecretKey, Message, LeanXmssPublicKey, LeanXmssSignature) {
-    let mut lines = include_str!("../tests/lean_xmss/known_answer.hex").lines().map(unhex);
+    let mut lines = include_str!("../../../test-vectors/lean_xmss/known_answer.hex").lines().map(unhex);
     let pk = LeanXmssPublicKey::from_bytes(&lines.next().unwrap().try_into().unwrap());
     let signature = LeanXmssSignature::from_bytes(&lines.next().unwrap().try_into().unwrap());
     assert_eq!(signature.leaf_index, KNOWN_LEAF_INDEX);
@@ -124,7 +124,7 @@ fn known_answer_rejects() {
     let (_, message, pk, signature) = known_answer();
     let known = [&pk.to_bytes()[..], &message, &signature.to_bytes()].concat();
     let mut off_sums: Vec<usize> = Vec::new();
-    let cases = include_str!("../tests/lean_xmss/known_answer_rejects.hex");
+    let cases = include_str!("../../../test-vectors/lean_xmss/known_answer_rejects.hex");
     assert_eq!(cases.lines().count(), 11);
     for line in cases.lines() {
         let (name, hex) = line.split_once(' ').unwrap();
@@ -180,7 +180,7 @@ fn known_answer_fixtures_are_reproducible() {
     let expected_known = format!("{}\n{}\n", hex(&pkb), hex(&sigb));
     assert_eq!(
         expected_known,
-        include_str!("../tests/lean_xmss/known_answer.hex").replace("\r\n", "\n")
+        include_str!("../../../test-vectors/lean_xmss/known_answer.hex").replace("\r\n", "\n")
     );
     let mut lines = String::new();
     let mut case = |name: &str, pk: &[u8], message: &[u8], sig: &[u8]| {
@@ -217,6 +217,6 @@ fn known_answer_fixtures_are_reproducible() {
     }
     assert_eq!(
         lines,
-        include_str!("../tests/lean_xmss/known_answer_rejects.hex").replace("\r\n", "\n")
+        include_str!("../../../test-vectors/lean_xmss/known_answer_rejects.hex").replace("\r\n", "\n")
     );
 }

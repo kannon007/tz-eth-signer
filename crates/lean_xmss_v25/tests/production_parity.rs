@@ -13,7 +13,7 @@ fn unhex(hex: &str) -> Vec<u8> {
 }
 
 fn known_answer() -> (SecretKey, Message, LeanXmssPublicKey, LeanXmssSignature) {
-    let mut lines = include_str!("lean_xmss/known_answer.hex").lines().map(unhex);
+    let mut lines = include_str!("../../../test-vectors/lean_xmss/known_answer.hex").lines().map(unhex);
     let pk = LeanXmssPublicKey::from_bytes(&lines.next().unwrap().try_into().unwrap());
     let sig = LeanXmssSignature::from_bytes(&lines.next().unwrap().try_into().unwrap());
     assert_eq!(sig.leaf_index(), KNOWN_LEAF_INDEX);

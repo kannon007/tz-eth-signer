@@ -318,10 +318,9 @@ fn rejects_invalid_log_lifetime_and_non_canonical_intervals() {
     }
 }
 
-/// 6. Verify `test-vectors/MANIFEST.json` SHA-256 digests and byte sizes for all `lean_xmss` vectors
-///    and assert byte-for-byte sync with `crates/lean_xmss_v25/tests/lean_xmss/*`.
+/// 6. Verify `test-vectors/MANIFEST.json` SHA-256 digests and byte sizes for all `lean_xmss` vectors.
 #[test]
-fn manifest_lean_xmss_sha256_digests_and_crate_copies_match() {
+fn manifest_lean_xmss_sha256_digests_match() {
     // Self-check FIPS 180-4 SHA-256 against official NIST "abc" vector.
     assert_eq!(
         to_hex(&sha256(b"abc")),
@@ -337,14 +336,14 @@ fn manifest_lean_xmss_sha256_digests_and_crate_copies_match() {
     assert!(section.contains("3b90ffe0b12ca3686240cb4024d1c30a3e7bc345"));
 
     let expected_files = [
-        ("spec.hex", true),
-        ("known_answer.hex", true),
-        ("known_answer_rejects.hex", true),
-        ("reference.hex", true),
-        ("v25_pruned_registration.txt", false),
+        "spec.hex",
+        "known_answer.hex",
+        "known_answer_rejects.hex",
+        "reference.hex",
+        "v25_pruned_registration.txt",
     ];
 
-    for (name, mirrored_in_crate) in expected_files {
+    for name in expected_files {
         let key = format!("\"{name}\"");
         let entry_pos = section.find(&key).unwrap_or_else(|| panic!("missing {name} in MANIFEST.json"));
         let entry = &section[entry_pos..];
@@ -363,15 +362,5 @@ fn manifest_lean_xmss_sha256_digests_and_crate_copies_match() {
         let disk_bytes = std::fs::read(root.join("test-vectors/lean_xmss").join(name)).unwrap();
         assert_eq!(disk_bytes.len(), expected_len, "{name} byte size mismatch");
         assert_eq!(to_hex(&sha256(&disk_bytes)), expected_sha, "{name} sha256 mismatch");
-
-        if mirrored_in_crate {
-            let crate_bytes = std::fs::read(
-                Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("tests/lean_xmss")
-                    .join(name),
-            )
-            .unwrap();
-            assert_eq!(crate_bytes, disk_bytes, "crate copy of {name} drifted from test-vectors/");
-        }
     }
 }

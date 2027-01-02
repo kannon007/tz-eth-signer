@@ -143,10 +143,8 @@ impl SDirV5 {
                         return Err(TaError::StorageError);
                     }
                 }
-                Erc8517Role::Builder => {
-                    if e.vrf_root.is_some() {
-                        return Err(TaError::StorageError);
-                    }
+                Erc8517Role::Builder if e.vrf_root.is_some() => {
+                    return Err(TaError::StorageError);
                 }
                 _ => {}
             }

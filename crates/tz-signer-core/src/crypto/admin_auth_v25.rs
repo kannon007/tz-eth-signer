@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use tz_signer_wire::commands::{
-    AdminCommandEnvelopeV25, InitRequestV25, ADMIN_DOMAIN_PREFIX_V5, ADMIN_DOMAIN_PREFIX_V6,
+    AdminCommandEnvelopeV25, InitRequestV25, ADMIN_DOMAIN_PREFIX_V6,
 };
 use tz_signer_wire::pq_v25::{AdminKeyV25, AdminPolicyV25, AdminSignatureV25};
 use tz_signer_wire::{Bytes32, NetworkClass, Root, MAX_ADMIN_SIGNERS};
@@ -23,24 +23,6 @@ pub fn init_v25_xmss_message(init_id: &[u8; 32]) -> [u8; 40] {
     msg[..32].copy_from_slice(init_id);
     msg[32..40].copy_from_slice(&INIT_V25_XMSS_TAIL);
     msg
-}
-
-/// Legacy 32-byte `TZ-SIGNER-ADMIN-V5` pre-hash (retained solely for legacy-domain rejection tests).
-pub fn compute_admin_signing_digest_v5(
-    gvr: &Root,
-    chain_id: u64,
-    network_class: NetworkClass,
-    nonce: u64,
-    raw_action: &[u8],
-) -> Bytes32 {
-    let mut h = Sha256::new();
-    h.update(ADMIN_DOMAIN_PREFIX_V5);
-    h.update(gvr);
-    h.update(chain_id.to_le_bytes());
-    h.update([network_class as u8]);
-    h.update(nonce.to_le_bytes());
-    h.update(raw_action);
-    h.finalize().into()
 }
 
 /// Canonical 32-byte hardware-bound `TZ-SIGNER-ADMIN-V6` pre-hash binding
@@ -303,6 +285,17 @@ mod tests {
         SigningKey::from_bytes(&[seed; 32]).verifying_key().to_bytes()
     }
 
+    fn legacy_v5_digest(gvr: &Root, chain_id: u64, nc: NetworkClass, nonce: u64, raw: &[u8]) -> Bytes32 {
+        let mut h = Sha256::new();
+        h.update(b"TZ-SIGNER-ADMIN-V5");
+        h.update(gvr);
+        h.update(chain_id.to_le_bytes());
+        h.update([nc as u8]);
+        h.update(nonce.to_le_bytes());
+        h.update(raw);
+        h.finalize().into()
+    }
+
     #[test]
     fn policy_validation_rejects_bad_keys_duplicates_and_zero_xmss() {
         let zero_ed = AdminPolicyV25 {
@@ -354,7 +347,7 @@ mod tests {
         let v4_digest = crate::crypto::admin_auth::compute_admin_signing_digest(
             &[0x11; 32], 1, NetworkClass::Mainnet, 1, &action,
         );
-        let v5_digest = compute_admin_signing_digest_v5(
+        let v5_digest = legacy_v5_digest(
             &[0x11; 32], 1, NetworkClass::Mainnet, 1, &action,
         );
         let v6_digest = compute_admin_signing_digest_v6(

@@ -162,6 +162,9 @@ pub fn derive_erc8517_xmss_seed(
     Some(expand_erc8517_xmss_seed(&acct))
 }
 
+/// Derived `(xmss_seed, Option<vrf_seed>)` pair for an ERC-8517 account.
+pub type Erc8517DerivedSeeds = (Zeroizing<[u8; 32]>, Option<Zeroizing<[u8; 32]>>);
+
 /// Derives `(xmss_seed, Option<vrf_seed>)` along `m/5326'/3600'/chain_id'/role'/account'`.
 /// Returns `Some(vrf_seed)` for `Validator` and `None` for `Builder`.
 pub fn derive_erc8517_seeds(
@@ -169,7 +172,7 @@ pub fn derive_erc8517_seeds(
     chain_id: u64,
     role: Erc8517Role,
     account: u32,
-) -> Option<(Zeroizing<[u8; 32]>, Option<Zeroizing<[u8; 32]>>)> {
+) -> Option<Erc8517DerivedSeeds> {
     let acct = derive_erc8517_account_seed(master_seed, chain_id, role, account)?;
     let xmss = expand_erc8517_xmss_seed(&acct);
     let vrf = match role {

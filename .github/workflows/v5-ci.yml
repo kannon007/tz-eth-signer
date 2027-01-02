@@ -406,7 +406,7 @@ jobs:
           set -euo pipefail
           for pkg in tz-signer-core tz-signer-wire tz-signer-http tz-admin-cli; do
             tree=$(cargo +1.96.0 tree -p "$pkg" -e normal --locked)
-            if echo "$tree" | grep -Eq 'tz-v5|lean_xmss_v25|keccak256_v25|test-utils'; then
+            if echo "$tree" | grep -Eq 'tz-v5|lean_xmss_v25|keccak256_v25|test-utils|tz-test-support'; then
               echo "G1 violation in default $pkg tree" >&2
               exit 1
             fi
@@ -417,10 +417,10 @@ jobs:
 
           TARGET = "aarch64-unknown-linux-gnu"
           DEFAULT_FORBIDDEN = re.compile(
-              r'\b(?:tz-v5|lean_xmss_v25|keccak256_v25|tokio|serde_json|axum|rayon|test-utils)\b|feature "std"'
+              r'\b(?:tz-v5|lean_xmss_v25|keccak256_v25|tokio|serde_json|axum|rayon|test-utils|tz-test-support)\b|feature "std"'
           )
           EXP_FORBIDDEN = re.compile(
-              r'\b(?:tokio|serde_json|axum|rayon|test-utils)\b|feature "std"'
+              r'\b(?:tokio|serde_json|axum|rayon|test-utils|tz-test-support)\b|feature "std"'
           )
           EXP_REQUIRED = ("tz-v5", "lean_xmss_v25", "keccak256_v25")
 
@@ -498,7 +498,7 @@ jobs:
           PY
 
           qemu_def=$(cargo +1.96.0 tree --manifest-path optee/qemu-harness/Cargo.toml -e normal --locked)
-          if echo "$qemu_def" | grep -Eq 'tz-v5|lean_xmss_v25|keccak256_v25'; then
+          if echo "$qemu_def" | grep -Eq 'tz-v5|lean_xmss_v25|keccak256_v25|tz-test-support'; then
             echo "G1 violation in default qemu-harness tree" >&2
             exit 1
           fi

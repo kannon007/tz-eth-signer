@@ -59,7 +59,6 @@ pub const CMD_EXPORT_VRF_LEVEL10_ROOTS_V25: u32 = 0x0017;
 
 // Domain separation prefixes
 pub const ADMIN_DOMAIN_PREFIX: &[u8] = b"TZ-SIGNER-ADMIN-V4";
-pub const ADMIN_DOMAIN_PREFIX_V5: &[u8] = b"TZ-SIGNER-ADMIN-V5";
 pub const ADMIN_DOMAIN_PREFIX_V6: &[u8] = b"TZ-SIGNER-ADMIN-V6";
 pub const INIT_V25_DOMAIN_PREFIX: &[u8] = b"TZ-INIT-V25";
 pub const INIT_ID_V5_DOMAIN_PREFIX: &[u8] = b"TZ-INIT-ID-V5";

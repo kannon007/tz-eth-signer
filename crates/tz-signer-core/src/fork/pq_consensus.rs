@@ -206,12 +206,3 @@ pub fn bls_payload_lease_slot(
         SigningPayload::Deposit { .. } => Ok(None),
     }
 }
-
-/// Returns only the lease epoch for a BLS payload (delegates to `bls_payload_lease_slot`).
-pub fn bls_payload_lease_epoch(
-    payload: &SigningPayload,
-    policy: &PolicyConfig,
-    spe: u64,
-) -> Result<Option<u64>, TaError> {
-    Ok(bls_payload_lease_slot(payload, policy, spe)?.map(|(_, ep)| ep))
-}

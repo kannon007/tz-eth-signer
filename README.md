@@ -19,6 +19,8 @@ Hardware-isolated Ethereum validator remote signer built for **Arm TrustZone + O
 | **V5 PQ (`leanXMSS` + `leanVRF` + `#13059`)** | Full host suite (`298/298`) + **8/8** TLA+/TLC formal checks + 4 interop verifiers + live QEMU Phases `1a..3g` | Milestone 1 hardware bring-up + G6 network parameter freeze (`production_pq_enabled()` stays `false`) |
 | **`b = 32` (`2^32`) Streaming Ceremony** | Live QEMU subchunks `0..=4` + cold reboot resume + premature promote refusal; tail-4095/promote/22-node `upper_path`/`u32::MAX` verified zero-mock on identical `SignerEngine`/HTTP/CLI | Full on-board endurance & multi-week ceremony run on physical eMMC RPMB |
 | **Hardware Key & TA Signing Policy** | Reference builds dev-signed with `default_ta.pem` (**never deploy**); `REQUIRE_PROD_TA_SIGN_KEY=1` enforced (`exit 2`) | Mandatory offline/HSM `TA_SIGN_KEY` + hardware-fused RPMB OTP key |
+| **Layer B CL Container (`ChainSafe/lodestar` `orb-devnet-2`)** | **Upstream-blocked for live direct connect**: upstream `ChainSafe/lodestar` `orb-devnet-2` has not yet merged the `40 B` `leanXMSS` / `PQ_VRF_PROOF` remote-signer adapter patch. Core Layer A interop is verified across 3 independent upstream references by `scripts/verify_izar_cl_interop.py`. | Live container integration unlocks once upstream merges 40 B `leanXMSS` + `PQ_VRF_PROOF` remote-signer support |
+| **`IntraBootBurstGuard` Volatility** | State resides solely in Secure World RAM; cold reboot / power loss clears the token bucket and re-anchors to RPMB-persisted `persisted_hi.max(lease_min_slot)` (allowing up to `spe` slots of catch-up per boot; no cross-reboot rate persistence). Anti-slashing floor remains enforced by RPMB watermarks and `EpochLease`. | Identical RAM-only burst-guard semantics on silicon; anti-slashing safety stays anchored in hardware eMMC RPMB |
 
 ## Workspace Layout
 
@@ -83,7 +85,7 @@ Built twice consecutively in isolated Option-B `:ro` Docker workspaces (`TA_VERS
 
 - **Architecture**: [`docs/ARCHITECTURE_V5.md`](docs/ARCHITECTURE_V5.md) (V5 Clean-Slate PQ) · [`docs/ARCHITECTURE_V4.md`](docs/ARCHITECTURE_V4.md) (Production BLS V4.1) · [`docs/V5_V25_MIGRATION.md`](docs/V5_V25_MIGRATION.md)
 - **Operations & Security**: [`docs/OPERATOR_GUIDE.md`](docs/OPERATOR_GUIDE.md) · [`docs/THREAT-MODEL.md`](docs/THREAT-MODEL.md) · [`optee/README.md`](optee/README.md)
-- **Verification & Formal Proofs**: [`audit/v5_validation_report.md`](audit/v5_validation_report.md) · [`audit/v5_gap_report.md`](audit/v5_gap_report.md) · [`formal/README.md`](formal/README.md) · [`docs/archive/`](docs/archive/V5_AUDIT_REPORT.md)
+- **Verification & Formal Proofs**: [`audit/v5_validation_report.md`](audit/v5_validation_report.md) · [`audit/v5_gap_report.md`](audit/v5_gap_report.md) · [`formal/README.md`](formal/README.md) (historical V4/V5 plans & pre-remediation archives remain available at git tag `v0.6.0`)
 
 ## License
 

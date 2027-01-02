@@ -20,7 +20,7 @@ use tz_admin_cli::commands::execute;
 #[cfg(not(feature = "v25-dev-unlocked"))]
 use tz_signer_core::crypto::admin_auth::X25519SecretKey;
 #[cfg(not(feature = "v25-dev-unlocked"))]
-use tz_signer_core::ledger::storage::test_harness::{DeterministicTestRng, MemoryStorage};
+use tz_test_support::{DeterministicTestRng, MemoryStorage};
 #[cfg(not(feature = "v25-dev-unlocked"))]
 use tz_signer_core::{MonotonicClock, SignerEngine};
 #[cfg(not(feature = "v25-dev-unlocked"))]

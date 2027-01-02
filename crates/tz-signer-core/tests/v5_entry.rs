@@ -7,7 +7,7 @@ mod common;
 use common::*;
 use ed25519_dalek::{Signer as _, SigningKey};
 use tz_signer_core::crypto::{admin_auth, bls, keccak_sponge};
-use tz_signer_core::ledger::storage::test_harness::{
+use tz_test_support::{
     DeterministicTestRng, MemoryStorage, TestMonotonicClock,
 };
 use tz_signer_core::ledger::{pcache_object_id, RawObjectState, V5_F4_PROBE_OBJECTS};
@@ -83,7 +83,7 @@ fn core_crypto_bls_ed25519_x25519_hkdf_pq_psk_and_keccak_sponge() {
             &[None],
             nonce,
             raw_action,
-            &[valid_sig.clone()],
+            std::slice::from_ref(&valid_sig),
         ),
         Ok((1, vec![None]))
     );

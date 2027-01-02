@@ -125,10 +125,12 @@ pub fn dispatch_admin_action_v5<S: SecureStorage, E: EntropySource>(
     }
 }
 
+type RoleBlsKeypair = (Option<[u8; 32]>, Option<[u8; 48]>);
+
 fn generate_bls_for_role<E: EntropySource>(
     entropy: &mut E,
     role: Erc8517Role,
-) -> Result<(Option<[u8; 32]>, Option<[u8; 48]>), TaError> {
+) -> Result<RoleBlsKeypair, TaError> {
     if role != Erc8517Role::Validator {
         return Ok((None, None));
     }

@@ -366,7 +366,10 @@ pub mod vec_fixed_bytes {
 
     #[inline]
     pub const fn max_elements_for_fixed_len(n: usize) -> usize {
-        if n == 0 { 0 } else { MAX_WIRE_MESSAGE_SIZE / n }
+        match MAX_WIRE_MESSAGE_SIZE.checked_div(n) {
+            Some(v) => v,
+            None => 0,
+        }
     }
 
     pub fn serialize<S, const N: usize>(val: &[[u8; N]], ser: S) -> Result<S::Ok, S::Error>

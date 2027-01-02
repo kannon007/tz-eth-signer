@@ -39,7 +39,7 @@ python3 scripts/verify_eip8559_ext.py \
   --local-target-device-pk 0xb84db2b6b08b1d7e74ddc7551dc26f4e2084feb02d9d7c8a95c932d9977f19db
 
 # 3. Upstream leafcheck 0.6.0 backwards-compatibility & old_history verification:
-python3 scripts/verify_leafcheck_compat.py
+python3 scripts/verify_eip8559_ext.py --leafcheck
 
 # 4. Automated Rust deterministic vector parity & CLI handover tests:
 cargo +1.96.0 test -p tz-admin-cli --features experimental-suites,v25-dev-unlocked --test v25_eip8559_v6

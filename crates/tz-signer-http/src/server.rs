@@ -233,7 +233,8 @@ async fn handle_metrics(State(st): State<AppState>) -> Response {
         return StatusCode::NOT_FOUND.into_response();
     }
     let (m, w) = (st.scheduler.metrics(), st.scheduler.witness_cache());
-    let body = format!(
+    #[cfg_attr(not(feature = "experimental-suites"), allow(unused_mut))]
+    let mut body = format!(
         "tz_signer_bls_signed_total {}\n\
          tz_signer_batches_committed_total {}\n\
          tz_signer_batch_items_total {}\n\
@@ -243,10 +244,30 @@ async fn handle_metrics(State(st): State<AppState>) -> Response {
         m.bls_signed.load(Ordering::Relaxed),
         m.batches_committed.load(Ordering::Relaxed),
         m.batch_items_total.load(Ordering::Relaxed),
-        w.mem_hits.load(Ordering::Relaxed),
-        w.disk_cold_loads.load(Ordering::Relaxed),
+        w.mem_hits(),
+        w.disk_cold_loads(),
         m.ta_errors.load(Ordering::Relaxed),
     );
+    #[cfg(feature = "experimental-suites")]
+    {
+        use std::fmt::Write as _;
+        let (xmss, vrf) = (w.v25(), w.v25_vrf());
+        let _ = write!(
+            body,
+            "tz_signer_v25_xmss_witness_mem_hits_total {}\n\
+             tz_signer_v25_xmss_witness_cold_loads_total {}\n\
+             tz_signer_v25_xmss_witness_evictions_total {}\n\
+             tz_signer_v25_vrf_witness_mem_hits_total {}\n\
+             tz_signer_v25_vrf_witness_cold_loads_total {}\n\
+             tz_signer_v25_vrf_witness_evictions_total {}\n",
+            xmss.mem_hits.load(Ordering::Relaxed),
+            xmss.disk_cold_loads.load(Ordering::Relaxed),
+            xmss.evictions.load(Ordering::Relaxed),
+            vrf.mem_hits.load(Ordering::Relaxed),
+            vrf.disk_cold_loads.load(Ordering::Relaxed),
+            vrf.evictions.load(Ordering::Relaxed),
+        );
+    }
     (
         StatusCode::OK,
         [(header::CONTENT_TYPE, "text/plain; version=0.0.4; charset=utf-8")],

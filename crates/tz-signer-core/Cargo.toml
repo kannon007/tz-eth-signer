@@ -16,7 +16,6 @@ experimental-suites = [
 ]
 v25-dev-unlocked = ["experimental-suites"]
 default = []
-test-utils = []
 
 [dependencies]
 tz-v5 = { path = "../tz-v5", default-features = false, optional = true }
@@ -37,4 +36,4 @@ lean_xmss_v25 = { package = "lean_xmss_v25", path = "../lean_xmss_v25", optional
 
 [dev-dependencies]
 getrandom = "0.2.17"
-tz-signer-core = { path = ".", features = ["test-utils"] }
+tz-test-support = { path = "../tz-test-support" }

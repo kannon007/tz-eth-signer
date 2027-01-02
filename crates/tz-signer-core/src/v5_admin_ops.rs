@@ -60,7 +60,7 @@ pub fn execute_rotate_policy_v5<S: SecureStorage>(
                 }
             })
             .collect();
-        retired.retain(|&(rh, _)| !new_hashes.iter().any(|&nh| nh == Some(rh)));
+        retired.retain(|&(rh, _)| !new_hashes.contains(&Some(rh)));
         for (os, &leaf_opt) in staged_vault
             .admin_policy
             .signers
@@ -69,7 +69,7 @@ pub fn execute_rotate_policy_v5<S: SecureStorage>(
         {
             if let (Some(opk), Some(leaf)) = (os.xmss.as_ref(), leaf_opt) {
                 let h = sha256_bytes(opk.as_bytes());
-                if new_hashes.iter().any(|&nh| nh == Some(h)) {
+                if new_hashes.contains(&Some(h)) {
                     continue;
                 }
                 if let Some(existing) = retired.iter_mut().find(|(rh, _)| *rh == h) {
