@@ -116,26 +116,17 @@ fn transport_v25_read_only_and_capacity_contracts() {
     use tz_signer_wire::*;
 
     let cases = [
-        (CMD_INIT_V25, false, 8 * 1024),
-        (CMD_ADMIN_V25, false, 64 * 1024),
-        (CMD_GET_PUBKEYS_V25, true, MAX_WIRE_MESSAGE_SIZE),
-        (CMD_STATUS_V25, true, 16 * 1024),
-        (CMD_GENERATE_VALIDATOR_V25, false, 16 * 1024),
-        (CMD_FINALIZE_TREE_V25, false, 16 * 1024),
-        (CMD_FINALIZE_BATCH_V25, false, 16 * 1024),
-        (CMD_SIGN_BATCH_V25, false, 256 * 1024),
-        (CMD_SIGN_V25, false, 16 * 1024),
-        (CMD_EIP8559_EXPORT_V25, false, 16 * 1024),
-        (CMD_EIP8559_IMPORT_V25, false, 8 * 1024),
-        (CMD_EXPORT_LEVEL10_ROOTS_V25, true, 4 * 1024),
-        (CMD_GET_FROZEN_BUNDLE_V25, true, 64 * 1024),
-        (CMD_REVEAL_VRF_V25, true, 4 * 1024),
+        (CMD_INIT_V25, false, 8 * 1024), (CMD_ADMIN_V25, false, 64 * 1024),
+        (CMD_GET_PUBKEYS_V25, true, MAX_WIRE_MESSAGE_SIZE), (CMD_STATUS_V25, true, 16 * 1024),
+        (CMD_GENERATE_VALIDATOR_V25, false, 16 * 1024), (CMD_FINALIZE_TREE_V25, false, 16 * 1024),
+        (CMD_FINALIZE_BATCH_V25, false, 16 * 1024), (CMD_SIGN_BATCH_V25, false, 256 * 1024),
+        (CMD_SIGN_V25, false, 16 * 1024), (CMD_EIP8559_EXPORT_V25, false, 16 * 1024),
+        (CMD_EIP8559_IMPORT_V25, false, 8 * 1024), (CMD_EXPORT_LEVEL10_ROOTS_V25, true, 4 * 1024),
+        (CMD_GET_FROZEN_BUNDLE_V25, true, 64 * 1024), (CMD_REVEAL_VRF_V25, true, 4 * 1024),
         (CMD_EXPORT_VRF_LEVEL10_ROOTS_V25, true, 4 * 1024),
     ];
     assert_eq!(cases.len(), 15);
-    for (cmd, ro, cap) in cases {
-        assert_eq!((is_read_only_cmd(cmd), output_capacity_for_cmd(cmd)), (ro, cap), "0x{cmd:04x}");
-    }
+    for (cmd, ro, cap) in cases { assert_eq!((is_read_only_cmd(cmd), output_capacity_for_cmd(cmd)), (ro, cap), "0x{cmd:04x}"); }
 }
 
 #[cfg(feature = "experimental-suites")]
@@ -144,38 +135,16 @@ async fn deprecated_v25_parallel_routes_return_404_when_dev_routes_enabled() {
     use axum::body::Body;
     use axum::http::Request;
     use tower::ServiceExt;
-
     let tmp = tempfile::tempdir().unwrap();
     let eng = SignerEngine::open(MemoryStorage::new(), DeterministicTestRng::new([0x21; 32]), TestMonotonicClock::new(0)).unwrap();
-    let sched = GroupCommitScheduler::spawn(
-        Arc::new(InProcessTransport::new(eng)) as Arc<dyn TeeTransport>,
-        Arc::new(WitnessCache::new(tmp.path()).unwrap()),
-        Duration::ZERO,
-    );
-    let cfg = HttpServerConfig { enable_v25_dev_routes: true, ..HttpServerConfig::default() };
-    let app = build_router(sched, &cfg);
+    let sched = GroupCommitScheduler::spawn(Arc::new(InProcessTransport::new(eng)) as Arc<dyn TeeTransport>, Arc::new(WitnessCache::new(tmp.path()).unwrap()), Duration::ZERO);
+    let app = build_router(sched, &HttpServerConfig { enable_v25_dev_routes: true, ..HttpServerConfig::default() });
     let dummy_pk = format!("0x{}", "ab".repeat(40));
-
-    let status_resp = app
-        .clone()
-        .oneshot(Request::builder().method(Method::GET).uri("/api/v1/v25/status").body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    #[cfg(feature = "v25-dev-unlocked")]
-    assert_eq!(status_resp.status(), StatusCode::OK);
-    #[cfg(not(feature = "v25-dev-unlocked"))]
-    assert_ne!(status_resp.status(), StatusCode::NOT_FOUND);
-
-    for (method, uri) in [
-        (Method::GET, "/api/v1/v25/pubkeys".to_string()),
-        (Method::POST, format!("/api/v1/v25/sign/{dummy_pk}")),
-        (Method::POST, format!("/api/v1/v25/vrf/{dummy_pk}")),
-    ] {
-        let resp = app
-            .clone()
-            .oneshot(Request::builder().method(method).uri(&uri).body(Body::empty()).unwrap())
-            .await
-            .unwrap();
+    let status_resp = app.clone().oneshot(Request::builder().method(Method::GET).uri("/api/v1/v25/status").body(Body::empty()).unwrap()).await.unwrap();
+    #[cfg(feature = "v25-dev-unlocked")] assert_eq!(status_resp.status(), StatusCode::OK);
+    #[cfg(not(feature = "v25-dev-unlocked"))] assert_ne!(status_resp.status(), StatusCode::NOT_FOUND);
+    for (method, uri) in [(Method::GET, "/api/v1/v25/pubkeys".to_string()), (Method::POST, format!("/api/v1/v25/sign/{dummy_pk}")), (Method::POST, format!("/api/v1/v25/vrf/{dummy_pk}"))] {
+        let resp = app.clone().oneshot(Request::builder().method(method).uri(&uri).body(Body::empty()).unwrap()).await.unwrap();
         assert_eq!(resp.status(), StatusCode::NOT_FOUND, "deprecated route {uri} must return 404");
     }
 }

@@ -37,7 +37,7 @@ pub(crate) fn run_v25_import_validator(tr: &dyn TeeTransport, args: &V25ImportVa
     let xmss_seed = read_secret_hex32_file(&args.xmss_seed_file, "xmss-seed")?;
     let bls_sk = args.bls_sk_file.as_deref().map(|p| read_secret_hex32_file(p, "bls-sk")).transpose()?;
     let vrf_seed = args.vrf_seed_file.as_deref().map(|p| read_secret_hex32_file(p, "vrf-seed")).transpose()?;
-    let pq_psk = load_optional_secret_hex32(args.pq_psk.pq_psk_file.as_deref(), args.pq_psk.pq_psk_stdin, "pq-psk")?;
+    let pq_psk = load_optional_secret_hex32(args.pq_psk_args.pq_psk_file.as_deref(), args.pq_psk_args.pq_psk_stdin, "pq-psk")?;
 
     let ctx = V25AdminContext::load(tr, &args.auth)?;
     let import_x25519_pk = ctx.st_v25.import_x25519_pk.ok_or("V5 TA did not report import_x25519_pk")?;

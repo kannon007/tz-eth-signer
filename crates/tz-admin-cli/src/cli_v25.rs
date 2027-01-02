@@ -56,7 +56,7 @@ pub struct V25InitArgs {
     #[arg(long, default_value = "full")] pub stage: String,
     /// Optional `TZ-INIT-ID-V5` hex digest checked when resuming `P1..P4`.
     #[arg(long)] pub expected_init_id: Option<String>,
-    #[command(flatten)] pub pq_psk: V25PqPskArgs,
+    #[command(flatten)] pub pq_psk_args: V25PqPskArgs,
     #[command(flatten)] pub auth: AdminAuthArgs,
     #[command(flatten)] pub transport: TransportArgs,
 }
@@ -176,7 +176,7 @@ pub struct V25ImportValidatorArgs {
     #[arg(long)] pub bls_sk_file: Option<PathBuf>,
     /// Optional 0600 file containing 32-byte hex `leanVRF` seed (Validator role only; zero plaintext CLI flag).
     #[arg(long)] pub vrf_seed_file: Option<PathBuf>,
-    #[command(flatten)] pub pq_psk: V25PqPskArgs,
+    #[command(flatten)] pub pq_psk_args: V25PqPskArgs,
     #[command(flatten)] pub auth: AdminAuthArgs,
     #[command(flatten)] pub transport: TransportArgs,
 }

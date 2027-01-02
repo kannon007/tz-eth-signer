@@ -149,7 +149,7 @@ pub fn init_board_opts(
             capella_fork_version: Some(CAPELLA_FV_HEX.into()), allow_voluntary_exit: allow_exit,
             allow_deposit: false, allow_builder_request_auth: false, genesis_time: None,
             stage: "full".into(), expected_init_id: None,
-            pq_psk: V25PqPskArgs { pq_psk_file: None, pq_psk_stdin: false },
+            pq_psk_args: V25PqPskArgs { pq_psk_file: None, pq_psk_stdin: false },
             auth: auth.clone(), transport: dummy_targs(),
         }),
         Some(&tr),

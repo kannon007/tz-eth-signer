@@ -22,7 +22,6 @@ pub const LEGACY_RC1_LAYOUT_ERR: &str =
 
 use crate::ceremony::parse_hex_fixed;
 pub use crate::commands_v25_freeze::build_eip8559_v6_board_document;
-use crate::eip8559_ext_codec::parse_handover_attestation_typed;
 pub use crate::eip8559_ext_codec::{
     build_optee_handover_attestation, parse_handover_attestation,
     verify_handover_digest_matches_entry, HandoverAttestationJson, HandoverTargetBindingJson,
@@ -278,10 +277,13 @@ pub fn validate_internal_conflicts(
 
 #[derive(Deserialize)]
 struct RawEip8559Item {
-    #[serde(flatten)]
-    item: Eip8559DataItemJson,
-    #[serde(default)]
-    tz_handover: Option<Value>,
+    pubkey: String,
+    used_leaf_ranges: Vec<Eip8559LeafRangeJson>,
+    signed_blocks: Vec<Eip8559SignedBlockJson>,
+    signed_attestations: Vec<Eip8559SignedAttestationJson>,
+    #[serde(default)] source_frozen: Option<bool>,
+    #[serde(default)] handover_attestation: Option<Value>,
+    #[serde(default)] tz_handover: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -292,11 +294,10 @@ struct RawEip8559Root {
     #[serde(default)] closed_intervals: Option<IgnoredAny>,
 }
 
-fn parse_entry(gvr: [u8; 32], idx: usize, raw_item: &RawEip8559Item) -> Result<ParsedEip8559Entry, String> {
-    if raw_item.tz_handover.as_ref().is_some_and(|v| !v.is_null()) {
+fn parse_entry(gvr: [u8; 32], idx: usize, item: &RawEip8559Item) -> Result<ParsedEip8559Entry, String> {
+    if item.tz_handover.as_ref().is_some_and(|v| !v.is_null()) {
         return Err(format!("data[{idx}]: legacy private 'tz_handover' extension is unsupported; use native EIP-8559 #13059 source_frozen + handover_attestation"));
     }
-    let item = &raw_item.item;
     let pubkey = parse_hex_fixed::<V25_PUBLIC_KEY_LEN>(&item.pubkey, &format!("data[{idx}].pubkey"))?;
     if pubkey == [0u8; V25_PUBLIC_KEY_LEN] { return Err(format!("data[{idx}].pubkey must not be all-zero")); }
 
@@ -321,15 +322,16 @@ fn parse_entry(gvr: [u8; 32], idx: usize, raw_item: &RawEip8559Item) -> Result<P
     let _ = validate_internal_conflicts(&signed_blocks, &signed_attestations)?;
 
     let source_frozen = item.source_frozen.unwrap_or(false);
-    if source_frozen && item.handover_attestation.is_none() {
+    let att_val = item.handover_attestation.as_ref().filter(|v| !v.is_null());
+    if source_frozen && att_val.is_none() {
         return Err(format!("FROZEN_WITHOUT_ATTESTATION: data[{idx}].source_frozen == true requires handover_attestation"));
     }
-    if !source_frozen && item.handover_attestation.is_some() {
+    if !source_frozen && att_val.is_some() {
         return Err(format!("data[{idx}].handover_attestation requires source_frozen == true"));
     }
-    let handover_attestation = if let Some(ref att) = item.handover_attestation {
+    let handover_attestation = if let Some(att) = att_val {
         verify_canonical_used_leaf_ranges(&pairs).map_err(|e| format!("data[{idx}].used_leaf_ranges non-canonical: {e:?}"))?;
-        let parsed_att = parse_handover_attestation_typed(att)?;
+        let parsed_att = parse_handover_attestation(att)?;
         let mut closed = Closed::default();
         closed.import(&pairs).ok_or_else(|| format!("data[{idx}].used_leaf_ranges exceed 16 canonical segments"))?;
         verify_handover_digest_matches_entry(gvr, pubkey, &closed, &signed_blocks, &signed_attestations, &parsed_att)?;

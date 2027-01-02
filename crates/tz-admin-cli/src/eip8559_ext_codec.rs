@@ -33,14 +33,14 @@ pub struct OpteeRpmbV5EvidenceJson {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct HandoverAttestationJson {
+pub struct HandoverAttestationJson<E = OpteeRpmbV5EvidenceJson> {
     pub attest_schema_version: String,
     pub profile: String,
     pub source_device_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_binding: Option<HandoverTargetBindingJson>,
     pub revocation_receipt: String,
-    pub evidence: OpteeRpmbV5EvidenceJson,
+    pub evidence: E,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,15 +85,20 @@ pub fn build_optee_handover_attestation(
     }
 }
 
-pub(crate) fn parse_handover_attestation_typed(
-    att: &HandoverAttestationJson,
-) -> Result<ParsedHandoverAttestation, String> {
-    if att.attest_schema_version != "1" {
-        return Err(format!("UNSUPPORTED_ATTEST_VERSION: handover_attestation.attest_schema_version '{}' (expected \"1\")", att.attest_schema_version));
+pub fn parse_handover_attestation(val: &Value) -> Result<ParsedHandoverAttestation, String> {
+    let obj = val.as_object().ok_or("handover_attestation: must be a JSON object")?;
+    let ver = obj.get("attest_schema_version").and_then(Value::as_str)
+        .ok_or("handover_attestation: missing string 'attest_schema_version'")?;
+    if ver != "1" {
+        return Err(format!("UNSUPPORTED_ATTEST_VERSION: handover_attestation.attest_schema_version '{ver}' (expected \"1\")"));
     }
-    if att.profile != OPTEE_RPMB_V5_PROFILE {
-        return Err(format!("unsupported handover_attestation.profile '{}' (expected \"{OPTEE_RPMB_V5_PROFILE}\")", att.profile));
+    let prof = obj.get("profile").and_then(Value::as_str)
+        .ok_or("handover_attestation: missing string 'profile'")?;
+    if prof != OPTEE_RPMB_V5_PROFILE {
+        return Err(format!("unsupported handover_attestation.profile '{prof}' (expected \"{OPTEE_RPMB_V5_PROFILE}\")"));
     }
+    let att: HandoverAttestationJson<Value> = serde_json::from_value(val.clone())
+        .map_err(|e| format!("handover_attestation: invalid schema: {e}"))?;
     let source_device_pk = parse_hex_fixed::<32>(&att.source_device_id, "handover_attestation.source_device_id")?;
     validate_canonical_ed25519_pk(&source_device_pk, "handover_attestation.source_device_id")?;
 
@@ -121,7 +126,8 @@ pub(crate) fn parse_handover_attestation_typed(
     if revocation_receipt == [0u8; V5_ANCHOR_LEN] {
         return Err("handover_attestation.revocation_receipt must not be all-zero".into());
     }
-    let ev = &att.evidence;
+    let ev: OpteeRpmbV5EvidenceJson = serde_json::from_value(att.evidence)
+        .map_err(|e| format!("handover_attestation.evidence: invalid optee-rpmb-v5 schema: {e}"))?;
     let source_init_id = parse_hex_fixed::<32>(&ev.source_init_id, "evidence.source_init_id")?;
     let source_anchor_gen = parse_strict_dec::<u64>(&ev.source_anchor_gen, "evidence.source_anchor_gen")?;
     if source_anchor_gen < 1 { return Err("evidence.source_anchor_gen must be >= 1".into()); }
@@ -132,17 +138,10 @@ pub(crate) fn parse_handover_attestation_typed(
         return Err("evidence: zero source_init_id or source_manifest_hash".into());
     }
     Ok(ParsedHandoverAttestation {
-        profile: att.profile.clone(), source_device_pk, target_device_pk, target_nonce,
+        profile: att.profile, source_device_pk, target_device_pk, target_nonce,
         transfer_id, revocation_receipt, source_init_id, source_anchor_gen,
         source_manifest_hash, handover_digest, signature,
     })
-}
-
-pub fn parse_handover_attestation(val: &Value) -> Result<ParsedHandoverAttestation, String> {
-    if !val.is_object() { return Err("handover_attestation: must be a JSON object".into()); }
-    let typed: HandoverAttestationJson = serde_json::from_value(val.clone())
-        .map_err(|e| format!("handover_attestation: invalid schema: {e}"))?;
-    parse_handover_attestation_typed(&typed)
 }
 
 pub fn verify_handover_digest_matches_entry(

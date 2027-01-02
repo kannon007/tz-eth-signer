@@ -1,4 +1,4 @@
-//! Panic-free CLI diagnostics, `url::Url` + secret redaction, and safe `TZ_ADMIN_CLI_DIAG_LOG`.
+//! Panic-free CLI diagnostics, fail-closed `url::Url` + secret redaction, and safe `TZ_ADMIN_CLI_DIAG_LOG`.
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -17,6 +17,12 @@ const SENSITIVE_KEYS: &[&str] = &[
     "token", "secret", "password", "passwd", "pwd", "key", "auth",
     "bearer", "cookie", "seed", "mnemonic", "private", "credential",
 ];
+const RECOVERY_MARKERS: &[&str] = &[
+    "F3(RevokedTombstone)", "--reexport-frozen", "v25-emergency-recover", "frozen", "handover",
+];
+const REDACTED_MARKERS: &[&str] = &[
+    REDACTED_URL, "[REDACTED]", "[REDACTED_HEX]", "[REDACTED_BLOCK]", "[REDACTED_JSON]",
+];
 
 pub fn is_private_unix_mode(mode: u32) -> bool { (mode & 0o077) == 0 }
 
@@ -25,39 +31,89 @@ fn is_sensitive_key(k: &str) -> bool {
     SENSITIVE_KEYS.iter().any(|s| low.contains(s))
 }
 
+fn is_valid_rfc3986_path(path: &str) -> bool {
+    path.is_empty()
+        || (path.starts_with('/')
+            && path.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'.' | b'_' | b'~')))
+}
+
 /// Fail-closed URL sanitizer backed by `url::Url`: strips userinfo, matrix params, query, fragment.
 pub fn sanitize_url_arg(raw: &str) -> String {
-    if raw.is_empty() || raw == REDACTED_URL || raw.chars().any(|c| c.is_whitespace() || c.is_control()) { return REDACTED_URL.to_string(); }
+    if raw.is_empty() || raw == REDACTED_URL
+        || raw.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '\'' | '"' | '`' | '<' | '>' | '{' | '}' | ','))
+    {
+        return REDACTED_URL.to_string();
+    }
     let Ok(mut u) = Url::parse(raw) else { return REDACTED_URL.to_string() };
-    if u.host_str().is_none_or(|h| h.is_empty() || h.contains([',', ';', '\'', '"'])) || u.set_username("").is_err() || u.set_password(None).is_err() {
+    if u.host_str().is_none_or(|h| h.is_empty() || h.contains([',', ';', '\'', '"']))
+        || u.set_username("").is_err() || u.set_password(None).is_err()
+    {
         return REDACTED_URL.to_string();
     }
     u.set_query(None); u.set_fragment(None);
     if let Some(i) = u.path().find(';') { let p = u.path()[..i].to_owned(); u.set_path(&p); }
+    if !is_valid_rfc3986_path(u.path()) { return REDACTED_URL.to_string(); }
     u.to_string()
 }
 
-fn redact_urls_only(s: &str) -> String {
-    let (b, mut out, mut pos) = (s.as_bytes(), String::with_capacity(s.len()), 0);
-    while let Some(rel) = s[pos..].find("://") {
-        let (sep, mut start) = (pos + rel, pos + rel);
-        while start > pos && (b[start - 1].is_ascii_alphanumeric() || matches!(b[start - 1], b'+' | b'-' | b'.')) { start -= 1; }
-        let closer = start.checked_sub(1).and_then(|k| match b[k] { b'"' | b'\'' | b'`' => Some(b[k]), b'(' => Some(b')'), b'<' => Some(b'>'), _ => None });
-        let mut end = sep + 3;
-        while end < b.len() && !b[end].is_ascii_whitespace() && !matches!(b[end], b'"' | b'`' | b'<' | b'>' | b'{' | b'}') && closer != Some(b[end]) { end += 1; }
-        while end > sep + 3 && match b[end - 1] {
-            b':' => true,
-            b'.' | b',' => !s[start..end].contains(['?', '#', '@']),
-            b')' => s[start..end].bytes().filter(|&x| x == b')').count() > s[start..end].bytes().filter(|&x| x == b'(').count(),
-            b']' => s[start..end].bytes().filter(|&x| x == b']').count() > s[start..end].bytes().filter(|&x| x == b'[').count(),
-            _ => false,
-        } { end -= 1; }
-        out.push_str(&s[pos..start]);
-        let tok = &s[start..end];
-        if matches!(tok, "http://" | "https://") { out.push_str(tok); } else { out.push_str(&sanitize_url_arg(tok)); }
-        pos = end;
+fn peel_trailing_punct(tok: &str) -> (&str, &str) {
+    if REDACTED_MARKERS.contains(&tok) { return (tok, ""); }
+    if tok.contains(['?', '#', ';', '@']) {
+        return tok.strip_suffix(':').map_or((tok, ""), |s| (s, ":"));
     }
-    out.push_str(&s[pos..]);
+    let (b, mut end) = (tok.as_bytes(), tok.len());
+    while end > 0 {
+        let sl = &tok[..end];
+        if REDACTED_MARKERS.contains(&sl) { break; }
+        let strip = match b[end - 1] {
+            b':' | b'.' | b',' => true,
+            b')' => sl.bytes().filter(|&x| x == b')').count() > sl.bytes().filter(|&x| x == b'(').count(),
+            b']' => sl.bytes().filter(|&x| x == b']').count() > sl.bytes().filter(|&x| x == b'[').count(),
+            b'}' => sl.bytes().filter(|&x| x == b'}').count() > sl.bytes().filter(|&x| x == b'{').count(),
+            _ => false,
+        };
+        if strip { end -= 1; } else { break; }
+    }
+    tok.split_at(end)
+}
+
+fn peel_matched_wrapper(s: &str) -> (&str, &str, &str) {
+    if s.len() < 2 || REDACTED_MARKERS.contains(&s) { return ("", s, ""); }
+    let b = s.as_bytes();
+    let ok = matches!(
+        (b[0], b[b.len() - 1]),
+        (b'\'', b'\'') | (b'"', b'"') | (b'`', b'`') | (b'(', b')') | (b'[', b']') | (b'{', b'}') | (b'<', b'>')
+    );
+    if ok { (&s[..1], &s[1..s.len() - 1], &s[s.len() - 1..]) } else { ("", s, "") }
+}
+
+fn is_schemeless_sensitive_url(core: &str) -> bool {
+    core.split_once('?').is_some_and(|(_, a)| !a.is_empty())
+        || core.split_once('#').is_some_and(|(p, a)| !p.is_empty() && !a.is_empty() && p.contains(['/', '.', ':']))
+        || core.rsplit_once('@').is_some_and(|(p, a)| !p.is_empty() && (p.contains(':') || a.contains(['.', '/', ':'])))
+        || core.split_once(';').is_some_and(|(p, a)| !p.is_empty() && !a.is_empty() && p.contains(['/', '.']))
+}
+
+fn redact_urls_only(s: &str) -> String {
+    let (b, mut out, mut i) = (s.as_bytes(), String::with_capacity(s.len()), 0);
+    while i < b.len() {
+        let (start, ws) = (i, b[i].is_ascii_whitespace());
+        while i < b.len() && b[i].is_ascii_whitespace() == ws { i += 1; }
+        let tok = &s[start..i];
+        if ws { out.push_str(tok); continue; }
+        let (body, trail) = peel_trailing_punct(tok);
+        let (open, core, close) = peel_matched_wrapper(body);
+        if REDACTED_MARKERS.contains(&core) || matches!(core, "http://" | "https://") {
+            out.push_str(tok); continue;
+        }
+        let rep = if core.contains("://") { Some(sanitize_url_arg(core)) }
+            else if is_schemeless_sensitive_url(core) { Some(REDACTED_URL.to_string()) }
+            else { None };
+        match rep {
+            Some(san) => { out.push_str(open); out.push_str(&san); out.push_str(close); out.push_str(trail); }
+            None => out.push_str(tok),
+        }
+    }
     out
 }
 
@@ -79,7 +135,7 @@ fn emit_redacted_val(s: &str, v: usize, out: &mut String) -> usize {
     j
 }
 
-fn redact_secrets(s: &str) -> String {
+fn redact_secrets(s: &str, min_hex: usize) -> String {
     let (b, mut out, mut i) = (s.as_bytes(), String::with_capacity(s.len()), 0);
     let skip_ws = |mut k: usize| { while k < b.len() && matches!(b[k], b' ' | b'\t') { k += 1; } k };
     let is_scheme = |k: usize| [6usize, 5].into_iter().find(|&n| {
@@ -108,17 +164,19 @@ fn redact_secrets(s: &str) -> String {
             let h0 = if b.get(i..i + 2).is_some_and(|p| p.eq_ignore_ascii_case(b"0x")) { i + 2 } else { i };
             let mut h1 = h0;
             while h1 < b.len() && b[h1].is_ascii_hexdigit() { h1 += 1; }
-            if h1 - h0 >= 64 { out.push_str("[REDACTED_HEX]"); i = h1; continue; }
+            if h1 - h0 >= min_hex { out.push_str("[REDACTED_HEX]"); i = h1; continue; }
             if b[i].is_ascii_alphabetic() || matches!(b[i], b'-' | b'_') {
                 let mut k = i;
                 while k < b.len() && (b[k].is_ascii_alphanumeric() || matches!(b[k], b'_' | b'-' | b'.')) { k += 1; }
                 let eq = b.get(k) == Some(&b'=');
-                let col = !s[i..k].starts_with("--") && b.get(k) == Some(&b':') && b.get(k + 1).is_some_and(|c| matches!(c, b' ' | b'\t'));
+                let col = !s[i..k].starts_with("--") && b.get(k) == Some(&b':') && b.get(k..k + 3) != Some(b"://");
                 if (eq || col) && is_sensitive_key(&s[i..k]) {
                     let v = if col { skip_ws(k + 1) } else { k + 1 };
-                    out.push_str(&s[i..v]);
-                    i = if col && is_scheme(v).is_some() { v } else { emit_redacted_val(s, v, &mut out) };
-                    continue;
+                    if v < b.len() && !matches!(b[v], b'\n' | b'\r') {
+                        out.push_str(&s[i..v]);
+                        i = if col && is_scheme(v).is_some() { v } else { emit_redacted_val(s, v, &mut out) };
+                        continue;
+                    }
                 }
             }
         }
@@ -129,26 +187,68 @@ fn redact_secrets(s: &str) -> String {
     out
 }
 
-/// Redacts URLs (`userinfo`, `query`, `fragment`, malformed) and sensitive credentials/hex in text.
-pub fn redact_urls_in_text(input: &str) -> String { redact_secrets(&redact_urls_only(input)) }
-
-/// Produces a single-line, redacted diagnostic detail truncated on UTF-8 char boundary (`<= 256 B`).
-pub fn sanitize_low_sensitivity_diag(raw: &str) -> String {
-    let mut out = String::with_capacity(MAX_DIAG_LEN);
-    let mut prev_sp = true;
-    for ch in redact_urls_in_text(raw).chars() {
-        if ch.is_control() || ch.is_whitespace() {
-            if !prev_sp { out.push(' '); prev_sp = true; }
-        } else { out.push(ch); prev_sp = false; }
+fn strip_framed_blocks(mut rest: &str) -> String {
+    let mut out = String::with_capacity(rest.len());
+    while let Some(bi) = rest.find("-----BEGIN ") {
+        out.push_str(&rest[..bi]);
+        out.push_str("[REDACTED_BLOCK]");
+        let after = &rest[bi + 11..];
+        if let Some(ei) = after.find("-----END ").and_then(|e| after[e + 9..].find("-----").map(|c| e + 9 + c + 5)) {
+            rest = &after[ei..];
+        } else {
+            return out;
+        }
     }
-    out.truncate(out.trim_end().len());
-    if out.is_empty() { return "command failed".to_string(); }
-    if out.len() > MAX_DIAG_LEN {
-        let mut end = MAX_DIAG_LEN - 3;
-        while end > 0 && !out.is_char_boundary(end) { end -= 1; }
-        out.truncate(end); out.push_str("...");
+    out.push_str(rest);
+    out
+}
+
+fn strip_json_objects(s: &str) -> String {
+    let (mut out, mut depth, mut in_str, mut esc) = (String::with_capacity(s.len()), 0usize, false, false);
+    for ch in s.chars() {
+        if depth == 0 {
+            if ch == '{' { depth = 1; in_str = false; esc = false; out.push_str("[REDACTED_JSON]"); } else { out.push(ch); }
+        } else if in_str {
+            if esc { esc = false; } else if ch == '\\' { esc = true; } else if ch == '"' { in_str = false; }
+        } else if ch == '"' { in_str = true; }
+        else if ch == '{' { depth = depth.saturating_add(1); }
+        else if ch == '}' { depth = depth.saturating_sub(1); }
     }
     out
+}
+
+fn take_utf8_bytes(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes { return s; }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) { end -= 1; }
+    &s[..end]
+}
+
+/// Redacts URLs (`userinfo`, `query`, `fragment`, malformed, schemeless) and sensitive credentials/hex in text.
+pub fn redact_urls_in_text(input: &str) -> String { redact_secrets(&redact_urls_only(input), 64) }
+
+/// Produces a single-line, redacted diagnostic detail (`<= 256 B`, UTF-8 safe) preserving recovery markers.
+pub fn sanitize_low_sensitivity_diag(raw: &str) -> String {
+    let scrubbed = redact_secrets(&redact_urls_only(&strip_json_objects(&strip_framed_blocks(raw))), 32);
+    let (mut clean, mut prev_sp) = (String::with_capacity(scrubbed.len()), true);
+    for ch in scrubbed.chars() {
+        if ch.is_control() || ch.is_whitespace() { if !prev_sp { clean.push(' '); prev_sp = true; } }
+        else { clean.push(ch); prev_sp = false; }
+    }
+    clean.truncate(clean.trim_end().len());
+    if clean.is_empty() { return "command failed".to_string(); }
+    if clean.len() <= MAX_DIAG_LEN { return clean; }
+    let present: Vec<&str> = RECOVERY_MARKERS.iter().copied().filter(|m| clean.contains(m)).collect();
+    let (mut suffix, mut budget) = (String::new(), MAX_DIAG_LEN - 3);
+    for _ in 0..=RECOVERY_MARKERS.len() {
+        let prefix = take_utf8_bytes(&clean, budget);
+        let missing: Vec<&str> = present.iter().copied().filter(|m| !prefix.contains(m)).collect();
+        let next = if missing.is_empty() { String::new() } else { format!(" [markers: {}]", missing.join(", ")) };
+        if next == suffix { return format!("{}...{suffix}", prefix.trim_end()); }
+        suffix = next;
+        budget = MAX_DIAG_LEN.saturating_sub(3 + suffix.len());
+    }
+    format!("{}...{suffix}", take_utf8_bytes(&clean, budget).trim_end())
 }
 
 /// Formats a single-line JSON fallback diagnostic frame (`error_code`, `category`, `detail`).
@@ -156,6 +256,7 @@ pub fn format_structured_diag_line(err_msg: &str, is_usage_error: bool) -> Strin
     let (error_code, category) = if is_usage_error { ("cli_usage_error", "cli_usage") }
         else if err_msg.contains("F3(RevokedTombstone)") || err_msg.contains("v25-emergency-recover") { ("handover_freeze_persist_failed", "recovery_required") }
         else if err_msg.contains("unsupported URL") || err_msg.contains("HTTP ") || err_msg.contains("TLS") { ("cli_runtime_error", "transport") }
+        else if err_msg.contains("failed to write") || err_msg.contains("not writable") || err_msg.contains("output directory") || err_msg.contains("fsync ") { ("cli_runtime_error", "io") }
         else { ("cli_runtime_error", "runtime") };
     format!("{}\n", serde_json::json!({ "error_code": error_code, "category": category, "detail": sanitize_low_sensitivity_diag(err_msg) }))
 }

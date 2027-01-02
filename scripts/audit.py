@@ -96,13 +96,14 @@ def check_hygiene(repo: pathlib.Path) -> None:
         if re.search(r"(?m)\bgit\s*=", ct_text): errs.append(f"Forbidden Git dep ('git =') in: {ct_rel}")
     errs.extend(f"Forbidden assert_eq! in wire file: {w}" for w in PANIC_FREE_WIRE if "assert_eq!" in (repo / w).read_text(encoding="utf-8"))
     errs.extend(f"Forbidden unwrap_or(1) in: {f.relative_to(repo).as_posix()}" for f in sorted((repo / "crates/tz-admin-cli/src").rglob("*.rs")) if "unwrap_or(1)" in f.read_text(encoding="utf-8"))
-    cli_rs = (repo / "crates/tz-admin-cli/src/cli.rs").read_text(encoding="utf-8")
-    for pat in (
-        r"(?m)\b(?:pq_psk|password|bls_sk|xmss_seed|vrf_seed|backup_x25519_sk|backup_pq_psk)\s*:",
-        r'long\s*=\s*"(?:pq-psk|password|bls-sk|xmss-seed|vrf-seed|backup-x25519-sk|backup-pq-psk)"',
-        r"--(?:pq-psk|password|bls-sk|xmss-seed|vrf-seed|backup-x25519-sk|backup-pq-psk)(?![A-Za-z0-9_-])",
-    ):
-        if m := re.search(pat, cli_rs): errs.append(f"Forbidden plaintext secret CLI flag in cli.rs: {m.group(0)}")
+    for cli_rel in ("crates/tz-admin-cli/src/cli.rs", "crates/tz-admin-cli/src/cli_v25.rs"):
+        cli_text = (repo / cli_rel).read_text(encoding="utf-8")
+        for pat in (
+            r"(?m)\b(?:pq_psk|password|bls_sk|xmss_seed|vrf_seed|backup_x25519_sk|backup_pq_psk)\s*:",
+            r'long\s*=\s*"(?:pq-psk|password|bls-sk|xmss-seed|vrf-seed|backup-x25519-sk|backup-pq-psk)"',
+            r"--(?:pq-psk|password|bls-sk|xmss-seed|vrf-seed|backup-x25519-sk|backup-pq-psk)(?![A-Za-z0-9_-])",
+        ):
+            if m := re.search(pat, cli_text): errs.append(f"Forbidden plaintext secret CLI flag in {cli_rel}: {m.group(0)}")
     if not re.search(r"pub const fn production_pq_enabled\(\) -> bool \{\s*false\s*\}", (repo / "crates/tz-v5/src/lib.rs").read_text(encoding="utf-8")):
         errs.append("tz_v5::production_pq_enabled() must return false")
     build_sh = (repo / "optee/scripts/build_ta_and_http.sh").read_text(encoding="utf-8")

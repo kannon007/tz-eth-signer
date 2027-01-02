@@ -244,7 +244,7 @@ pub(crate) fn run_v25_init(tr: &dyn TeeTransport, args: &V25InitArgs) -> Result<
         stage: parse_init_stage(&args.stage)?,
         expected_init_id: args.expected_init_id.as_deref().map(|id| parse_hex_fixed::<32>(id, "expected-init-id")).transpose()?,
         admin_signatures: Vec::new(),
-        pq_psk: load_optional_secret_hex32(args.pq_psk.pq_psk_file.as_deref(), args.pq_psk.pq_psk_stdin, "pq-psk")?.map(|z| *z),
+        pq_psk: load_optional_secret_hex32(args.pq_psk_args.pq_psk_file.as_deref(), args.pq_psk_args.pq_psk_stdin, "pq-psk")?.map(|z| *z),
     };
     let init_id = sign_v25_init_request_confirmed(&mut req, &st_v25.admin_xmss_last_leaves, &args.auth.confirm_xmss_leaf_jump, &loaded_signers)?;
     let resp: InitResponseV25 = invoke_ta_typed(tr, CMD_INIT_V25, &req)
