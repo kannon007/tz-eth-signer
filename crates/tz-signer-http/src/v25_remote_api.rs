@@ -209,7 +209,7 @@ pub(crate) async fn handle_eth2_sign_v25(
             Ok(p) => p,
             Err(r) => return r,
         };
-        if !find_v25_validator_by_pk(&pubkeys, &pk_arr).is_some_and(|v| v.slot_id.0 == u16::from(req_slot_id)) {
+        if find_v25_validator_by_pk(&pubkeys, &pk_arr).is_none_or(|v| v.slot_id.0 != u16::from(req_slot_id)) {
             return json_err(StatusCode::BAD_REQUEST, format!("slot_id {req_slot_id} does not match URL pubkey"));
         }
     }

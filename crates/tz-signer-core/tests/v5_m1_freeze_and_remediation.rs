@@ -304,7 +304,7 @@ mod p1_p2_remediation {
             let (dev_pk, init_id, gvr, nonce, raw) = ([0x11; 32], [0x22; 32], [0x4b; 32], 2u64, b"isolated-watermark-check");
             let digest = compute_admin_signing_digest_v6(&dev_pk, &init_id, &gvr, CHAIN_ID, NetworkClass::Mainnet, nonce, raw);
             let mut msg = [0u8; 40];
-            (msg[..32].copy_from_slice(&digest), msg[32..].copy_from_slice(&nonce.to_be_bytes()));
+            msg[..32].copy_from_slice(&digest); msg[32..].copy_from_slice(&nonce.to_be_bytes());
             let sigs = [AdminSignatureV25 { signer_index: 0, ed25519_sig: admin.sign(&digest).to_bytes(), xmss_sig: Some(xmss_v25::sign_from_seed_cache(&seed, &pk, &cache, &msg, 2).unwrap()) }];
             let verify = |prev| verify_admin_signatures_v25(&signers, 1, &dev_pk, &init_id, &gvr, CHAIN_ID, NetworkClass::Mainnet, 1, &[prev], nonce, raw, &sigs);
             assert_eq!(verify(Some(1)).unwrap(), (2, vec![Some(2)]));

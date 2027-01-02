@@ -199,7 +199,7 @@ mod v25_cli_parse_and_gate {
             if nonce == 1 {
                 let d = compute_admin_signing_digest_v6(&dev_pk, &init_id, &gvr, 1, NetworkClass::Mainnet, 1, &env.raw_action);
                 let mut m = [0u8; 40];
-                (m[..32].copy_from_slice(&d), m[32..].copy_from_slice(&1u64.to_be_bytes()));
+                m[..32].copy_from_slice(&d); m[32..].copy_from_slice(&1u64.to_be_bytes());
                 assert!(xmss_v25::verify(&pk, &m, sig).is_ok());
             }
         }

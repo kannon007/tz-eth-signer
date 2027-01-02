@@ -5,7 +5,7 @@
 mod common;
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
 use common::{
@@ -24,7 +24,7 @@ fn gen_val(tr: &CountingTransport, signer: &str, log_h: &str) {
     run_cli(Some(tr), &["v25-generate", "--slot-id", "0", "--log-lifetime", log_h, "--mode", "orbit", "--role", "validator", "--erc8517-account", "0", "--signer", signer, "--tee"]).unwrap();
 }
 
-fn import_val(tr: &CountingTransport, signer: &str, pk_a: &str, seed: &PathBuf, vrf: &PathBuf) {
+fn import_val(tr: &CountingTransport, signer: &str, pk_a: &str, seed: &Path, vrf: &Path) {
     let (sp, vp) = (seed.to_string_lossy().to_string(), vrf.to_string_lossy().to_string());
     run_cli(Some(tr), &["v25-import-validator", "--slot-id", "0", "--log-lifetime", "6", "--expected-source-device-pk", pk_a, "--xmss-seed-file", &sp, "--vrf-seed-file", &vp, "--signer", signer, "--tee"]).unwrap();
 }
@@ -151,7 +151,8 @@ fn parse_eip8559_v6_json_target_board_binding_negative_matrix() {
     small_id[0] = 1;
     let small_8: [u8; 32] = [0xc7, 0x17, 0x6a, 0x70, 0x3d, 0x4d, 0xd8, 0x4f, 0xba, 0x3c, 0x0b, 0x76, 0x0d, 0x10, 0x67, 0x0f, 0x2a, 0x20, 0x53, 0xfa, 0x2c, 0x39, 0xcc, 0xc6, 0x4e, 0xc7, 0xfd, 0x77, 0x92, 0xac, 0x03, 0x7a];
     let self_tid = compute_target_bound_transfer_id(&src_pk, &[0x33u8; 32]).unwrap();
-    let cases: [(&str, fn(&mut serde_json::Map<String, Value>, [u8; 32], [u8; 32], [u8; 32], [u8; 32])); 9] = [
+    type MutFn = fn(&mut serde_json::Map<String, Value>, [u8; 32], [u8; 32], [u8; 32], [u8; 32]);
+    let cases: [(&str, MutFn); 9] = [
         ("missing_target_pk", |o, _, _, _, _| { o.remove("target_device_pk"); }),
         ("missing_target_nonce", |o, _, _, _, _| { o.remove("target_nonce"); }),
         ("zero_target_nonce", |o, _, _, _, _| { o.insert("target_nonce".into(), json!(encode_hex_0x(&[0; 32]))); }),
