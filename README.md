@@ -39,10 +39,10 @@ Requires **Rust `1.96.0`** (`rust-version = "1.96"`, **0 Git dependencies**).
 
 ```bash
 # 1. Check G1 isolation, zero-secret/path waivers, markdown links & anti-resurrection rules
-pwsh -NoProfile -File ./scripts/v5_audit.ps1
+python3 ./scripts/audit.py --audit --toolchain 1.96.0
 
 # 2. Run full host test matrix across default, experimental-suites & v25-dev-unlocked (-D warnings)
-pwsh -NoProfile -File ./scripts/v5_gate.ps1
+python3 ./scripts/audit.py --gate --toolchain 1.96.0
 
 # 3. Run TLA+/TLC formal verification (2 positive models + 6 planted-fault negative controls)
 bash ./formal/check.sh

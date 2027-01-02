@@ -56,8 +56,10 @@ pub(crate) struct AppState {
 /// Builds the Consensus HTTP router for `--bind`.
 ///
 /// P2-3 Security Boundary: NEVER mounts `/api/v1/tz/*` admin routes on `--bind` (all `/api/v1/tz/*`
-/// requests return `404 Not Found`). Experimental `/api/v1/v25/*` JSON routes are mounted ONLY
-/// when `cfg.enable_v25_dev_routes` is explicitly set under `--features experimental-suites`.
+/// requests return `404 Not Found`). Experimental V5 consensus support (`GET /api/v1/v25/status`,
+/// `GET /api/v1/eth2/publicKeys?scheme=leanxmss`, and 40-byte `POST /api/v1/eth2/sign/{pubkey}`)
+/// is enabled ONLY when `cfg.enable_v25_dev_routes` is explicitly set under
+/// `--features experimental-suites`.
 pub fn build_router(scheduler: Arc<GroupCommitScheduler>, cfg: &HttpServerConfig) -> Router {
     let state = AppState {
         scheduler,

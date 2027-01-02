@@ -13,7 +13,10 @@ use std::path::PathBuf;
 use common::{dummy_targs, import_args};
 use serde_json::json;
 use tz_admin_cli::cli::{AdminAuthArgs, Command};
-use tz_admin_cli::cli_v25::{V25EmergencyRecoverArgs, V25ImportValidatorArgs, V25InitArgs};
+use tz_admin_cli::cli_v25::{
+    V25EmergencyRecoverArgs, V25ImportValidatorArgs, V25InitArgs, V25PqPskArgs,
+    V25SlotProvisionArgs,
+};
 use tz_admin_cli::client::write_private_file_atomic;
 use tz_admin_cli::commands::execute;
 use tz_admin_cli::eip8559_v6_codec::{
@@ -78,71 +81,59 @@ fn strict_eip8559_v6_schema_validation_multikey_and_rejections() {
     ] {
         assert!(parse_eip8559_v6_json(&bad.to_string()).is_err(), "expected error for {bad}");
     }
+
+    // P2-2: lazy Layer-1/Layer-2 deserialization must preserve exact profile/version/source_frozen errors.
+    let nitro_att = json!({ "attest_schema_version": "1", "profile": "aws-nitro-v1", "source_device_id": "0x11", "revocation_receipt": "0x22", "evidence": { "enclave_pcr0": "0x33" } });
+    let v2_att = json!({ "attest_schema_version": "2", "profile": "optee-rpmb-v5", "evidence": { "future": true } });
+    for (label, frozen, att, expect_sub) in [
+        ("multi_profile_nitro", true, nitro_att.clone(), "unsupported handover_attestation.profile 'aws-nitro-v1'"),
+        ("unknown_schema_v2", true, v2_att, "UNSUPPORTED_ATTEST_VERSION"),
+        ("unfrozen_with_non_optee_att", false, nitro_att, "handover_attestation requires source_frozen == true"),
+    ] {
+        let doc = json!({ "metadata": meta, "data": [{ "pubkey": pk1, "used_leaf_ranges": [{"first": "0", "last": "0"}], "signed_blocks": [], "signed_attestations": [], "source_frozen": frozen, "handover_attestation": att }] });
+        let err = parse_eip8559_v6_json(&doc.to_string()).unwrap_err();
+        assert!(err.contains(expect_sub), "[{label}] expected '{expect_sub}', got: {err}");
+    }
+    let pos05 = fs::read_to_string(repo_root().join("test-vectors/eip8559/pos_05_multi_profile_aws_nitro_mock_envelope.json")).unwrap();
+    assert!(parse_eip8559_v6_json(&pos05).unwrap_err().contains("unsupported handover_attestation.profile 'aws-nitro-v1'"));
 }
 
 #[test]
 fn defect2_build_eip8559_v6_document_rejects_every_missing_or_zero_frozen_field() {
     let base = Eip8559ExportResponseV25 {
-        format_version: 6,
-        slot_id: 0,
-        mode: V5Mode::Orbit,
-        genesis_validators_root: [0x11; 32],
-        xmss_pk: LeanXmssV25PublicKey::from_bytes([0x22; 40]),
-        closed_intervals: Vec::new(),
-        highest_block_slot: None,
-        highest_source_epoch: None,
-        highest_target_epoch: None,
-        frozen: true,
-        revocation_receipt: Some([0x33; 48]),
-        source_init_id: [0x44; 32],
-        source_anchor_gen: Some(5),
-        source_manifest_hash: Some([0x55; 32]),
-        source_device_pk: [0x66; 32],
-        transfer_id: Some([0x77; 32]),
-        target_device_pk: Some([0x88; 32]),
-        target_nonce: Some([0x99; 32]),
-        handover_digest: Some([0xAA; 32]),
-        handover_attestation_sig: Some([0xBB; 64]),
+        format_version: 6, slot_id: 0, mode: V5Mode::Orbit, genesis_validators_root: [0x11; 32],
+        xmss_pk: LeanXmssV25PublicKey::from_bytes([0x22; 40]), closed_intervals: Vec::new(),
+        highest_block_slot: None, highest_source_epoch: None, highest_target_epoch: None, frozen: true,
+        revocation_receipt: Some([0x33; 48]), source_init_id: [0x44; 32], source_anchor_gen: Some(5),
+        source_manifest_hash: Some([0x55; 32]), source_device_pk: [0x66; 32], transfer_id: Some([0x77; 32]),
+        target_device_pk: Some([0x88; 32]), target_nonce: Some([0x99; 32]),
+        handover_digest: Some([0xAA; 32]), handover_attestation_sig: Some([0xBB; 64]),
     };
     let doc_f = build_eip8559_v6_document(&base).unwrap();
     assert_eq!((doc_f.data[0].source_frozen, doc_f.data[0].handover_attestation.as_ref().unwrap().attest_schema_version.as_str()), (Some(true), "1"));
-    let mut unfrozen = base.clone();
-    unfrozen.frozen = false;
-    unfrozen.target_device_pk = None;
-    unfrozen.target_nonce = None;
-    unfrozen.transfer_id = None;
-    unfrozen.revocation_receipt = None;
-    unfrozen.source_anchor_gen = None;
-    unfrozen.source_manifest_hash = None;
-    unfrozen.handover_digest = None;
-    unfrozen.handover_attestation_sig = None;
+    let unfrozen = Eip8559ExportResponseV25 {
+        frozen: false, target_device_pk: None, target_nonce: None, transfer_id: None, revocation_receipt: None,
+        source_anchor_gen: None, source_manifest_hash: None, handover_digest: None, handover_attestation_sig: None,
+        ..base.clone()
+    };
     let doc_u = build_eip8559_v6_document(&unfrozen).unwrap();
     assert_eq!((doc_u.data[0].source_frozen, doc_u.data[0].handover_attestation.is_none()), (None, true));
 
     type ExpMut = (&'static str, &'static str, fn(&mut Eip8559ExportResponseV25));
     let cases: [ExpMut; 16] = [
-        ("target_device_pk", "None", |r| r.target_device_pk = None),
-        ("target_device_pk", "0", |r| r.target_device_pk = Some([0; 32])),
-        ("target_nonce", "None", |r| r.target_nonce = None),
-        ("target_nonce", "0", |r| r.target_nonce = Some([0; 32])),
-        ("transfer_id", "None", |r| r.transfer_id = None),
-        ("transfer_id", "0", |r| r.transfer_id = Some([0; 32])),
-        ("revocation_receipt", "None", |r| r.revocation_receipt = None),
-        ("revocation_receipt", "0", |r| r.revocation_receipt = Some([0; 48])),
-        ("source_anchor_gen", "None", |r| r.source_anchor_gen = None),
-        ("source_anchor_gen", "0", |r| r.source_anchor_gen = Some(0)),
-        ("source_manifest_hash", "None", |r| r.source_manifest_hash = None),
-        ("source_manifest_hash", "0", |r| r.source_manifest_hash = Some([0; 32])),
-        ("handover_digest", "None", |r| r.handover_digest = None),
-        ("handover_digest", "0", |r| r.handover_digest = Some([0; 32])),
-        ("handover_attestation_sig", "None", |r| r.handover_attestation_sig = None),
-        ("handover_attestation_sig", "0", |r| r.handover_attestation_sig = Some([0; 64])),
+        ("target_device_pk", "None", |r| r.target_device_pk = None), ("target_device_pk", "0", |r| r.target_device_pk = Some([0; 32])),
+        ("target_nonce", "None", |r| r.target_nonce = None), ("target_nonce", "0", |r| r.target_nonce = Some([0; 32])),
+        ("transfer_id", "None", |r| r.transfer_id = None), ("transfer_id", "0", |r| r.transfer_id = Some([0; 32])),
+        ("revocation_receipt", "None", |r| r.revocation_receipt = None), ("revocation_receipt", "0", |r| r.revocation_receipt = Some([0; 48])),
+        ("source_anchor_gen", "None", |r| r.source_anchor_gen = None), ("source_anchor_gen", "0", |r| r.source_anchor_gen = Some(0)),
+        ("source_manifest_hash", "None", |r| r.source_manifest_hash = None), ("source_manifest_hash", "0", |r| r.source_manifest_hash = Some([0; 32])),
+        ("handover_digest", "None", |r| r.handover_digest = None), ("handover_digest", "0", |r| r.handover_digest = Some([0; 32])),
+        ("handover_attestation_sig", "None", |r| r.handover_attestation_sig = None), ("handover_attestation_sig", "0", |r| r.handover_attestation_sig = Some([0; 64])),
     ];
     for (field, kind, mutate) in cases {
         let mut bad = base.clone();
         mutate(&mut bad);
-        let err = build_eip8559_v6_document(&bad).unwrap_err();
-        assert_eq!(err, format!("frozen EIP-8559 export response missing/zero {field}"), "unexpected err for {field}={kind}");
+        assert_eq!(build_eip8559_v6_document(&bad).unwrap_err(), format!("frozen EIP-8559 export response missing/zero {field}"), "unexpected err for {field}={kind}");
     }
 }
 
@@ -215,14 +206,16 @@ fn real_hoodi_vectors_offline_verify_and_board_b_cli_handover_and_emergency_reco
         allow_any_fee_recipient: false, max_gas_limit: 36_000_000, capella_fork_version: Some("0x30000910".into()),
         allow_voluntary_exit: true, allow_deposit: false, allow_builder_request_auth: false,
         genesis_time: None, stage: "full".into(), expected_init_id: None,
-        pq_psk_file: Some(psk_path.clone()), pq_psk_stdin: false, auth: auth.clone(), transport: dummy_targs(),
+        pq_psk_args: V25PqPskArgs { pq_psk_file: Some(psk_path.clone()), pq_psk_stdin: false },
+        auth: auth.clone(), transport: dummy_targs(),
     }), Some(&tr_b)).unwrap();
 
     let src_hex = encode_hex_0x(&vecs.dev_pk);
     assert_eq!(execute(Command::V25ImportValidator(V25ImportValidatorArgs {
-        slot_id: 2, log_lifetime: 6, mode: "orbit".into(), role: "validator".into(), erc8517_account: None,
+        slot: V25SlotProvisionArgs { slot_id: 2, log_lifetime: 6, mode: "orbit".into(), role: "validator".into(), erc8517_account: None },
         expected_source_device_pk: Some(src_hex.clone()), xmss_seed_file: seed_path, bls_sk_file: Some(bls_path),
-        vrf_seed_file: Some(vrf_path), pq_psk_file: Some(psk_path.clone()), pq_psk_stdin: false,
+        vrf_seed_file: Some(vrf_path),
+        pq_psk_args: V25PqPskArgs { pq_psk_file: Some(psk_path.clone()), pq_psk_stdin: false },
         auth: auth.clone(), transport: dummy_targs(),
     }), Some(&tr_b)).unwrap()["handover_locked"], true);
 
@@ -252,10 +245,11 @@ fn real_hoodi_vectors_offline_verify_and_board_b_cli_handover_and_emergency_reco
     xmss_v25::verify(&LeanXmssV25PublicKey::from_bytes(e.pubkey), &sig5.signing_message.try_to_array().unwrap(), &sig5.signature).unwrap();
 
     execute(Command::V25ImportValidator(V25ImportValidatorArgs {
-        slot_id: 5, log_lifetime: 6, mode: "orbit".into(), role: "validator".into(), erc8517_account: None,
+        slot: V25SlotProvisionArgs { slot_id: 5, log_lifetime: 6, mode: "orbit".into(), role: "validator".into(), erc8517_account: None },
         expected_source_device_pk: Some(src_hex), xmss_seed_file: write_hex("seed2.hex", &[0x9C; 32]),
         bls_sk_file: None, vrf_seed_file: Some(write_hex("vrf2.hex", &[0x9D; 32])),
-        pq_psk_file: Some(psk_path), pq_psk_stdin: false, auth: auth.clone(), transport: dummy_targs(),
+        pq_psk_args: V25PqPskArgs { pq_psk_file: Some(psk_path), pq_psk_stdin: false },
+        auth: auth.clone(), transport: dummy_targs(),
     }), Some(&tr_b)).unwrap();
     let mk_rec = |confirm| V25EmergencyRecoverArgs {
         slot_id: 5, recovery_id: None, skip_ranges: vec!["0:9".into()], min_epoch: 5, max_epoch: 500,

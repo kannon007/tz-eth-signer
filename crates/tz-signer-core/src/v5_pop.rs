@@ -8,7 +8,7 @@ use subtle::ConstantTimeEq;
 use tz_signer_wire::admin_auth_v25::AdminResponseV25;
 use tz_signer_wire::pq_v25::{
     Erc8517Role, LeanXmssV25Message, LeanXmssV25PublicKey, LeanXmssV25Signature,
-    ValidatorPubkeyInfoV25, V25_UPPER_PATH_LEN,
+    ValidatorPubkeyInfoV25,
 };
 use tz_signer_wire::pq_v25_ext::{Eip8483PqDataV25, SignEip8483PopV25};
 use tz_signer_wire::TaError;
@@ -18,7 +18,8 @@ use tz_v5::policy::{Mode, ATT, END};
 use crate::crypto::{bls, xmss_v25};
 use crate::fork::eip8483::compute_eip8483_pop_message;
 use crate::ledger::storage::SecureStorage;
-use crate::v5_cache::load_pcache;
+use crate::v5_dir_cold::check_pq_slot_ready;
+use crate::v5_sign::{resolve_auth_path_v5, sign_and_verify_xmss_v5};
 use crate::v5_store::V5CleanSlateStore;
 use crate::v5_types::VaultV5;
 
@@ -74,9 +75,7 @@ pub fn execute_sign_eip8483_pop_v5<S: SecureStorage>(
     req: &SignEip8483PopV25,
 ) -> Result<AdminResponseV25, TaError> {
     req.validate_shape()?;
-    let sdir = store.sdir.as_ref().ok_or(TaError::NotInitialized)?;
-    let swm = store.swm.as_ref().ok_or(TaError::NotInitialized)?;
-    let cold = store.cold.as_ref().ok_or(TaError::NotInitialized)?;
+    let (sdir, swm, cold) = store.dir_swm_cold()?;
 
     if req.chain_id != staged_vault.chain_id
         || !bool::from(
@@ -87,25 +86,7 @@ pub fn execute_sign_eip8483_pop_v5<S: SecureStorage>(
         return Err(TaError::PolicyViolation);
     }
     let entry = sdir.entry(req.slot_id).ok_or(TaError::UnknownValidator)?;
-    if entry.tombstoned {
-        return Err(TaError::ValidatorDisabled);
-    }
-    let cold_slot = cold.slot(req.slot_id).ok_or(TaError::UnknownValidator)?;
-    if cold_slot.tombstoned {
-        return Err(TaError::ValidatorDisabled);
-    }
-    if cold_slot.is_dpa_locked() {
-        return Err(TaError::ValidatorLockedDpa);
-    }
-    if cold_slot.is_handover_locked() {
-        return Err(TaError::ValidatorHandoverLocked);
-    }
-    if entry.registered {
-        return Err(TaError::PolicyViolation);
-    }
-    if !entry.xmss_finalized {
-        return Err(TaError::ValidatorPendingRoot);
-    }
+    let cold_slot = check_pq_slot_ready(entry, cold.slot(req.slot_id), false)?;
     if let Some(stored_bls) = entry.bls_pk {
         if !bool::from(stored_bls.ct_eq(&req.bls_pk)) {
             return Err(TaError::PolicyViolation);
@@ -139,33 +120,23 @@ pub fn execute_sign_eip8483_pop_v5<S: SecureStorage>(
     let cov_end = slot_coverage_end(vslot.log_lifetime);
     let pop_leaf = select_unused_pop_leaf(req.pop_leaf, mode, swm_state, &base_closed, cov_end)?;
 
-    let auth_path = if vslot.log_lifetime == 32 {
-        let Some(ref nodes) = req.upper_path else {
-            return Err(TaError::InvalidWitness);
-        };
-        let Ok(arr): Result<[[u8; 20]; V25_UPPER_PATH_LEN], _> = nodes.as_slice().try_into()
-        else {
-            return Err(TaError::InvalidWitness);
-        };
-        let Some(lower) =
-            xmss_v25::verify_production_upper_path_lower(&xmss_seed, &pk, pop_leaf, &arr)
-        else {
+    let auth_path = match resolve_auth_path_v5(
+        vslot.log_lifetime,
+        &xmss_seed,
+        &pk,
+        pop_leaf,
+        req.upper_path.as_deref(),
+    ) {
+        Ok(p) => p,
+        Err((e, true)) => {
             let mut next_cold = cold.clone();
             if let Some(cs) = next_cold.slot_mut(req.slot_id) {
                 cs.dpa_strikes = cs.dpa_strikes.saturating_add(1);
             }
             store.commit_snapshot(storage, Some(staged_vault), None, None, Some(next_cold))?;
-            return Err(TaError::InvalidWitness);
-        };
-        let mut full = [[0u8; 20]; 32];
-        full[..10].copy_from_slice(&lower);
-        full[10..].copy_from_slice(&arr);
-        Some(full)
-    } else {
-        if req.upper_path.is_some() {
-            return Err(TaError::InvalidWitness);
+            return Err(e);
         }
-        None
+        Err((e, false)) => return Err(e),
     };
 
     let pop_msg = compute_eip8483_pop_message(
@@ -201,19 +172,16 @@ pub fn execute_sign_eip8483_pop_v5<S: SecureStorage>(
 
     store.commit_snapshot(storage, Some(staged_vault), None, Some(next_swm), Some(next_cold))?;
 
-    let sig = if let Some(ref auth) = auth_path {
-        xmss_v25::sign_from_seed_with_auth_path(&xmss_seed, &pk, auth, &pop_msg, pop_leaf)
-    } else {
-        let pcache = load_pcache(storage, req.slot_id)?;
-        xmss_v25::sign_from_seed_cache(&xmss_seed, &pk, pcache.as_slice(), &pop_msg, pop_leaf)
-    }
-    .map_err(|_| TaError::CryptoError)?;
-
-    if sig.try_leaf_index_be().ok() != Some(pop_leaf)
-        || xmss_v25::verify(&pk, &pop_msg, &sig).is_err()
-    {
-        return Err(TaError::InvalidSignature);
-    }
+    let sig = sign_and_verify_xmss_v5(
+        storage,
+        req.slot_id,
+        &xmss_seed,
+        &pk,
+        pop_leaf,
+        &pop_msg,
+        auth_path.as_ref(),
+        TaError::CryptoError,
+    )?;
     Ok(AdminResponseV25::Eip8483PopSigned {
         slot_id: req.slot_id,
         pop_leaf,
@@ -231,9 +199,7 @@ pub fn execute_register_validator_v5<S: SecureStorage>(
     proof_of_possession: LeanXmssV25Signature,
 ) -> Result<AdminResponseV25, TaError> {
     let slot_id = u8::try_from(validator.slot_id.0).map_err(|_| TaError::PolicyViolation)?;
-    let sdir = store.sdir.as_ref().ok_or(TaError::NotInitialized)?;
-    let swm = store.swm.as_ref().ok_or(TaError::NotInitialized)?;
-    let cold = store.cold.as_ref().ok_or(TaError::NotInitialized)?;
+    let (sdir, swm, cold) = store.dir_swm_cold()?;
 
     let entry = sdir.entry(slot_id).ok_or(TaError::UnknownValidator)?;
     if entry.registered || !entry.xmss_finalized || entry.tombstoned {

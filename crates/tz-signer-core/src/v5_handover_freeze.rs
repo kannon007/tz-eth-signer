@@ -238,6 +238,34 @@ pub fn sign_freeze_bundle(
     })
 }
 
+pub(crate) fn closed_to_wire_intervals(closed: &Closed) -> Vec<Eip8559IntervalV25> {
+    let (inclusive, count) = closed.export_inclusive();
+    inclusive[..count]
+        .iter()
+        .map(|&(first, last)| Eip8559IntervalV25 { first, last })
+        .collect()
+}
+
+pub(crate) fn prepare_revocation_receipt<S: SecureStorage>(
+    store: &mut V5CleanSlateStore,
+    storage: &mut S,
+    staged_vault: Option<VaultV5>,
+    source_init_id: [u8; 32],
+    transfer_id: [u8; 32],
+) -> Result<(AnchorV5, AnchorV5, [u8; V5_ANCHOR_LEN]), TaError> {
+    if let Some(sv) = staged_vault {
+        store.commit_snapshot(storage, Some(sv), None, None, None)?;
+    }
+    let cur_anchor = store.anchor.ok_or(TaError::StorageError)?;
+    if cur_anchor.gen < 1 || cur_anchor.manifest_hash == [0u8; 32] {
+        return Err(TaError::StorageError);
+    }
+    let tombstone =
+        revocation_receipt(source_init_id, &cur_anchor, transfer_id).map_err(|_| TaError::StorageError)?;
+    let raw_receipt = tombstone.encode().map_err(|_| TaError::StorageError)?;
+    Ok((cur_anchor, tombstone, raw_receipt))
+}
+
 /// Persists Phase A `V5_OBJ_FREEZE_BUNDLE` (`TZF2`) -> Phase B permanent `AnchorV5(gen == 0, REVOKED)`
 /// -> scrubs validator secrets from F3 RAM -> Phase C per-slot deterministic Ed25519 signing.
 pub(crate) fn commit_and_sign_freeze_record<S: SecureStorage>(
@@ -268,14 +296,10 @@ pub fn execute_eip8559_freeze_board_v5<S: SecureStorage>(
     staged_vault: VaultV5,
     req: &Eip8559BoardFreezeRequestV25,
 ) -> Result<Eip8559BoardFreezeResponseV25, TaError> {
-    store.require_operational()?;
+    let (vault, sdir, swm, cold) = store.operational_refs()?;
     if store.ceremony.as_ref().is_some_and(|c| !c.promoted) {
         return Err(TaError::PolicyViolation);
     }
-    let vault = store.vault.as_ref().ok_or(TaError::NotInitialized)?;
-    let sdir = store.sdir.as_ref().ok_or(TaError::NotInitialized)?;
-    let swm = store.swm.as_ref().ok_or(TaError::NotInitialized)?;
-    let cold = store.cold.as_ref().ok_or(TaError::NotInitialized)?;
 
     let source_device_pk = vault.device_attest_pk();
     if bool::from(req.target_nonce.ct_eq(&[0u8; 32])) {
@@ -301,11 +325,7 @@ pub fn execute_eip8559_freeze_board_v5<S: SecureStorage>(
         let base_closed = cold_slot.to_closed()?;
         let expanded = Closed::expand_from_state(state, mode, &base_closed)
             .ok_or(TaError::CapacityExceeded)?;
-        let (inclusive, count) = expanded.export_inclusive();
-        let closed_intervals = inclusive[..count]
-            .iter()
-            .map(|&(first, last)| Eip8559IntervalV25 { first, last })
-            .collect();
+        let closed_intervals = closed_to_wire_intervals(&expanded);
         staged_slots.push((
             pk_arr, entry.slot_id, entry.role, entry.mode, expanded,
             closed_intervals, state.block, state.vote,
@@ -317,14 +337,13 @@ pub fn execute_eip8559_freeze_board_v5<S: SecureStorage>(
     staged_slots.sort_by_key(|a| a.0);
 
     // Advance admin_nonce & admin_xmss_last_leaves before freezing anchor.
-    store.commit_snapshot(storage, Some(staged_vault), None, None, None)?;
-    let cur_anchor = store.anchor.ok_or(TaError::StorageError)?;
-    if cur_anchor.gen < 1 || cur_anchor.manifest_hash == [0u8; 32] {
-        return Err(TaError::StorageError);
-    }
-    let tombstone = revocation_receipt(source_init_id, &cur_anchor, transfer_id)
-        .map_err(|_| TaError::StorageError)?;
-    let raw_receipt = tombstone.encode().map_err(|_| TaError::StorageError)?;
+    let (cur_anchor, tombstone, raw_receipt) = prepare_revocation_receipt(
+        store,
+        storage,
+        Some(staged_vault),
+        source_init_id,
+        transfer_id,
+    )?;
 
     let mut slots = Vec::with_capacity(staged_slots.len());
     for (pk_arr, slot_id, role, mode, expanded, closed_intervals, blk, vote) in staged_slots {

@@ -26,18 +26,14 @@ except ImportError:
     _CryptoEd25519Pub = None
 
 U16_MAX, U32_MAX, U64_MAX = 65535, 4294967295, (1 << 64) - 1
-UINT32_RE = re.compile(r"\A(0|[1-9][0-9]{0,9})\Z")
-UINT64_RE = re.compile(r"\A(0|[1-9][0-9]{0,19})\Z")
-HEX_EVEN_RE = re.compile(r"\A0x([0-9a-fA-F]{2})*\Z")
-
+UINT32_RE, UINT64_RE, HEX_EVEN_RE = re.compile(r"\A(0|[1-9][0-9]{0,9})\Z"), re.compile(r"\A(0|[1-9][0-9]{0,19})\Z"), re.compile(r"\A0x([0-9a-fA-F]{2})*\Z")
 PUBKEY_BOUNDS, DEVICE_ID_BOUNDS, RECEIPT_BOUNDS = (32, U16_MAX), (16, U16_MAX), (1, U16_MAX)
 HANDOVER_DOMAIN, TARGET_BIND_DOMAIN = b"EIP-8559-HANDOVER-V1", b"EIP-8559-TARGET-BIND-V1"
 TZ_REVOKE_DOMAIN, TZ_UNBOUND_DOMAIN, ANCHOR_MAGIC = b"TZ-REVOKE-V5", b"TZ-EIP8559-UNBOUND-V5", b"TZAN"
 SUPPORTED_PROFILES = {"optee-rpmb-v5", "aws-nitro-v1", "ledger-se-v1", "intel-tdx-sgx-v1"}
 
-LEAFCHECK_COMMIT = "d64c2528bc6c5a46ead5e5a04e898127b2fb4e74"
+LEAFCHECK_COMMIT, LEAFCHECK_VERSION = "d64c2528bc6c5a46ead5e5a04e898127b2fb4e74", "0.6.0"
 LEAFCHECK_URL = f"https://raw.githubusercontent.com/AlekseyKoks-in/qsi-audits/{LEAFCHECK_COMMIT}/tools/leafcheck/leafcheck.py"
-LEAFCHECK_VERSION = "0.6.0"
 LEAFCHECK_SHA256 = "f26c7e63d77a3cc040c36c5eb7c4de06c74d5c6395f9027757102ebd31da3a61"
 
 # Small-order Ed25519 torsion subgroup points rejected for device keys (RFC 8032 / ZIP-215).
@@ -73,10 +69,8 @@ def _ed_decode(b: bytes) -> tuple[int, int, int, int] | None:
 
 
 def _ed_add(p1: tuple[int, int, int, int], p2: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
-    x1, y1, z1, t1 = p1
-    x2, y2, z2, t2 = p2
-    a, b = ((y1 - x1) * (y2 - x2)) % _P, ((y1 + x1) * (y2 + x2)) % _P
-    c, d = (2 * _D * t1 * t2) % _P, (2 * z1 * z2) % _P
+    (x1, y1, z1, t1), (x2, y2, z2, t2) = p1, p2
+    a, b, c, d = ((y1 - x1) * (y2 - x2)) % _P, ((y1 + x1) * (y2 + x2)) % _P, (2 * _D * t1 * t2) % _P, (2 * z1 * z2) % _P
     e, f, g, h = (b - a) % _P, (d - c) % _P, (d + c) % _P, (b + a) % _P
     return ((e * f) % _P, (g * h) % _P, (f * g) % _P, (e * h) % _P)
 
@@ -163,30 +157,28 @@ def parse_uint_str(val: Any, name: str, max_val: int, rx: re.Pattern[str]) -> in
 def validate_canonical_ranges(ranges_raw: Any) -> list[tuple[int, int]]:
     _req(isinstance(ranges_raw, list), "MISSING_REQUIRED_FIELD", "used_leaf_ranges must be a JSON array")
     parsed: list[tuple[int, int]] = []
-    prev_first: int | None = None
-    prev_last: int | None = None
+    prev: tuple[int, int] | None = None
     for idx, entry in enumerate(ranges_raw):
-        _req(isinstance(entry, dict) and "first" in entry and "last" in entry,
-             "MISSING_REQUIRED_FIELD", f"used_leaf_ranges[{idx}] missing first/last")
+        _req(isinstance(entry, dict) and "first" in entry and "last" in entry, "MISSING_REQUIRED_FIELD", f"used_leaf_ranges[{idx}] missing first/last")
         extra = set(entry.keys()) - {"first", "last"}
         _req(not extra, "SCHEMA_VIOLATION", f"used_leaf_ranges[{idx}] unexpected keys: {sorted(extra)}")
         first = parse_uint_str(entry["first"], f"used_leaf_ranges[{idx}].first", U32_MAX, UINT32_RE)
         last = parse_uint_str(entry["last"], f"used_leaf_ranges[{idx}].last", U32_MAX, UINT32_RE)
         _req(first <= last, "INVALID_RANGE_ORDER", f"used_leaf_ranges[{idx}] has first ({first}) > last ({last})")
-        if prev_last is not None and prev_first is not None:
-            _req(prev_last != U32_MAX, "U32_MAX_TRAILING_RANGE", f"used_leaf_ranges[{idx}] follows u32::MAX")
-            _req(first >= prev_first, "NON_CANONICAL_UNSORTED", f"used_leaf_ranges[{idx}].first ({first}) < {prev_first}")
-            _req(first > prev_last, "NON_CANONICAL_OVERLAP", f"used_leaf_ranges[{idx}] overlaps [{prev_first}, {prev_last}]")
-            _req((first - prev_last) >= 2, "NON_CANONICAL_ADJACENT", f"used_leaf_ranges[{idx}] adjacent to [{prev_first}, {prev_last}]")
+        if prev is not None:
+            pf, pl = prev
+            _req(pl != U32_MAX, "U32_MAX_TRAILING_RANGE", f"used_leaf_ranges[{idx}] follows u32::MAX")
+            _req(first >= pf, "NON_CANONICAL_UNSORTED", f"used_leaf_ranges[{idx}].first ({first}) < {pf}")
+            _req(first > pl, "NON_CANONICAL_OVERLAP", f"used_leaf_ranges[{idx}] overlaps [{pf}, {pl}]")
+            _req((first - pl) >= 2, "NON_CANONICAL_ADJACENT", f"used_leaf_ranges[{idx}] adjacent to [{pf}, {pl}]")
         parsed.append((first, last))
-        prev_first, prev_last = first, last
+        prev = (first, last)
     return parsed
 
 
 def compute_transfer_id(target_device_pk: bytes, target_nonce: bytes) -> bytes:
     return hashlib.sha256(
-        TARGET_BIND_DOMAIN
-        + struct.pack(">H", len(target_device_pk)) + target_device_pk
+        TARGET_BIND_DOMAIN + struct.pack(">H", len(target_device_pk)) + target_device_pk
         + struct.pack(">H", len(target_nonce)) + target_nonce
     ).digest()
 
@@ -224,8 +216,11 @@ def compute_optee_revocation_receipt(
     bind = transfer_id if transfer_id is not None else hashlib.sha256(
         TZ_UNBOUND_DOMAIN + source_init_id + struct.pack(">Q", source_anchor_gen) + source_manifest_hash
     ).digest()
-    tomb = hashlib.sha256(TZ_REVOKE_DOMAIN + source_init_id + prev + bind).digest()
-    return ANCHOR_MAGIC + struct.pack("<Q", 0) + tomb + struct.pack("<I", 1)
+    return ANCHOR_MAGIC + struct.pack("<Q", 0) + hashlib.sha256(TZ_REVOKE_DOMAIN + source_init_id + prev + bind).digest() + struct.pack("<I", 1)
+
+
+def _has_draft202012() -> bool:
+    return jsonschema is not None and hasattr(jsonschema, "Draft202012Validator")
 
 
 def verify_document(
@@ -245,37 +240,38 @@ def verify_document(
             _req(hmac.compare_digest(gvr, exp_gvr), "GVR_MISMATCH", f"gvr=0x{gvr.hex()[:16]}... != expected 0x{exp_gvr.hex()[:16]}...")
             notes.append("EXTERNAL_GVR_PIN_VERIFIED")
 
-        pin_src = parse_hex(pinned_source_device_id_hex, "pinned_source_device_id", min_len=DEVICE_ID_BOUNDS[0], max_len=DEVICE_ID_BOUNDS[1]) if pinned_source_device_id_hex is not None else None
-        pin_tgt = parse_hex(local_target_device_pk_hex, "local_target_device_pk", min_len=DEVICE_ID_BOUNDS[0], max_len=DEVICE_ID_BOUNDS[1]) if local_target_device_pk_hex is not None else None
+        pin_src = parse_hex(pinned_source_device_id_hex, "pinned_source_device_id", *([None] + list(DEVICE_ID_BOUNDS))) if pinned_source_device_id_hex is not None else None
+        pin_tgt = parse_hex(local_target_device_pk_hex, "local_target_device_pk", *([None] + list(DEVICE_ID_BOUNDS))) if local_target_device_pk_hex is not None else None
 
         data = doc.get("data")
         _req(isinstance(data, list), "MISSING_REQUIRED_FIELD", "Missing data array")
         _req(bool(data) or (pin_src is None and pin_tgt is None), "UNVERIFIABLE_UNFROZEN_WITH_PIN", "External pin(s) supplied for empty data[]")
 
-        seen: dict[bytes, list[tuple[int, bool]]] = {}
+        seen: dict[bytes, list[bool]] = {}
         for idx, item in enumerate(data):
             _req(isinstance(item, dict), "SCHEMA_VIOLATION", f"data[{idx}] must be an object")
             _req("pubkey" in item, "MISSING_REQUIRED_FIELD", f"data[{idx}] missing pubkey")
-            pk_b = parse_hex(item["pubkey"], f"data[{idx}].pubkey", min_len=PUBKEY_BOUNDS[0], max_len=PUBKEY_BOUNDS[1])
-            seen.setdefault(pk_b, []).append((idx, bool(item.get("source_frozen") is True)))
-        for pk_b, occ in seen.items():
-            if len(occ) > 1:
-                _req(not any(f for _, f in occ), "DUPLICATE_PUBKEY_FROZEN", f"Duplicate frozen pubkey 0x{pk_b.hex()[:16]}...")
+            pk_b = parse_hex(item["pubkey"], f"data[{idx}].pubkey", None, *PUBKEY_BOUNDS)
+            seen.setdefault(pk_b, []).append(bool(item.get("source_frozen") is True))
+        for pk_b, flags in seen.items():
+            if len(flags) > 1:
+                _req(not any(flags), "DUPLICATE_PUBKEY_FROZEN", f"Duplicate frozen pubkey 0x{pk_b.hex()[:16]}...")
                 warnings.append(f"DUPLICATE_PUBKEY_UNFROZEN_MERGE_REQUIRED:0x{pk_b.hex()[:16]}...")
 
         for idx, item in enumerate(data):
             for k in ("pubkey", "used_leaf_ranges", "signed_blocks", "signed_attestations"):
                 _req(k in item, "MISSING_REQUIRED_FIELD", f"data[{idx}] missing '{k}'")
-            pubkey = parse_hex(item["pubkey"], f"data[{idx}].pubkey", min_len=PUBKEY_BOUNDS[0], max_len=PUBKEY_BOUNDS[1])
+            pubkey = parse_hex(item["pubkey"], f"data[{idx}].pubkey", None, *PUBKEY_BOUNDS)
             ranges = validate_canonical_ranges(item["used_leaf_ranges"])
 
             _req(isinstance(item["signed_blocks"], list), "SCHEMA_VIOLATION", f"data[{idx}].signed_blocks must be an array")
             blocks = []
             for bi, blk in enumerate(item["signed_blocks"]):
                 _req(isinstance(blk, dict) and "slot" in blk, "MISSING_REQUIRED_FIELD", f"data[{idx}].signed_blocks[{bi}] missing slot")
-                slot = parse_uint_str(blk["slot"], f"data[{idx}].signed_blocks[{bi}].slot", U64_MAX, UINT64_RE)
-                sr = parse_hex(blk["signing_root"], f"data[{idx}].signed_blocks[{bi}].signing_root", exact_len=32) if "signing_root" in blk else None
-                blocks.append((slot, sr))
+                blocks.append((
+                    parse_uint_str(blk["slot"], f"data[{idx}].signed_blocks[{bi}].slot", U64_MAX, UINT64_RE),
+                    parse_hex(blk["signing_root"], f"data[{idx}].signed_blocks[{bi}].signing_root", exact_len=32) if "signing_root" in blk else None,
+                ))
 
             _req(isinstance(item["signed_attestations"], list), "SCHEMA_VIOLATION", f"data[{idx}].signed_attestations must be an array")
             attestations = []
@@ -284,12 +280,10 @@ def verify_document(
                 se = parse_uint_str(ae["source_epoch"], f"data[{idx}].signed_attestations[{ai}].source_epoch", U64_MAX, UINT64_RE)
                 te = parse_uint_str(ae["target_epoch"], f"data[{idx}].signed_attestations[{ai}].target_epoch", U64_MAX, UINT64_RE)
                 _req(se <= te, "MALFORMED_FFG_ATTESTATION", f"source_epoch ({se}) > target_epoch ({te})")
-                sr = parse_hex(ae["signing_root"], f"data[{idx}].signed_attestations[{ai}].signing_root", exact_len=32) if "signing_root" in ae else None
-                attestations.append((se, te, sr))
+                attestations.append((se, te, parse_hex(ae["signing_root"], f"data[{idx}].signed_attestations[{ai}].signing_root", exact_len=32) if "signing_root" in ae else None))
 
-            source_frozen = item.get("source_frozen", False)
+            source_frozen, has_attest = item.get("source_frozen", False), "handover_attestation" in item
             _req("source_frozen" not in item or isinstance(source_frozen, bool), "SCHEMA_VIOLATION", f"data[{idx}].source_frozen must be boolean")
-            has_attest = "handover_attestation" in item
             _req(not (source_frozen and not has_attest), "FROZEN_WITHOUT_ATTESTATION", f"data[{idx}] source_frozen=true without handover_attestation")
             _req(not (not source_frozen and has_attest), "ATTESTATION_WITHOUT_FROZEN", f"data[{idx}] handover_attestation while source_frozen!=true")
             if not source_frozen:
@@ -305,17 +299,17 @@ def verify_document(
             profile = att.get("profile")
             _req(isinstance(profile, str) and profile in SUPPORTED_PROFILES, "UNSUPPORTED_PROFILE", f"profile={profile!r}")
 
-            src_id = parse_hex(att.get("source_device_id"), f"data[{idx}].source_device_id", min_len=DEVICE_ID_BOUNDS[0], max_len=DEVICE_ID_BOUNDS[1])
+            src_id = parse_hex(att.get("source_device_id"), f"data[{idx}].source_device_id", None, *DEVICE_ID_BOUNDS)
             if pin_src is not None:
                 _req(hmac.compare_digest(src_id, pin_src), "SOURCE_DEVICE_MISMATCH", f"source_device_id=0x{src_id.hex()[:16]}... != pinned")
                 notes.append("EXTERNAL_SOURCE_DEVICE_PIN_VERIFIED")
-            receipt = parse_hex(att.get("revocation_receipt"), f"data[{idx}].revocation_receipt", min_len=RECEIPT_BOUNDS[0], max_len=RECEIPT_BOUNDS[1])
+            receipt = parse_hex(att.get("revocation_receipt"), f"data[{idx}].revocation_receipt", None, *RECEIPT_BOUNDS)
 
             transfer_id: bytes | None = None
             if "target_binding" in att:
                 tb = att["target_binding"]
                 _req(isinstance(tb, dict), "SCHEMA_VIOLATION", "target_binding must be an object")
-                tgt_pk = parse_hex(tb.get("target_device_pk"), "target_binding.target_device_pk", min_len=DEVICE_ID_BOUNDS[0], max_len=DEVICE_ID_BOUNDS[1])
+                tgt_pk = parse_hex(tb.get("target_device_pk"), "target_binding.target_device_pk", None, *DEVICE_ID_BOUNDS)
                 tgt_nonce = parse_hex(tb.get("target_nonce"), "target_binding.target_nonce", exact_len=32)
                 claimed_tid = parse_hex(tb.get("transfer_id"), "target_binding.transfer_id", exact_len=32)
                 _req(not hmac.compare_digest(tgt_nonce, b"\x00" * 32), "ZERO_TARGET_NONCE", "target_binding.target_nonce must be non-zero")
@@ -357,14 +351,13 @@ def verify_document(
                 sig = parse_hex(ev.get("signature"), "evidence.signature", exact_len=64)
                 _req(verify_ed25519(src_id, h_handover, sig), "SIGNATURE_INVALID", f"Ed25519 failed over H_handover=0x{h_handover.hex()[:16]}...")
                 _req(hmac.compare_digest(ev_digest, h_handover), "HANDOVER_DIGEST_MISMATCH", "evidence.handover_digest != computed H_handover")
-                exp_rcpt = compute_optee_revocation_receipt(init_id, gen, mhash, transfer_id)
-                _req(hmac.compare_digest(receipt, exp_rcpt), "REVOCATION_RECEIPT_MISMATCH", "AnchorV5 receipt mismatch")
+                _req(hmac.compare_digest(receipt, compute_optee_revocation_receipt(init_id, gen, mhash, transfer_id)), "REVOCATION_RECEIPT_MISMATCH", "AnchorV5 receipt mismatch")
                 notes.append("OPTEE_RPMB_V5_ED25519_AND_ANCHOR_VERIFIED")
             else:
                 _req(hmac.compare_digest(ev_digest, h_handover), "HANDOVER_DIGEST_MISMATCH", f"{profile} evidence.handover_digest != computed H_handover")
                 notes.append(f"MOCK_PROFILE_ENVELOPE_STRUCTURAL_ONLY:{profile}")
 
-        if schema is not None and jsonschema is not None and hasattr(jsonschema, "Draft202012Validator"):
+        if schema is not None and _has_draft202012():
             errs = sorted(jsonschema.Draft202012Validator(schema).iter_errors(doc), key=lambda e: list(e.path))
             _req(not errs, "SCHEMA_VIOLATION", f"JSON Schema error at {list(errs[0].path)}: {errs[0].message}" if errs else "")
             notes.append("JSONSCHEMA_DRAFT_2020_12_PASSED")
@@ -382,11 +375,13 @@ def run_policy_and_bound_self_tests(vectors_dir: pathlib.Path, schema: dict[str,
         passed, failed = passed + int(cond), failed + int(not cond)
         print(f"  [{'PASS' if cond else 'FAIL'}][POLICY] {label} ({detail})", file=sys.stdout if cond else sys.stderr)
 
-    def set_path(d: dict[str, Any], path: tuple[Any, ...], val: Any) -> None:
+    def mutate(base: dict[str, Any], path: tuple[Any, ...], val: Any) -> dict[str, Any]:
+        d = copy.deepcopy(base)
         cur: Any = d
         for p in path[:-1]:
             cur = cur[p]
         cur[path[-1]] = val(cur[path[-1]]) if callable(val) else val
+        return d
 
     load = lambda n: json.loads((vectors_dir / n).read_text(encoding="utf-8"))
     pos01, pos02 = load("pos_01_legacy_unfrozen_compat.json"), load("pos_02_canonical_frozen_optee_target_bound.json")
@@ -410,20 +405,17 @@ def run_policy_and_bound_self_tests(vectors_dir: pathlib.Path, schema: dict[str,
         r = verify_document(doc, schema=schema, **kw)
         check(label, pred(r), f"ok={r.ok} err={r.error_code} warnings={r.warnings} notes={r.notes}")
 
+    p_pk, p_src = ("data", 0, "pubkey"), ("data", 0, "handover_attestation", "source_device_id")
+    p_tgt = ("data", 0, "handover_attestation", "target_binding", "target_device_pk")
+    p_rcpt = ("data", 0, "handover_attestation", "revocation_receipt")
     for label, path, val in (
-        ("pubkey_below_32B_rejected", ("data", 0, "pubkey"), "0x" + "ab" * 31),
-        ("pubkey_above_65535B_rejected", ("data", 0, "pubkey"), "0x" + "ab" * 65536),
-        ("source_device_id_below_16B_rejected", ("data", 0, "handover_attestation", "source_device_id"), "0x" + "cd" * 15),
-        ("source_device_id_above_65535B_rejected", ("data", 0, "handover_attestation", "source_device_id"), "0x" + "cd" * 65536),
-        ("target_device_pk_above_65535B_rejected", ("data", 0, "handover_attestation", "target_binding", "target_device_pk"), "0x" + "ef" * 65536),
-        ("revocation_receipt_above_65535B_rejected", ("data", 0, "handover_attestation", "revocation_receipt"), "0x" + "12" * 65536),
-        ("revocation_receipt_empty_0x_rejected_as_length", ("data", 0, "handover_attestation", "revocation_receipt"), "0x"),
-        ("pubkey_empty_0x_rejected_as_length", ("data", 0, "pubkey"), "0x"),
-        ("source_device_id_empty_0x_rejected_as_length", ("data", 0, "handover_attestation", "source_device_id"), "0x"),
-        ("target_device_pk_empty_0x_rejected_as_length", ("data", 0, "handover_attestation", "target_binding", "target_device_pk"), "0x"),
+        ("pubkey_below_32B_rejected", p_pk, "0x" + "ab" * 31), ("pubkey_above_65535B_rejected", p_pk, "0x" + "ab" * 65536),
+        ("source_device_id_below_16B_rejected", p_src, "0x" + "cd" * 15), ("source_device_id_above_65535B_rejected", p_src, "0x" + "cd" * 65536),
+        ("target_device_pk_above_65535B_rejected", p_tgt, "0x" + "ef" * 65536), ("revocation_receipt_above_65535B_rejected", p_rcpt, "0x" + "12" * 65536),
+        ("revocation_receipt_empty_0x_rejected_as_length", p_rcpt, "0x"), ("pubkey_empty_0x_rejected_as_length", p_pk, "0x"),
+        ("source_device_id_empty_0x_rejected_as_length", p_src, "0x"), ("target_device_pk_empty_0x_rejected_as_length", p_tgt, "0x"),
     ):
-        m = copy.deepcopy(pos05)
-        set_path(m, path, val)
+        m = mutate(pos05, path, val)
         rw, rwo = verify_document(m, schema=schema), verify_document(m, schema=None)
         check(label, (not rw.ok) and rw.error_code == "INVALID_HEX_LENGTH" and (not rwo.ok) and rwo.error_code == "INVALID_HEX_LENGTH",
               f"with_schema={rw.error_code} without_schema={rwo.error_code}")
@@ -432,15 +424,11 @@ def run_policy_and_bound_self_tests(vectors_dir: pathlib.Path, schema: dict[str,
         for fname, path, code in (
             ("first", ("data", 0, "used_leaf_ranges", 0, "first"), "INVALID_UINT_STRING"),
             ("last", ("data", 0, "used_leaf_ranges", 0, "last"), "INVALID_UINT_STRING"),
-            ("pubkey", ("data", 0, "pubkey"), "INVALID_HEX"),
-            ("revocation_receipt", ("data", 0, "handover_attestation", "revocation_receipt"), "INVALID_HEX"),
+            ("pubkey", p_pk, "INVALID_HEX"), ("revocation_receipt", p_rcpt, "INVALID_HEX"),
         ):
-            m = copy.deepcopy(pos05)
-            set_path(m, path, lambda prev, s=sfx: prev + s)
+            m = mutate(pos05, path, lambda prev, s=sfx: prev + s)
             rw, rwo = verify_document(m, schema=schema), verify_document(m, schema=None)
-            raw_rej = True if (jsonschema is None or not hasattr(jsonschema, "Draft202012Validator")) else any(
-                True for _ in jsonschema.Draft202012Validator(schema).iter_errors(m)
-            )
+            raw_rej = True if not _has_draft202012() else any(True for _ in jsonschema.Draft202012Validator(schema).iter_errors(m))
             check(f"trailing_{sfx_name}_{fname}_rejected",
                   (not rw.ok) and rw.error_code == code and (not rwo.ok) and rwo.error_code == code and raw_rej,
                   f"with_schema={rw.error_code} without_schema={rwo.error_code} raw_schema_rejected={raw_rej}")
@@ -455,8 +443,7 @@ def run_leafcheck_compat(vectors_dir: pathlib.Path) -> int:
         if not lc.is_file():
             raise FileNotFoundError(f"LEAFCHECK_PATH does not exist: {lc}")
     else:
-        cache = pathlib.Path(os.environ.get("LEAFCHECK_CACHE_DIR", str(pathlib.Path.home() / ".cache" / "leafcheck"))).expanduser()
-        lc = cache / LEAFCHECK_COMMIT / "leafcheck.py"
+        lc = pathlib.Path(os.environ.get("LEAFCHECK_CACHE_DIR", str(pathlib.Path.home() / ".cache" / "leafcheck"))).expanduser() / LEAFCHECK_COMMIT / "leafcheck.py"
         if not lc.is_file():
             lc.parent.mkdir(parents=True, exist_ok=True)
             tmp = lc.with_suffix(".py.tmp")
@@ -519,7 +506,7 @@ def run_suite(repo_root: pathlib.Path) -> int:
     vectors_dir = repo_root / "test-vectors" / "eip8559"
     schema_path = vectors_dir / "eip-8559-ext.schema.json"
     schema = json.loads(schema_path.read_text(encoding="utf-8"))
-    if jsonschema is not None and hasattr(jsonschema, "Draft202012Validator"):
+    if _has_draft202012():
         jsonschema.Draft202012Validator.check_schema(schema)
         print(f"[schema] Draft 2020-12 meta-schema check PASS ({schema_path.name}, jsonschema={importlib.metadata.version('jsonschema')})")
     else:
@@ -529,20 +516,15 @@ def run_suite(repo_root: pathlib.Path) -> int:
     cases = json.loads((vectors_dir / "manifest.json").read_text(encoding="utf-8"))["cases"]
     passed = failed = 0
     for c in cases:
-        doc = json.loads((vectors_dir / c["file"]).read_text(encoding="utf-8"))
         res = verify_document(
-            doc, schema=schema, expected_gvr_hex=c.get("expected_gvr"),
-            pinned_source_device_id_hex=c.get("pinned_source_device_id"),
+            json.loads((vectors_dir / c["file"]).read_text(encoding="utf-8")), schema=schema,
+            expected_gvr_hex=c.get("expected_gvr"), pinned_source_device_id_hex=c.get("pinned_source_device_id"),
             local_target_device_pk_hex=c.get("local_target_device_pk") or c.get("expected_target_pk"),
             allow_unbound=bool(c.get("allow_unbound", False)),
         )
-        if c["expect_ok"]:
-            ok = res.ok and all(w in res.warnings for w in c.get("expected_warnings", []))
-            msg = f"  [{'PASS' if ok else 'FAIL'}][POS] {c['file']} (warnings={','.join(res.warnings) or 'none'}; notes={','.join(res.notes) or 'none'})"
-        else:
-            ok = (not res.ok) and res.error_code == c.get("expected_error")
-            msg = f"  [{'PASS' if ok else 'FAIL'}][NEG] {c['file']} -> {res.error_code} ({res.error_detail})"
-        print(msg, file=sys.stdout if ok else sys.stderr)
+        ok = (res.ok and all(w in res.warnings for w in c.get("expected_warnings", []))) if c["expect_ok"] else ((not res.ok) and res.error_code == c.get("expected_error"))
+        tag = f"[POS] {c['file']} (warnings={','.join(res.warnings) or 'none'}; notes={','.join(res.notes) or 'none'})" if c["expect_ok"] else f"[NEG] {c['file']} -> {res.error_code} ({res.error_detail})"
+        print(f"  [{'PASS' if ok else 'FAIL'}]{tag}", file=sys.stdout if ok else sys.stderr)
         passed, failed = passed + int(ok), failed + int(not ok)
 
     print("[policy] Running external trust-policy, --allow-unbound, and u16 upper/lower bound self-tests...")

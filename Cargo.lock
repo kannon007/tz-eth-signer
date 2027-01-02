@@ -1603,6 +1603,7 @@ dependencies = [
  "tz-test-support",
  "unicode-normalization",
  "ureq",
+ "url",
  "zeroize",
 ]
 

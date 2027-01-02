@@ -4,16 +4,18 @@
 //! Zero `unsafe`; NEVER logs private keys, seeds, or secrets.
 
 #[cfg(feature = "v25-dev-unlocked")]
+use crate::attest::{hex_encode, hex_str};
+#[cfg(feature = "v25-dev-unlocked")]
 use optee_utee::trace_println;
-#[cfg(feature = "v25-dev-unlocked")]
-use tz_signer_wire::pq_v25_ext::{Eip8559ExportResponseV25, Eip8559ImportResponseV25};
-#[cfg(feature = "v25-dev-unlocked")]
-use tz_signer_wire::pq_v25_handover::Eip8559BoardFreezeResponseV25;
 #[cfg(feature = "v25-dev-unlocked")]
 use tz_signer_core::v5_engine::{
     V25_FINALIZE_BATCH_MAX_OUTPUT_BYTES, V25_UART_LOG_MAX_BOARD_BYTES,
 };
 use tz_signer_core::v5_engine::{is_v25_cmd, min_output_capacity_v25 as core_min_output_capacity_v25};
+#[cfg(feature = "v25-dev-unlocked")]
+use tz_signer_wire::pq_v25_ext::{Eip8559ExportResponseV25, Eip8559ImportResponseV25};
+#[cfg(feature = "v25-dev-unlocked")]
+use tz_signer_wire::pq_v25_handover::Eip8559BoardFreezeResponseV25;
 #[cfg(feature = "v25-dev-unlocked")]
 use tz_signer_wire::{
     decode_frame, AdminResponseV25, FinalizeBatchResponseV25, FinalizeTreeResponseV25,
@@ -23,28 +25,29 @@ use tz_signer_wire::{
 };
 
 #[cfg(feature = "v25-dev-unlocked")]
-fn hex40(bytes: &[u8]) -> Option<[u8; 80]> {
-    const LUT: &[u8; 16] = b"0123456789abcdef";
-    if bytes.len() != 40 {
-        return None;
-    }
-    let mut out = [0u8; 80];
-    for (i, &b) in bytes.iter().enumerate() {
-        out[i * 2] = LUT[(b >> 4) as usize];
-        out[i * 2 + 1] = LUT[(b & 0x0f) as usize];
-    }
-    Some(out)
+fn log_slot(op: &str, slot_id: u8) {
+    trace_println!("[tz-signer-ta] AdminV25 {} OK slot={}", op, slot_id);
 }
 
 #[cfg(feature = "v25-dev-unlocked")]
-fn hex32(bytes: &[u8; 32]) -> [u8; 64] {
-    const LUT: &[u8; 16] = b"0123456789abcdef";
-    let mut out = [0u8; 64];
-    for (i, &b) in bytes.iter().enumerate() {
-        out[i * 2] = LUT[(b >> 4) as usize];
-        out[i * 2 + 1] = LUT[(b & 0x0f) as usize];
-    }
-    out
+fn log_pop(op: &str, slot_id: u8, pop_leaf: u32) {
+    trace_println!("[tz-signer-ta] AdminV25 {} OK slot={} pop_leaf={}", op, slot_id, pop_leaf);
+}
+
+#[cfg(feature = "v25-dev-unlocked")]
+fn log_export(tag: &str, r: &Eip8559ExportResponseV25) {
+    trace_println!(
+        "[tz-signer-ta] {} OK slot={} frozen={} intervals={}",
+        tag, r.slot_id, r.frozen, r.closed_intervals.len()
+    );
+}
+
+#[cfg(feature = "v25-dev-unlocked")]
+fn log_board_freeze(tag: &str, r: &Eip8559BoardFreezeResponseV25) {
+    trace_println!(
+        "[tz-signer-ta] {} OK schema={} slots={} anchor_gen={}",
+        tag, r.attest_schema_version, r.slots.len(), r.source_anchor_gen
+    );
 }
 
 /// Returns `Some(required_bytes)` for all 15 `CMD_*_V25` commands (`0x0009..=0x0017`) so
@@ -83,200 +86,85 @@ pub fn log_public_attestation_v25(
     {
         match cmd_id {
             CMD_INIT_V25 => {
-                if let Ok(TaResult::Ok(resp)) =
-                    decode_frame::<TaResult<InitResponseV25>>(output_framed)
-                {
-                    let init_hex = hex32(&resp.init_id);
-                    let hash_hex = hex32(&resp.admin_set_hash);
-                    if let (Ok(id_s), Ok(h_s)) = (
-                        core::str::from_utf8(&init_hex),
-                        core::str::from_utf8(&hash_hex),
-                    ) {
-                        if let Some(dev_pk) = resp.device_attest_pk {
-                            let dev_hex = hex32(&dev_pk);
-                            if let Ok(d_s) = core::str::from_utf8(&dev_hex) {
-                                trace_println!(
-                                    "[tz-signer-ta] CMD_INIT_V25 OK stage={:?} boot_state={:?} init_id=0x{} admin_set_hash=0x{} device_attest_pk=0x{}",
-                                    resp.completed_stage,
-                                    resp.boot_state,
-                                    id_s,
-                                    h_s,
-                                    d_s
-                                );
-                            }
-                        } else {
-                            trace_println!(
-                                "[tz-signer-ta] CMD_INIT_V25 OK stage={:?} boot_state={:?} init_id=0x{} admin_set_hash=0x{}",
-                                resp.completed_stage,
-                                resp.boot_state,
-                                id_s,
-                                h_s
-                            );
-                        }
+                if let Ok(TaResult::Ok(r)) = decode_frame::<TaResult<InitResponseV25>>(output_framed) {
+                    let (id, h) = (hex_encode::<32, 64>(&r.init_id), hex_encode::<32, 64>(&r.admin_set_hash));
+                    if let Some(dev_pk) = r.device_attest_pk {
+                        let d = hex_encode::<32, 64>(&dev_pk);
+                        trace_println!(
+                            "[tz-signer-ta] CMD_INIT_V25 OK stage={:?} boot_state={:?} init_id=0x{} admin_set_hash=0x{} device_attest_pk=0x{}",
+                            r.completed_stage, r.boot_state, hex_str(&id), hex_str(&h), hex_str(&d)
+                        );
+                    } else {
+                        trace_println!(
+                            "[tz-signer-ta] CMD_INIT_V25 OK stage={:?} boot_state={:?} init_id=0x{} admin_set_hash=0x{}",
+                            r.completed_stage, r.boot_state, hex_str(&id), hex_str(&h)
+                        );
                     }
                 }
             }
             CMD_ADMIN_V25 | CMD_GENERATE_VALIDATOR_V25
-                if output_framed.len() <= V25_UART_LOG_MAX_BOARD_BYTES => {
-                if let Ok(TaResult::Ok(resp)) =
-                    decode_frame::<TaResult<AdminResponseV25>>(output_framed)
-                {
+                if output_framed.len() <= V25_UART_LOG_MAX_BOARD_BYTES =>
+            {
+                if let Ok(TaResult::Ok(resp)) = decode_frame::<TaResult<AdminResponseV25>>(output_framed) {
                     match resp {
-                        AdminResponseV25::PolicyRotated => {
-                            trace_println!("[tz-signer-ta] AdminV25 PolicyRotated OK");
-                        }
-                        AdminResponseV25::ValidatorGenerated(info) => {
-                            trace_println!(
-                                "[tz-signer-ta] AdminV25 ValidatorGenerated OK slot={} xmss_root_finalized={}",
-                                info.slot_id.0,
-                                info.xmss_root_finalized
-                            );
-                        }
-                        AdminResponseV25::CeremonyInitialized { slot_id } => {
-                            trace_println!(
-                                "[tz-signer-ta] AdminV25 CeremonyInitialized OK slot={}",
-                                slot_id
-                            );
-                        }
-                        AdminResponseV25::ValidatorRegistered { slot_id, pop_leaf } => {
-                            trace_println!(
-                                "[tz-signer-ta] AdminV25 ValidatorRegistered OK slot={} pop_leaf={}",
-                                slot_id,
-                                pop_leaf
-                            );
-                        }
-                        AdminResponseV25::ValidatorDisabled { slot_id } => {
-                            trace_println!(
-                                "[tz-signer-ta] AdminV25 ValidatorDisabled OK slot={}",
-                                slot_id
-                            );
-                        }
-                        AdminResponseV25::DpaLockoutReset { slot_id } => {
-                            trace_println!(
-                                "[tz-signer-ta] AdminV25 DpaLockoutReset OK slot={}",
-                                slot_id
-                            );
-                        }
-                        AdminResponseV25::Eip8483PopSigned {
-                            slot_id,
-                            pop_leaf,
-                            ..
-                        } => {
-                            trace_println!(
-                                "[tz-signer-ta] AdminV25 Eip8483PopSigned OK slot={} pop_leaf={}",
-                                slot_id,
-                                pop_leaf
-                            );
-                        }
-                        AdminResponseV25::Eip8559Exported(r) => {
-                            trace_println!(
-                                "[tz-signer-ta] AdminV25 Eip8559Exported OK slot={} frozen={} intervals={}",
-                                r.slot_id,
-                                r.frozen,
-                                r.closed_intervals.len()
-                            );
-                        }
-                        AdminResponseV25::Eip8559Imported(r) => {
-                            trace_println!(
-                                "[tz-signer-ta] AdminV25 Eip8559Imported OK slot={} intervals={} manifest_gen={} unlocked={} verified_tombstone={}",
-                                r.slot_id,
-                                r.merged_interval_count,
-                                r.manifest_gen,
-                                r.unlocked_handover_lock,
-                                r.verified_tombstone
-                            );
-                        }
+                        AdminResponseV25::PolicyRotated => trace_println!("[tz-signer-ta] AdminV25 PolicyRotated OK"),
+                        AdminResponseV25::ValidatorGenerated(i) => trace_println!(
+                            "[tz-signer-ta] AdminV25 ValidatorGenerated OK slot={} xmss_root_finalized={}",
+                            i.slot_id.0, i.xmss_root_finalized
+                        ),
+                        AdminResponseV25::CeremonyInitialized { slot_id } => log_slot("CeremonyInitialized", slot_id),
+                        AdminResponseV25::ValidatorDisabled { slot_id } => log_slot("ValidatorDisabled", slot_id),
+                        AdminResponseV25::DpaLockoutReset { slot_id } => log_slot("DpaLockoutReset", slot_id),
+                        AdminResponseV25::ValidatorRegistered { slot_id, pop_leaf } => log_pop("ValidatorRegistered", slot_id, pop_leaf),
+                        AdminResponseV25::Eip8483PopSigned { slot_id, pop_leaf, .. } => log_pop("Eip8483PopSigned", slot_id, pop_leaf),
+                        AdminResponseV25::Eip8559Exported(r) => log_export("AdminV25 Eip8559Exported", &r),
+                        AdminResponseV25::Eip8559Imported(r) => trace_println!(
+                            "[tz-signer-ta] AdminV25 Eip8559Imported OK slot={} intervals={} manifest_gen={} unlocked={} verified_tombstone={}",
+                            r.slot_id, r.merged_interval_count, r.manifest_gen,
+                            r.unlocked_handover_lock, r.verified_tombstone
+                        ),
                         AdminResponseV25::EmergencyRecovered {
-                            slot_id,
-                            skipped_leaf_count,
-                            merged_interval_count,
-                            new_lease,
-                            manifest_gen,
-                        } => {
-                            trace_println!(
-                                "[tz-signer-ta] AdminV25 EmergencyRecovered OK slot={} skipped_leaves={} intervals={} lease={}..={} manifest_gen={}",
-                                slot_id,
-                                skipped_leaf_count,
-                                merged_interval_count,
-                                new_lease.min_epoch,
-                                new_lease.max_epoch,
-                                manifest_gen
-                            );
-                        }
-                        AdminResponseV25::Eip8559BoardFrozen(r) => {
-                            trace_println!(
-                                "[tz-signer-ta] AdminV25 Eip8559BoardFrozen OK schema={} slots={} anchor_gen={}",
-                                r.attest_schema_version,
-                                r.slots.len(),
-                                r.source_anchor_gen
-                            );
-                        }
+                            slot_id, skipped_leaf_count, merged_interval_count, new_lease, manifest_gen,
+                        } => trace_println!(
+                            "[tz-signer-ta] AdminV25 EmergencyRecovered OK slot={} skipped_leaves={} intervals={} lease={}..={} manifest_gen={}",
+                            slot_id, skipped_leaf_count, merged_interval_count,
+                            new_lease.min_epoch, new_lease.max_epoch, manifest_gen
+                        ),
+                        AdminResponseV25::Eip8559BoardFrozen(r) => log_board_freeze("AdminV25 Eip8559BoardFrozen", &r),
                     }
                 }
             }
-            CMD_GET_FROZEN_BUNDLE_V25
-                if output_framed.len() <= V25_UART_LOG_MAX_BOARD_BYTES => {
-                if let Ok(TaResult::Ok(r)) =
-                    decode_frame::<TaResult<Eip8559BoardFreezeResponseV25>>(output_framed)
-                {
-                    trace_println!(
-                        "[tz-signer-ta] CMD_GET_FROZEN_BUNDLE_V25 OK schema={} slots={} anchor_gen={}",
-                        r.attest_schema_version,
-                        r.slots.len(),
-                        r.source_anchor_gen
-                    );
+            CMD_GET_FROZEN_BUNDLE_V25 if output_framed.len() <= V25_UART_LOG_MAX_BOARD_BYTES => {
+                if let Ok(TaResult::Ok(r)) = decode_frame::<TaResult<Eip8559BoardFreezeResponseV25>>(output_framed) {
+                    log_board_freeze("CMD_GET_FROZEN_BUNDLE_V25", &r);
                 }
             }
             CMD_EIP8559_EXPORT_V25 if output_framed.len() <= 2048 => {
-                if let Ok(TaResult::Ok(r)) =
-                    decode_frame::<TaResult<Eip8559ExportResponseV25>>(output_framed)
-                {
-                    trace_println!(
-                        "[tz-signer-ta] CMD_EIP8559_EXPORT_V25 OK slot={} frozen={} intervals={}",
-                        r.slot_id,
-                        r.frozen,
-                        r.closed_intervals.len()
-                    );
+                if let Ok(TaResult::Ok(r)) = decode_frame::<TaResult<Eip8559ExportResponseV25>>(output_framed) {
+                    log_export("CMD_EIP8559_EXPORT_V25", &r);
                 }
             }
             CMD_EIP8559_IMPORT_V25 if output_framed.len() <= 512 => {
-                if let Ok(TaResult::Ok(r)) =
-                    decode_frame::<TaResult<Eip8559ImportResponseV25>>(output_framed)
-                {
+                if let Ok(TaResult::Ok(r)) = decode_frame::<TaResult<Eip8559ImportResponseV25>>(output_framed) {
                     trace_println!(
                         "[tz-signer-ta] CMD_EIP8559_IMPORT_V25 OK slot={} intervals={} manifest_gen={}",
-                        r.slot_id,
-                        r.merged_interval_count,
-                        r.manifest_gen
+                        r.slot_id, r.merged_interval_count, r.manifest_gen
                     );
                 }
             }
             CMD_FINALIZE_TREE_V25 if output_framed.len() <= 512 => {
-                if let Ok(TaResult::Ok(resp)) =
-                    decode_frame::<TaResult<FinalizeTreeResponseV25>>(output_framed)
-                {
+                if let Ok(TaResult::Ok(resp)) = decode_frame::<TaResult<FinalizeTreeResponseV25>>(output_framed) {
                     match resp {
-                        FinalizeTreeResponseV25::ChunkCommitted {
-                            next_chunk,
-                            next_subchunk,
-                            finalized,
-                            ..
-                        } => {
+                        FinalizeTreeResponseV25::ChunkCommitted { next_chunk, next_subchunk, finalized, .. } => {
                             trace_println!(
                                 "[tz-signer-ta] FinalizeTreeV25 ChunkCommitted next_chunk={} next_subchunk={} finalized={}",
-                                next_chunk,
-                                next_subchunk,
-                                finalized
+                                next_chunk, next_subchunk, finalized
                             );
                         }
                         FinalizeTreeResponseV25::TopFinalized { xmss_pk, .. } => {
-                            if let Some(buf) = hex40(xmss_pk.as_bytes()) {
-                                if let Ok(hex) = core::str::from_utf8(&buf) {
-                                    trace_println!(
-                                        "[tz-signer-ta] FinalizeTreeV25 TopFinalized OK xmss_pk=0x{}",
-                                        hex
-                                    );
-                                }
+                            if let Ok(arr) = <&[u8; 40]>::try_from(xmss_pk.as_bytes()) {
+                                let buf = hex_encode::<40, 80>(arr);
+                                trace_println!("[tz-signer-ta] FinalizeTreeV25 TopFinalized OK xmss_pk=0x{}", hex_str(&buf));
                             }
                         }
                         FinalizeTreeResponseV25::BottomSigned { .. } => {}
@@ -285,39 +173,24 @@ pub fn log_public_attestation_v25(
             }
             CMD_FINALIZE_BATCH_V25 => {
                 if output_framed.len() <= V25_FINALIZE_BATCH_MAX_OUTPUT_BYTES {
-                    if let Ok(TaResult::Ok(resp)) =
-                        decode_frame::<TaResult<FinalizeBatchResponseV25>>(output_framed)
-                    {
-                        if resp.finalized {
-                            if let Some(buf) = resp
-                                .xmss_pk
-                                .as_ref()
-                                .and_then(|pk| hex40(pk.as_bytes()))
-                            {
-                                if let Ok(hex) = core::str::from_utf8(&buf) {
-                                    trace_println!(
-                                        "[tz-signer-ta] FinalizeBatchV25 committed={} next_chunk={} next_subchunk={} finalized={} vrf_roots={} xmss_pk=0x{} err={:?}",
-                                        resp.committed,
-                                        resp.next_chunk,
-                                        resp.next_subchunk,
-                                        resp.finalized,
-                                        resp.vrf_level10_roots.len(),
-                                        hex,
-                                        resp.error
-                                    );
-                                    return true;
-                                }
-                            }
+                    if let Ok(TaResult::Ok(r)) = decode_frame::<TaResult<FinalizeBatchResponseV25>>(output_framed) {
+                        let pk_buf = r.finalized
+                            .then_some(r.xmss_pk.as_ref()).flatten()
+                            .and_then(|pk| <&[u8; 40]>::try_from(pk.as_bytes()).ok())
+                            .map(hex_encode::<40, 80>);
+                        if let Some(ref buf) = pk_buf {
+                            trace_println!(
+                                "[tz-signer-ta] FinalizeBatchV25 committed={} next_chunk={} next_subchunk={} finalized={} vrf_roots={} xmss_pk=0x{} err={:?}",
+                                r.committed, r.next_chunk, r.next_subchunk, r.finalized,
+                                r.vrf_level10_roots.len(), hex_str(buf), r.error
+                            );
+                        } else {
+                            trace_println!(
+                                "[tz-signer-ta] FinalizeBatchV25 committed={} next_chunk={} next_subchunk={} finalized={} vrf_roots={} err={:?}",
+                                r.committed, r.next_chunk, r.next_subchunk, r.finalized,
+                                r.vrf_level10_roots.len(), r.error
+                            );
                         }
-                        trace_println!(
-                            "[tz-signer-ta] FinalizeBatchV25 committed={} next_chunk={} next_subchunk={} finalized={} vrf_roots={} err={:?}",
-                            resp.committed,
-                            resp.next_chunk,
-                            resp.next_subchunk,
-                            resp.finalized,
-                            resp.vrf_level10_roots.len(),
-                            resp.error
-                        );
                     }
                 } else {
                     trace_println!(

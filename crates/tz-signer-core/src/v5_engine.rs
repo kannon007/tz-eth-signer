@@ -171,10 +171,7 @@ impl<S: SecureStorage, E: EntropySource, C: MonotonicClock> SignerEngine<S, E, C
     #[cfg(feature = "v25-dev-unlocked")]
     pub(crate) fn handle_v4_compat_status_on_v5(&self) -> Result<StatusResponse, TaError> {
         let s = self.v5_store();
-        s.require_operational()?;
-        let v = s.vault.as_ref().ok_or(TaError::NotInitialized)?;
-        let sdir = s.sdir.as_ref().ok_or(TaError::NotInitialized)?;
-        let cold = s.cold.as_ref().ok_or(TaError::NotInitialized)?;
+        let (v, sdir, _, cold) = s.operational_refs()?;
         Ok(StatusResponse {
             initialized: true,
             genesis_validators_root: v.genesis_validators_root,
@@ -195,57 +192,52 @@ impl<S: SecureStorage, E: EntropySource, C: MonotonicClock> SignerEngine<S, E, C
     }
 
     #[cfg(feature = "v25-dev-unlocked")]
+    fn dispatch_decoded<Req, Resp>(
+        &mut self,
+        input_frame: &[u8],
+        f: impl FnOnce(&mut Self, &Req) -> Result<Resp, TaError>,
+    ) -> Vec<u8>
+    where
+        Req: serde::de::DeserializeOwned,
+        Resp: serde::Serialize,
+    {
+        Self::wrap_res(
+            decode_frame::<Req>(input_frame)
+                .map_err(|_| TaError::InvalidFrame)
+                .and_then(|r| f(self, &r)),
+        )
+    }
+
+    #[cfg(feature = "v25-dev-unlocked")]
     pub(crate) fn dispatch_v25_command(&mut self, cmd_id: u32, input_frame: &[u8]) -> Vec<u8> {
         match cmd_id {
-            CMD_INIT_V25 => Self::wrap_res(
-                decode_frame::<InitRequestV25>(input_frame)
-                    .map_err(|_| TaError::InvalidFrame)
-                    .and_then(|r| self.handle_init_v25(&r)),
-            ),
+            CMD_INIT_V25 => self.dispatch_decoded(input_frame, Self::handle_init_v25),
             CMD_ADMIN_V25 => Self::wrap_res(self.handle_admin_v25(input_frame)),
             CMD_GET_PUBKEYS_V25 => Self::wrap_res(self.handle_get_pubkeys_v25()),
             CMD_STATUS_V25 => Self::wrap_res(self.handle_status_v25()),
             CMD_GENERATE_VALIDATOR_V25 => {
                 Self::wrap_res(self.handle_generate_validator_v25_cmd(input_frame))
             }
-            CMD_FINALIZE_TREE_V25 => Self::wrap_res(
-                decode_frame::<FinalizeTreeRequestV25>(input_frame)
-                    .map_err(|_| TaError::InvalidFrame)
-                    .and_then(|r| self.handle_finalize_tree_v25(&r)),
-            ),
-            CMD_FINALIZE_BATCH_V25 => Self::wrap_res(
-                decode_frame::<FinalizeBatchRequestV25>(input_frame)
-                    .map_err(|_| TaError::InvalidFrame)
-                    .and_then(|r| self.handle_finalize_batch_v25(&r)),
-            ),
-            CMD_SIGN_BATCH_V25 => Self::wrap_res(
-                decode_frame::<SignBatchRequestV25>(input_frame)
-                    .map_err(|_| TaError::InvalidFrame)
-                    .and_then(|r| self.handle_sign_batch_v25(&r)),
-            ),
-            CMD_SIGN_V25 => Self::wrap_res(
-                decode_frame::<SignV25Request>(input_frame)
-                    .map_err(|_| TaError::InvalidFrame)
-                    .and_then(|r| self.handle_sign_v25(&r)),
-            ),
+            CMD_FINALIZE_TREE_V25 => {
+                self.dispatch_decoded(input_frame, Self::handle_finalize_tree_v25)
+            }
+            CMD_FINALIZE_BATCH_V25 => {
+                self.dispatch_decoded(input_frame, Self::handle_finalize_batch_v25)
+            }
+            CMD_SIGN_BATCH_V25 => self.dispatch_decoded(input_frame, Self::handle_sign_batch_v25),
+            CMD_SIGN_V25 => self.dispatch_decoded(input_frame, Self::handle_sign_v25),
             CMD_EIP8559_EXPORT_V25 => Self::wrap_res(self.handle_eip8559_export_v25(input_frame)),
             CMD_EIP8559_IMPORT_V25 => Self::wrap_res(self.handle_eip8559_import_v25(input_frame)),
-            CMD_EXPORT_LEVEL10_ROOTS_V25 => Self::wrap_res(
-                decode_frame::<ExportLevel10RootsRequestV25>(input_frame)
-                    .map_err(|_| TaError::InvalidFrame)
-                    .and_then(|r| self.handle_export_level10_roots_v25(&r)),
-            ),
+            CMD_EXPORT_LEVEL10_ROOTS_V25 => {
+                self.dispatch_decoded(input_frame, |s, r| s.handle_export_level10_roots_v25(r))
+            }
             CMD_GET_FROZEN_BUNDLE_V25 => Self::wrap_res(self.handle_get_frozen_bundle_v25()),
-            CMD_REVEAL_VRF_V25 => Self::wrap_res(
-                decode_frame::<RevealVrfRequestV25>(input_frame)
-                    .map_err(|_| TaError::InvalidFrame)
-                    .and_then(|r| self.handle_reveal_vrf_v25(&r)),
-            ),
-            CMD_EXPORT_VRF_LEVEL10_ROOTS_V25 => Self::wrap_res(
-                decode_frame::<ExportVrfLevel10RootsRequestV25>(input_frame)
-                    .map_err(|_| TaError::InvalidFrame)
-                    .and_then(|r| self.handle_export_vrf_level10_roots_v25(&r)),
-            ),
+            CMD_REVEAL_VRF_V25 => {
+                self.dispatch_decoded(input_frame, |s, r| s.handle_reveal_vrf_v25(r))
+            }
+            CMD_EXPORT_VRF_LEVEL10_ROOTS_V25 => {
+                self.dispatch_decoded(input_frame, |s, r| s.handle_export_vrf_level10_roots_v25(r))
+            }
             _ => Self::wrap_res::<()>(Err(TaError::InvalidFrame)),
         }
     }

@@ -26,7 +26,8 @@ pub fn execute_rotate_policy_v5<S: SecureStorage>(
     mut staged_vault: VaultV5,
     req: &RotatePolicyV25,
 ) -> Result<AdminResponseV25, TaError> {
-    let mut next_sdir = store.sdir.as_ref().ok_or(TaError::NotInitialized)?.clone();
+    let (sdir, swm_ref, cold_ref) = store.dir_swm_cold()?;
+    let mut next_sdir = sdir.clone();
     if req.directory_generation < next_sdir.directory_gen {
         return Err(TaError::PolicyViolation);
     }
@@ -103,8 +104,8 @@ pub fn execute_rotate_policy_v5<S: SecureStorage>(
     let mut next_cold = None;
     if let Some((slot_id, new_v5_mode)) = req.slot_mode_override {
         let entry = next_sdir.entry_mut(slot_id).ok_or(TaError::UnknownValidator)?;
-        let mut swm = store.swm.as_ref().ok_or(TaError::NotInitialized)?.clone();
-        let mut cold = store.cold.as_ref().ok_or(TaError::NotInitialized)?.clone();
+        let mut swm = swm_ref.clone();
+        let mut cold = cold_ref.clone();
         let (old_mode, old_state) = swm.slot(slot_id).ok_or(TaError::UnknownValidator)?;
         let new_mode = mode_to_tz_v5(new_v5_mode);
         let cold_slot = cold.slot_mut(slot_id).ok_or(TaError::UnknownValidator)?;
@@ -135,10 +136,7 @@ pub fn execute_rotate_policy_v5<S: SecureStorage>(
     }
 
     next_sdir.directory_gen = req.directory_generation.max(next_sdir.directory_gen.saturating_add(1));
-    let mut swm_sync = match next_swm {
-        Some(swm) => swm,
-        None => store.swm.as_ref().ok_or(TaError::NotInitialized)?.clone(),
-    };
+    let mut swm_sync = next_swm.unwrap_or_else(|| swm_ref.clone());
     swm_sync.directory_gen = next_sdir.directory_gen;
 
     store.commit_snapshot(storage, Some(staged_vault), Some(next_sdir), Some(swm_sync), next_cold)?;
@@ -154,8 +152,9 @@ pub fn execute_disable_validator_v5<S: SecureStorage>(
     staged_vault: VaultV5,
     req: DisableValidatorV25,
 ) -> Result<AdminResponseV25, TaError> {
-    let mut next_sdir = store.sdir.as_ref().ok_or(TaError::NotInitialized)?.clone();
-    let mut next_cold = store.cold.as_ref().ok_or(TaError::NotInitialized)?.clone();
+    let (sdir, _, cold) = store.dir_swm_cold()?;
+    let mut next_sdir = sdir.clone();
+    let mut next_cold = cold.clone();
     next_sdir.entry_mut(req.slot_id).ok_or(TaError::UnknownValidator)?.tombstoned = true;
     next_cold.slot_mut(req.slot_id).ok_or(TaError::UnknownValidator)?.tombstoned = true;
     store.commit_snapshot(storage, Some(staged_vault), Some(next_sdir), None, Some(next_cold))?;
@@ -176,8 +175,7 @@ pub fn execute_reset_dpa_lockout_v5<S: SecureStorage>(
 }
 
 pub fn get_pubkeys_v5(store: &V5CleanSlateStore) -> Result<GetPubkeysResponseV25, TaError> {
-    store.require_operational()?;
-    let sdir = store.sdir.as_ref().ok_or(TaError::NotInitialized)?;
+    let (_, sdir, _, _) = store.operational_refs()?;
     let validators = sdir
         .entries
         .iter()
@@ -193,9 +191,7 @@ pub fn get_pubkeys_v5(store: &V5CleanSlateStore) -> Result<GetPubkeysResponseV25
 }
 
 pub fn get_pubkeys_v4_compat_v5(store: &V5CleanSlateStore) -> Result<GetPubkeysResponse, TaError> {
-    store.require_operational()?;
-    let sdir = store.sdir.as_ref().ok_or(TaError::NotInitialized)?;
-    let cold = store.cold.as_ref().ok_or(TaError::NotInitialized)?;
+    let (_, sdir, _, cold) = store.operational_refs()?;
     let validators = sdir
         .entries
         .iter()

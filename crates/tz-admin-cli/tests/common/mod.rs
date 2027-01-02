@@ -12,7 +12,7 @@ use std::sync::Mutex;
 use clap::Parser;
 use serde_json::{json, Value};
 use tz_admin_cli::cli::{AdminAuthArgs, Cli, Command, TransportArgs};
-use tz_admin_cli::cli_v25::{V25ExportEip8559Args, V25ImportEip8559Args, V25InitArgs};
+use tz_admin_cli::cli_v25::{V25ExportEip8559Args, V25ImportEip8559Args, V25InitArgs, V25PqPskArgs};
 use tz_admin_cli::client::write_private_file_atomic;
 use tz_admin_cli::commands::execute;
 use tz_admin_cli::v25_admin_signer::generate_v25_admin_keyfile;
@@ -148,7 +148,8 @@ pub fn init_board_opts(
             allow_any_fee_recipient: false, max_gas_limit: 36_000_000,
             capella_fork_version: Some(CAPELLA_FV_HEX.into()), allow_voluntary_exit: allow_exit,
             allow_deposit: false, allow_builder_request_auth: false, genesis_time: None,
-            stage: "full".into(), expected_init_id: None, pq_psk_file: None, pq_psk_stdin: false,
+            stage: "full".into(), expected_init_id: None,
+            pq_psk_args: V25PqPskArgs { pq_psk_file: None, pq_psk_stdin: false },
             auth: auth.clone(), transport: dummy_targs(),
         }),
         Some(&tr),

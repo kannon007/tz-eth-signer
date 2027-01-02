@@ -94,7 +94,7 @@ crates/
 │       bls_dto.rs, gloas_dto.rs, scheduler.rs, transport.rs (OpteeTransport)
 ├── tz-admin-cli/         (std Linux, forbid(unsafe_code))
 │   └── 11 BLS clap subcommands, ceremony.rs, eip2335.rs (PBKDF2 + scrypt + NFKD),
-│       secret_input.rs (0600 --*-file/--*-stdin), diag.rs & diag_redact.rs,
+│       secret_input.rs (0600 --*-file/--*-stdin), diag.rs,
 │       client.rs (.redirects(0)), commands.rs, commands_import.rs, commands_ops.rs
 └── tz-signer-tests/      (Zero-mock real test suite: SSZ, EIP-3076, BLS, Web3Signer v1.4.0)
 ```

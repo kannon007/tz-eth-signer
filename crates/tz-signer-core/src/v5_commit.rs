@@ -66,6 +66,27 @@ pub(crate) fn advance_cursors_past_closed(mode: Mode, state: &mut State, closed:
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn stage_ab_bytes<S: SecureStorage, T, B: AsRef<[u8]>>(
+    storage: &mut S,
+    cur_manifest: &ManifestV5,
+    next_mask: &mut u8,
+    hash_slot: &mut [u8; 32],
+    bit: u8,
+    ids: (&[u8], &[u8]),
+    val: Option<T>,
+    encode: impl FnOnce(&mut T) -> Result<B, TaError>,
+) -> Result<Option<T>, TaError> {
+    let Some(mut v) = val else { return Ok(None); };
+    let raw = encode(&mut v)?;
+    let bytes = raw.as_ref();
+    let obj_id = if !cur_manifest.active_side_is_b(bit) { ids.1 } else { ids.0 };
+    write_and_verify_raw(storage, obj_id, bytes)?;
+    *next_mask ^= bit;
+    *hash_slot = sha256_bytes(bytes);
+    Ok(Some(v))
+}
+
 impl V5CleanSlateStore {
     /// Returns `true` iff the directory entry is active (non-tombstoned in both SDir and Cold).
     pub fn is_slot_active(&self, entry: &crate::v5_types::V5SdirEntry) -> bool {
@@ -145,56 +166,32 @@ impl V5CleanSlateStore {
         let mut next_mask = cur_manifest.active_sides_mask | ACTIVE_SIDE_BOOT_SEAL_BIT;
         let mut next_hashes = cur_manifest.hashes;
 
-        let staged_vault = if let Some(mut v) = next_vault {
-            v.gen = next_gen;
-            let raw = v.encode()?;
-            let to_b = !cur_manifest.active_side_is_b(ACTIVE_SIDE_VAULT_BIT);
-            write_and_verify_raw(storage, if to_b { V5_OBJ_VAULT_B } else { V5_OBJ_VAULT_A }, &raw)?;
-            next_mask ^= ACTIVE_SIDE_VAULT_BIT;
-            next_hashes.vault_hash = sha256_bytes(&raw);
-            Some(v)
-        } else {
-            None
-        };
-
-        let staged_sdir = if let Some(mut sd) = next_sdir {
-            sd.gen = next_gen;
-            let raw = sd.encode()?;
-            let to_b = !cur_manifest.active_side_is_b(ACTIVE_SIDE_SDIR_BIT);
-            write_and_verify_raw(storage, if to_b { V5_OBJ_SDIR_B } else { V5_OBJ_SDIR_A }, &raw)?;
-            next_mask ^= ACTIVE_SIDE_SDIR_BIT;
-            next_hashes.sdir_hash = sha256_bytes(&raw);
-            Some(sd)
-        } else {
-            None
-        };
-
-        let staged_swm = if let Some(mut sw) = next_swm {
-            sw.gen = next_gen;
-            if let Some(ref sd) = staged_sdir {
-                sw.directory_gen = sd.directory_gen;
-            }
-            let raw = sw.encode().ok_or(TaError::StorageError)?;
-            let to_b = !cur_manifest.active_side_is_b(ACTIVE_SIDE_SWM_BIT);
-            write_and_verify_raw(storage, if to_b { V5_OBJ_SWM_B } else { V5_OBJ_SWM_A }, &raw)?;
-            next_mask ^= ACTIVE_SIDE_SWM_BIT;
-            next_hashes.swm_hash = sha256_bytes(&raw);
-            Some(sw)
-        } else {
-            None
-        };
-
-        let staged_cold = if let Some(mut co) = next_cold {
-            co.gen = next_gen;
-            let raw = co.encode()?;
-            let to_b = !cur_manifest.active_side_is_b(ACTIVE_SIDE_COLD_BIT);
-            write_and_verify_raw(storage, if to_b { V5_OBJ_COLD_B } else { V5_OBJ_COLD_A }, &raw)?;
-            next_mask ^= ACTIVE_SIDE_COLD_BIT;
-            next_hashes.cold_hash = sha256_bytes(&raw);
-            Some(co)
-        } else {
-            None
-        };
+        // Strictly preserve write order: Vault -> SDir -> SWM -> Cold -> Manifest -> Anchor.
+        let staged_vault = stage_ab_bytes(
+            storage, &cur_manifest, &mut next_mask, &mut next_hashes.vault_hash,
+            ACTIVE_SIDE_VAULT_BIT, (V5_OBJ_VAULT_A, V5_OBJ_VAULT_B), next_vault,
+            |v| { v.gen = next_gen; v.encode() },
+        )?;
+        let staged_sdir = stage_ab_bytes(
+            storage, &cur_manifest, &mut next_mask, &mut next_hashes.sdir_hash,
+            ACTIVE_SIDE_SDIR_BIT, (V5_OBJ_SDIR_A, V5_OBJ_SDIR_B), next_sdir,
+            |sd| { sd.gen = next_gen; sd.encode() },
+        )?;
+        let sdir_dir_gen = staged_sdir.as_ref().map(|sd| sd.directory_gen);
+        let staged_swm = stage_ab_bytes(
+            storage, &cur_manifest, &mut next_mask, &mut next_hashes.swm_hash,
+            ACTIVE_SIDE_SWM_BIT, (V5_OBJ_SWM_A, V5_OBJ_SWM_B), next_swm,
+            |sw| {
+                sw.gen = next_gen;
+                if let Some(dg) = sdir_dir_gen { sw.directory_gen = dg; }
+                sw.encode().ok_or(TaError::StorageError)
+            },
+        )?;
+        let staged_cold = stage_ab_bytes(
+            storage, &cur_manifest, &mut next_mask, &mut next_hashes.cold_hash,
+            ACTIVE_SIDE_COLD_BIT, (V5_OBJ_COLD_A, V5_OBJ_COLD_B), next_cold,
+            |co| { co.gen = next_gen; co.encode() },
+        )?;
 
         let next_manifest = ManifestV5 {
             gen: next_gen,
@@ -221,22 +218,10 @@ impl V5CleanSlateStore {
         if let (Some(b), Some(a)) = (before_writes, storage.estimated_rpmb_payload_frames()) {
             self.last_batch_est_rpmb_payload_frames = a.saturating_sub(b);
         }
-        if let Some(v) = staged_vault {
-            self.vault = Some(v);
-            self.vault_hash = Some(next_hashes.vault_hash);
-        }
-        if let Some(sd) = staged_sdir {
-            self.sdir = Some(sd);
-            self.sdir_hash = Some(next_hashes.sdir_hash);
-        }
-        if let Some(sw) = staged_swm {
-            self.swm = Some(sw);
-            self.swm_hash = Some(next_hashes.swm_hash);
-        }
-        if let Some(co) = staged_cold {
-            self.cold = Some(co);
-            self.cold_hash = Some(next_hashes.cold_hash);
-        }
+        if let Some(v) = staged_vault { (self.vault, self.vault_hash) = (Some(v), Some(next_hashes.vault_hash)); }
+        if let Some(sd) = staged_sdir { (self.sdir, self.sdir_hash) = (Some(sd), Some(next_hashes.sdir_hash)); }
+        if let Some(sw) = staged_swm { (self.swm, self.swm_hash) = (Some(sw), Some(next_hashes.swm_hash)); }
+        if let Some(co) = staged_cold { (self.cold, self.cold_hash) = (Some(co), Some(next_hashes.cold_hash)); }
         self.manifest = Some(next_manifest);
         self.manifest_side_is_b = next_manifest_b;
         self.anchor = Some(next_anchor);
@@ -284,6 +269,18 @@ impl V5CleanSlateStore {
         Ok(())
     }
 
+    pub(crate) fn ceremony_pk(&self, c: &V25ProductionCeremony) -> Option<LeanXmssV25PublicKey> {
+        if c.promoted {
+            self.sdir
+                .as_ref()
+                .and_then(|sd| sd.entry(c.slot_u8()))
+                .and_then(|e| e.xmss_pk)
+                .map(LeanXmssV25PublicKey::from_bytes)
+        } else {
+            c.public_key()
+        }
+    }
+
     pub fn status_response(&self) -> StatusResponseV25 {
         let mut slots = Vec::new();
         if let (Some(sdir), Some(swm), Some(cold)) = (&self.sdir, &self.swm, &self.cold) {
@@ -317,26 +314,15 @@ impl V5CleanSlateStore {
                 });
             }
         }
-        let active_ceremony = self.ceremony.as_ref().map(|c| {
-            let xmss_pk = if c.promoted {
-                self.sdir
-                    .as_ref()
-                    .and_then(|sd| sd.entry(c.slot_u8()))
-                    .and_then(|e| e.xmss_pk)
-                    .map(LeanXmssV25PublicKey::from_bytes)
-            } else {
-                c.public_key()
-            };
-            CeremonyStatusV25 {
-                slot_id: c.slot_id,
-                next_chunk: c.next_chunk,
-                subchunk_count: c.next_subchunk,
-                chunk_count: c.next_chunk,
-                finalized: c.final_root.is_some(),
-                final_root: c.final_root,
-                xmss_pk,
-                promoted: c.promoted,
-            }
+        let active_ceremony = self.ceremony.as_ref().map(|c| CeremonyStatusV25 {
+            slot_id: c.slot_id,
+            next_chunk: c.next_chunk,
+            subchunk_count: c.next_subchunk,
+            chunk_count: c.next_chunk,
+            finalized: c.final_root.is_some(),
+            final_root: c.final_root,
+            xmss_pk: self.ceremony_pk(c),
+            promoted: c.promoted,
         });
         let telemetry = Some(TaTelemetryV25 {
             resident_heap_bytes: 0,

@@ -265,7 +265,7 @@ async fn remote_api_all_6_izar_duties_vrf_role_matrix_accept_and_b32_auto_witnes
         assert_eq!(http_req(addr, "POST", path, "application/json", Some(&req.to_string())).await.0, 403);
     }
 
-    // 3. PQ_VRF_PROOF + Defect 3 slot_id enforcement on BOTH /eth2/sign/{pk} and /v25/vrf/{pk} + Builder 403.
+    // 3. PQ_VRF_PROOF (JSON + text/plain) + Defect 3 slot_id enforcement on /eth2/sign/{pk} + Builder 403.
     let vrf_req = json!({ "type": "PQ_VRF_PROOF", "slot": "5" });
     let (st_vrf, _, vrf_body) = http_req(addr, "POST", &val_path, "application/json", Some(&vrf_req.to_string())).await;
     assert_eq!(st_vrf, 200);
@@ -275,18 +275,13 @@ async fn remote_api_all_6_izar_duties_vrf_role_matrix_accept_and_b32_auto_witnes
     let out: [u8; 40] = hex::decode(vj["output"].as_str().unwrap().trim_start_matches("0x")).unwrap().try_into().unwrap();
     assert_eq!(lean_vrf::vrf_verify(&val_vrf_root, 5, &proof), Some(out));
 
-    let vrf_direct = format!("/api/v1/v25/vrf/{val_hex}");
-    assert_eq!(http_req(addr, "POST", &vrf_direct, "text/plain", Some(r#"{"slot":"5"}"#)).await.0, 200);
+    let (st_vrf_txt, ct_vrf_txt, txt_proof) = http_req(addr, "POST", &val_path, "text/plain", Some(&vrf_req.to_string())).await;
+    assert!(st_vrf_txt == 200 && ct_vrf_txt.starts_with("text/plain") && txt_proof.trim() == vj["proof"].as_str().unwrap());
     assert_eq!(http_req(addr, "POST", &bld_path, "application/json", Some(&vrf_req.to_string())).await.0, 403);
-    for (url, ok_body, bad_body) in [
-        (&val_path, r#"{"type":"PQ_VRF_PROOF","slot":"5","slot_id":0}"#, r#"{"type":"PQ_VRF_PROOF","slot":"5","slot_id":1}"#),
-        (&vrf_direct, r#"{"slot":"5","slot_id":0}"#, r#"{"slot":"5","slot_id":1}"#),
-    ] {
-        let vc = transport.vrf_calls.load(Ordering::SeqCst);
-        assert_eq!(http_req(addr, "POST", url, "application/json", Some(bad_body)).await.0, 400);
-        assert_eq!(transport.vrf_calls.load(Ordering::SeqCst), vc, "mismatched VRF slot_id must issue 0 CMD_REVEAL_VRF_V25 SMC");
-        assert_eq!(http_req(addr, "POST", url, "application/json", Some(ok_body)).await.0, 200);
-    }
+    let vc = transport.vrf_calls.load(Ordering::SeqCst);
+    assert_eq!(http_req(addr, "POST", &val_path, "application/json", Some(r#"{"type":"PQ_VRF_PROOF","slot":"5","slot_id":1}"#)).await.0, 400);
+    assert_eq!(transport.vrf_calls.load(Ordering::SeqCst), vc, "mismatched VRF slot_id must issue 0 CMD_REVEAL_VRF_V25 SMC");
+    assert_eq!(http_req(addr, "POST", &val_path, "application/json", Some(r#"{"type":"PQ_VRF_PROOF","slot":"5","slot_id":0}"#)).await.0, 200);
 
     // 4. b=32 auto leaf prediction + .tzw5/.tzvr5 + corrupt eviction (503, 0 SMC).
     let (st_b32, _, b32_body) = http_req(addr, "POST", &b32_path, "application/json", Some(&block_req.to_string())).await;

@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 use tz_signer_wire::pq_v25::{
     ExportLevel10RootsRequestV25, ExportLevel10RootsResponseV25, FinalizeBatchRequestV25,
     FinalizeBatchResponseV25, FinalizeTreeRequestV25, FinalizeTreeResponseV25,
-    LeanXmssV25PublicKey, V25_MAX_FINALIZE_BATCH,
+    V25_MAX_FINALIZE_BATCH,
 };
 use tz_signer_wire::TaError;
 
@@ -14,22 +14,9 @@ use crate::ledger::storage::SecureStorage;
 use crate::v25_state::{V25ProductionCeremony, V25_PRODUCTION_CHUNKS, V25_SUBCHUNKS_PER_CHUNK};
 use crate::v5_store::V5CleanSlateStore;
 
-fn ceremony_pk(store: &V5CleanSlateStore, c: &V25ProductionCeremony) -> Option<LeanXmssV25PublicKey> {
-    if c.promoted {
-        store
-            .sdir
-            .as_ref()
-            .and_then(|sd| sd.entry(c.slot_u8()))
-            .and_then(|e| e.xmss_pk)
-            .map(LeanXmssV25PublicKey::from_bytes)
-    } else {
-        c.public_key()
-    }
-}
-
 fn ceremony_public_param(store: &V5CleanSlateStore, c: &V25ProductionCeremony) -> Result<[u8; 20], TaError> {
     if c.promoted {
-        let pk = ceremony_pk(store, c).ok_or(TaError::PolicyViolation)?;
+        let pk = store.ceremony_pk(c).ok_or(TaError::PolicyViolation)?;
         pk.try_public_param().map_err(|_| TaError::CryptoError)
     } else {
         Ok(c.public_param())
@@ -47,7 +34,7 @@ pub fn execute_finalize_tree_v5<S: SecureStorage>(
         return Err(TaError::PolicyViolation);
     }
     if ceremony.final_root.is_some() && req.finalize {
-        let xmss_pk = ceremony_pk(store, ceremony).ok_or(TaError::PolicyViolation)?;
+        let xmss_pk = store.ceremony_pk(ceremony).ok_or(TaError::PolicyViolation)?;
         let public_param = xmss_pk.try_public_param().map_err(|_| TaError::CryptoError)?;
         return Ok(FinalizeTreeResponseV25::TopFinalized {
             xmss_pk,
@@ -157,12 +144,46 @@ pub fn execute_finalize_batch_v5<S: SecureStorage>(
         next_chunk: cur.next_chunk,
         next_subchunk: cur.next_subchunk,
         finalized: cur.final_root.is_some(),
-        xmss_pk: ceremony_pk(store, cur),
+        xmss_pk: store.ceremony_pk(cur),
         public_param: resp_pp,
         level10_roots,
         vrf_level10_roots,
         error: partial_err,
     })
+}
+
+pub(crate) fn resolve_b32_export_seed(
+    store: &V5CleanSlateStore,
+    slot_id: u8,
+    for_vrf: bool,
+) -> Result<[u8; 32], TaError> {
+    let (vault, sdir, _, _) = store.operational_refs()?;
+    if let Some(vslot) = vault.slot(slot_id) {
+        if vslot.log_lifetime != 32
+            || (for_vrf && vslot.role != tz_signer_wire::pq_v25::Erc8517Role::Validator)
+        {
+            return Err(TaError::PolicyViolation);
+        }
+        if sdir.entry(slot_id).is_some_and(|e| e.tombstoned) {
+            return Err(TaError::ValidatorDisabled);
+        }
+        return if for_vrf { vslot.vrf_seed } else { vslot.xmss_seed }
+            .ok_or(TaError::InvalidScheme);
+    }
+    let Some(cer) = store.ceremony.as_ref() else {
+        return Err(TaError::UnknownValidator);
+    };
+    if cer.slot_u8() != slot_id || cer.promoted {
+        return Err(TaError::UnknownValidator);
+    }
+    if for_vrf {
+        if cer.role != tz_signer_wire::pq_v25::Erc8517Role::Validator {
+            return Err(TaError::PolicyViolation);
+        }
+        Ok(cer.vrf.as_ref().ok_or(TaError::InvalidScheme)?.vrf_seed)
+    } else {
+        Ok(cer.seed)
+    }
 }
 
 /// Strictly read-only export of `1..=16` public height-10 (`2^10`-leaf) subtree roots
@@ -174,37 +195,13 @@ pub fn execute_export_level10_roots_v5(
 ) -> Result<ExportLevel10RootsResponseV25, TaError> {
     store.require_operational()?;
     req.validate_shape()?;
-
-    let vault = store.vault.as_ref().ok_or(TaError::NotInitialized)?;
-    let sdir = store.sdir.as_ref().ok_or(TaError::NotInitialized)?;
-
-    let seed = if let Some(vslot) = vault.slot(req.slot_id) {
-        if vslot.log_lifetime != 32 {
-            return Err(TaError::PolicyViolation);
-        }
-        if sdir.entry(req.slot_id).is_some_and(|e| e.tombstoned) {
-            return Err(TaError::ValidatorDisabled);
-        }
-        vslot.xmss_seed.ok_or(TaError::InvalidScheme)?
-    } else if let Some(cer) = store.ceremony.as_ref() {
-        if cer.slot_u8() != req.slot_id || cer.promoted {
-            return Err(TaError::UnknownValidator);
-        }
-        cer.seed
-    } else {
-        return Err(TaError::UnknownValidator);
-    };
+    let seed = resolve_b32_export_seed(store, req.slot_id, false)?;
 
     let public_param = lean_xmss_v25::production_public_param(&seed);
     let mut roots = Vec::with_capacity(usize::from(req.count));
     for i in 0..u32::from(req.count) {
-        let subtree_idx = req
-            .start_subtree
-            .checked_add(i)
-            .ok_or(TaError::PolicyViolation)?;
-        let root = lean_xmss_v25::production_level10_root(&seed, subtree_idx)
-            .ok_or(TaError::CryptoError)?;
-        roots.push(root);
+        let subtree_idx = req.start_subtree.checked_add(i).ok_or(TaError::PolicyViolation)?;
+        roots.push(lean_xmss_v25::production_level10_root(&seed, subtree_idx).ok_or(TaError::CryptoError)?);
     }
     Ok(ExportLevel10RootsResponseV25 {
         slot_id: req.slot_id,
